@@ -119,7 +119,6 @@ impl NavPolicy {
 /// same as anything genuinely unrecognized). Pure and host-tested here so the
 /// default-deny mapping is checkable without a live WebView2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
 pub enum PermissionKind {
     Camera,
     Microphone,
@@ -156,7 +155,7 @@ pub fn permission_allowed(kind: PermissionKind, perms: &Permissions) -> bool {
 /// pass as app-origin. Never add bare `"localhost"` — the smoke harness's own
 /// `http://localhost:PORT` home must stay remote.
 pub fn is_remote_origin(url: &str) -> bool {
-    let Ok(u) = tauri::Url::parse(url) else {
+    let Ok(u) = url::Url::parse(url) else {
         // Parse failure → not remote, unchanged from P1. Failing closed here would
         // newly block unparseable URLs on Windows, break `nav.rs`'s classification and
         // invert `resource_allowed`'s inline/hostless rule.

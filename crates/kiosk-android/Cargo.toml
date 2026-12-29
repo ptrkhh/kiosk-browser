@@ -1,0 +1,20 @@
+[package]
+name = "kiosk-android"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kiosk-core.workspace = true
+kiosk-runtime.workspace = true
+jni = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = "0.32.1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
+
+[dev-dependencies]
+tempfile = "3"

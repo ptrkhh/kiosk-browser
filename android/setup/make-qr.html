@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>QR code for a kiosk tablet</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+  label { display: block; margin: 1rem 0 .25rem; font-weight: 600; }
+  input, select, textarea, button { font: inherit; width: 100%; box-sizing: border-box; padding: .4rem; }
+  textarea { height: 9rem; font: 13px/1.4 monospace; }
+  button { margin: 1.5rem 0; }
+  #code svg { width: 100%; height: auto; max-width: 40rem; background: #fff; }
+  #problem { color: #b00020; }
+  @media print { form, .screen { display: none; } }
+</style>
+<h1 class="screen">QR code for a kiosk tablet</h1>
+<p class="screen">This page works without internet and sends nothing anywhere. <strong>The code contains
+  everything you type here, the Wi-Fi password too.</strong> Keep it like a password. Do not paste the
+  Google key: it does not fit. Add it over USB.</p>
+<form>
+  <label for="ini">kiosk.ini</label>
+  <textarea id="ini" required spellcheck="false"></textarea>
+  <label for="json">kiosk-config.json (can stay empty)</label>
+  <textarea id="json" spellcheck="false"></textarea>
+  <label for="ssid">Wi-Fi name (empty: choose it on the tablet)</label>
+  <input id="ssid" autocomplete="off">
+  <label for="security">Wi-Fi security</label>
+  <select id="security"><option value="WPA">WPA, WPA2</option><option value="NONE">None</option></select>
+  <label for="password">Wi-Fi password</label>
+  <input id="password" type="password" autocomplete="off">
+  <label for="url">Address of the app</label>
+  <input id="url" required value="https://github.com/ptrkhh/kiosk-browser/releases/download/v0.2.0/kiosk-android.apk">
+  <label for="checksum">Checksum of its signing certificate (change it only for an app you signed yourself)</label>
+  <input id="checksum" required value="bPhR1-vJuk9X23IvFYiLtsc1Wn_c1aBVzUQSxblC9nk">
+  <button>Make the code</button>
+</form>
+<p id="problem" role="alert"></p>
+<div id="code"></div>
+<script src="qrcode.js"></script>
+<script>
+  const field = (id) => document.getElementById(id);
+  const PROVISIONING = 'android.app.extra.PROVISIONING_';
+
+  // What the tablet needs, as short as possible: a big code is hard to scan.
+  function content() {
+    const settings = {
+      'kiosk.ini': field('ini').value.split('\n').map((line) => line.trim())
+        .filter((line) => line && !/^[;#]/.test(line)).join('\n'),
+    };
+    if (field('json').value.trim()) {
+      try {
+        settings['kiosk-config.json'] = JSON.stringify(JSON.parse(field('json').value));
+      } catch (error) {
+        throw new Error(`kiosk-config.json: ${error.message}`);
+      }
+    }
+    const result = {
+      DEVICE_ADMIN_COMPONENT_NAME: 'io.github.ptrkhh.kiosk/.AdminReceiver',
+      DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION: field('url').value.trim(),
+      DEVICE_ADMIN_SIGNATURE_CHECKSUM: field('checksum').value.trim(),
+      LEAVE_ALL_SYSTEM_APPS_ENABLED: true, // the tablet's keyboard may be one of them
+    };
+    if (field('ssid').value) {
+      result.WIFI_SSID = field('ssid').value;
+      result.WIFI_SECURITY_TYPE = field('security').value;
+      if (field('security').value !== 'NONE') result.WIFI_PASSWORD = field('password').value;
+    }
+    result.ADMIN_EXTRAS_BUNDLE = settings;
+    return JSON.stringify(Object.fromEntries(Object.entries(result).map(([name, value]) => [PROVISIONING + name, value])));
+  }
+
+  document.querySelector('form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    field('code').textContent = field('problem').textContent = '';
+    try {
+      const text = content();
+      if (text.includes('private_key')) throw new Error('This looks like the Google key. It does not belong in the code.');
+      qrcode.stringToBytes = (value) => [...new TextEncoder().encode(value)];
+      const code = qrcode(0, 'L');
+      code.addData(text, 'Byte');
+      code.make();
+      if (code.getModuleCount() > 133) {
+        field('problem').textContent = 'This is a big code, and some tablets may not be able to scan it. Leave out settings that are the same as the default.';
+      }
+      field('code').innerHTML = code.createSvgTag({ cellSize: 4, margin: 16, scalable: true });
+    } catch (error) {
+      field('problem').textContent = /overflow/.test(error) ? 'This is too much for a QR code. Leave out settings, or use USB.' : error.message ?? error;
+    }
+  });
+</script>
+</html>

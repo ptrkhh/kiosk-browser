@@ -13,10 +13,12 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use kiosk_core::config::bootstrap::BootstrapConfig;
 use kiosk_core::config::schema::{Logging, UrlDetail};
+use kiosk_core::config::ConfigManager;
 use kiosk_core::logging::auth::{ServiceAccount, TokenSource};
 use kiosk_core::logging::client::GclClient;
 use kiosk_core::logging::entry::{redact_url, EntryContext};
@@ -353,6 +355,55 @@ pub fn run(
             }
         }
     }
+}
+
+/// Builds the logger and runs it on a thread of its own: its `reqwest::blocking` transport panics
+/// if it is built or used inside a tokio runtime. If that fails, the kiosk goes on without logs.
+///
+/// Returns the handle, the number of entries that got too old to send (for `health::run`; the
+/// `Logger` itself never leaves its thread), and the thread, which ends after `cancel`.
+pub fn spawn(
+    manager: &ConfigManager,
+    account: Option<ServiceAccount>,
+    clock: TrustedClock,
+    data_dir: &Path,
+    cancel: CancellationToken,
+) -> (Telemetry, Arc<AtomicU64>, Option<JoinHandle<()>>) {
+    let bootstrap = manager.bootstrap().clone();
+    let device_id = manager.device_id().to_string();
+    let revision = manager.revision();
+    let logging = manager.current().logging.clone();
+    let level = logging.level.clone();
+    let data_dir = data_dir.to_path_buf();
+    let dropped_expired = Arc::new(AtomicU64::new(0));
+    let dropped = dropped_expired.clone();
+    let (handle_tx, handle_rx) = mpsc::channel();
+    let thread = std::thread::Builder::new()
+        .name("telemetry".into())
+        .spawn(move || {
+            let built = build(
+                &bootstrap,
+                account,
+                &device_id,
+                clock,
+                kiosk_core::app_version().to_string(),
+                revision,
+                &data_dir,
+                &logging,
+            );
+            match built {
+                Ok((telem, logger, log_rx)) => {
+                    let _ = handle_tx.send(telem);
+                    run(logger, log_rx, cancel, dropped);
+                }
+                Err(e) => eprintln!("kiosk: no logs ({e})"),
+            }
+        })
+        .map_err(|e| eprintln!("kiosk: no logs, the thread did not start ({e})"))
+        .ok();
+    let telem = handle_rx.recv().unwrap_or_else(|_| Telemetry::disabled());
+    telem.set_level(&level);
+    (telem, dropped_expired, thread)
 }
 
 #[cfg(test)]

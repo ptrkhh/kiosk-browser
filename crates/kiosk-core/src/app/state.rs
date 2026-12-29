@@ -209,7 +209,7 @@ impl Machine {
             }
 
             // A site that does not load must end in the offline video, not in "touch to start".
-            (Online { .. }, ScreensaverDue) if !self.site_shown => Vec::new(),
+            (Online { .. } | Clearing, ScreensaverDue) if !self.site_shown => Vec::new(),
             // Screen saver: the visitor's data goes first, as in rule 9.
             (Online { .. }, ScreensaverDue) if self.cfg.idle_clear => {
                 self.saver_next = true;
@@ -253,10 +253,10 @@ impl Machine {
     /// An owed profile clear runs first and gates the navigate behind `Clearing`.
     fn go_online(&mut self, url: String) -> Vec<Effect> {
         self.home = Some(url.clone());
+        self.site_shown = false;
         if self.clear_owed {
             return self.clear_first();
         }
-        self.site_shown = false;
         self.state = AppState::Online { url: url.clone() };
         vec![Effect::Navigate(url)]
     }
@@ -531,6 +531,19 @@ mod tests {
             vec![Effect::Navigate(HOME2.to_string())],
             "reconnect must use the url from the LAST applied config, not the stale original"
         );
+    }
+
+    /// After an outage nobody knows yet whether the site loads, so it comes before "touch to start".
+    #[test]
+    fn after_an_outage_the_site_comes_before_the_screensaver() {
+        let mut m = online();
+        m.on(Event::SiteShown);
+        m.on(Event::LinkChanged(Link::Offline));
+        m.on(Event::ScreensaverDue);
+        assert_eq!(m.on(Event::LinkChanged(Link::Online)), CLEAR.to_vec());
+        m.on(Event::ScreensaverDue);
+        let home = vec![Effect::Navigate(HOME.to_string())];
+        assert_eq!(m.on(Event::ProfileCleared), home);
     }
 
     // ---- Task 3: idle-reset gating + reconnect (rules 9, 10) ----

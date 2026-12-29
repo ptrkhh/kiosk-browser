@@ -18,7 +18,8 @@ use crate::telemetry::Telemetry;
 /// `kiosk_core::config::validate`; the clamp here is defense-in-depth only).
 /// `dropped` reads the logger's `spool.dropped_expired` counter at sample time
 /// (see `telemetry::run`'s doc comment for why this is a closure over a shared
-/// atomic rather than a direct `&Logger` call). Cancel-aware.
+/// atomic rather than a direct `&Logger` call). Cancel-aware. `over_limit`: the page has used
+/// more than `max_webview_mem_mb` for a while.
 #[allow(clippy::too_many_arguments)] // one parameter per HealthSample input + wiring; a
                                      // struct wrapper would just move these fields, not cut them.
 pub async fn run(
@@ -31,6 +32,7 @@ pub async fn run(
     telem: Telemetry,
     cancel: CancellationToken,
     max_webview_mem_mb: u64,
+    over_limit: fn(),
 ) {
     let mut tick = interval(Duration::from_secs(period_s.clamp(10, 3600)));
     let mut mem_cap = kiosk_core::memory::MemCap::default();
@@ -44,7 +46,7 @@ pub async fn run(
                 let s = kiosk_core::metrics::sample(&mut sys, &mut disks, &data_dir, started);
                 telem.health(kiosk_core::metrics::to_fields(&s, dropped()));
                 if mem_cap.observe(s.webview_rss_mb, max_webview_mem_mb) {
-                    crate::selfwatch::end_process(80);
+                    over_limit();
                 }
             }
         }
@@ -69,6 +71,7 @@ mod tests {
             Telemetry::disabled(),
             cancel,
             0,
+            || {},
         );
         tokio::time::timeout(Duration::from_secs(1), task)
             .await

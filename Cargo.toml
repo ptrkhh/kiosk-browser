@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/kiosk-core",
+    "crates/kiosk-runtime",
+    "crates/kiosk-android",
     "crates/kiosk-main",
     "crates/kiosk-launcher",
     "crates/kiosk-smoke",
@@ -15,3 +17,4 @@ repository = "https://github.com/ptrkhh/kiosk-browser"
 
 [workspace.dependencies]
 kiosk-core = { path = "crates/kiosk-core" }
+kiosk-runtime = { path = "crates/kiosk-runtime" }

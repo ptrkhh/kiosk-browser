@@ -1785,6 +1785,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiosk-android"
+version = "0.1.0"
+dependencies = [
+ "jni",
+ "kiosk-core",
+ "kiosk-runtime",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "kiosk-core"
 version = "0.1.0"
 dependencies = [
@@ -1822,12 +1837,9 @@ dependencies = [
 name = "kiosk-main"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "gtk",
  "kiosk-core",
- "rand 0.8.7",
- "reqwest 0.12.28",
- "rsa",
+ "kiosk-runtime",
  "serde",
  "serde_json",
  "sysinfo",
@@ -1840,6 +1852,24 @@ dependencies = [
  "webkit2gtk-sys",
  "webview2-com",
  "windows 0.61.3",
+]
+
+[[package]]
+name = "kiosk-runtime"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "kiosk-core",
+ "rand 0.8.7",
+ "reqwest 0.12.28",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "url",
 ]
 
 [[package]]

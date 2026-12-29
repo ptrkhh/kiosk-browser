@@ -18,8 +18,8 @@ pub const EXIT_SAFE_RETRY: i32 = 72;
 /// How long safe mode lasts before the site gets another try.
 pub const SAFE_RETRY_S: u64 = 600;
 
-const WINDOW_S: u64 = 600; // crash-loop sliding window
-const CRASH_LIMIT: usize = 5; // more restarts than this within the window -> safe mode
+pub const WINDOW_S: u64 = 600; // crash-loop sliding window
+pub const CRASH_LIMIT: usize = 5; // more restarts than this within the window -> safe mode
 const SAFE_FAIL_LIMIT: u32 = 3; // failed safe-mode starts in a row -> SafeModeFailed
 const BACKOFF_CAP_S: u64 = 60;
 

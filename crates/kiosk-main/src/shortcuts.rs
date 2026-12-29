@@ -128,7 +128,7 @@ pub fn install(
     let gesture_key = gesture.clone();
     gtk_window.connect_key_press_event(crate::gesture::observe(
         move |event: &gtk::gdk::EventKey| {
-            crate::idle::note_activity();
+            crate::input::note_activity();
             let Some(vk) = vk_from_keyval(event.keyval()) else {
                 return;
             };
@@ -143,7 +143,7 @@ pub fn install(
     ));
 
     gtk_window.connect_key_release_event(crate::gesture::observe(|_event: &gtk::gdk::EventKey| {
-        crate::idle::note_activity();
+        crate::input::note_activity();
     }));
 }
 
