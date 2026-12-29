@@ -30,7 +30,8 @@ pub fn spawn(ready: Ready, startup_grace: Duration, safe: bool) {
             || ready.get().is_some(),
             || ready.get().is_some_and(answers),
         );
-        eprintln!("kiosk-main: self-check failed, ending with code {code}");
+        // No message here: a stderr that is closed or locked would stop this thread for good.
+        // The launcher logs the code.
         end_process(code)
     });
 }
@@ -90,8 +91,9 @@ fn answers(window: &WebviewWindow) -> bool {
     asked.is_ok() && rx.recv_timeout(ANSWER_WITHIN).unwrap_or(false)
 }
 
-/// Ends the process without any clean-up: that would wait for the thread that hangs.
-fn end_process(code: i32) -> ! {
+/// Ends the process without any clean-up, which could wait forever for a lock that another
+/// thread held. The launcher waits for this process, so every planned exit must go through here.
+pub(crate) fn end_process(code: i32) -> ! {
     #[cfg(windows)]
     {
         use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};

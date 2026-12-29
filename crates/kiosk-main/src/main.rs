@@ -1457,7 +1457,7 @@ async fn main() {
                 tokio::spawn(maintenance::run(
                     restart_app,
                     maintenance_timezone,
-                    || std::process::exit(0),
+                    || selfwatch::end_process(0),
                     move || {
                         restart_telem.config_warn(
                             "maintenance.restart_app",

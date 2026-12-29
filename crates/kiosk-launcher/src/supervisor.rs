@@ -10,7 +10,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -333,6 +333,21 @@ pub struct Supervisor {
     telemetry: Option<Telemetry>,
 }
 
+/// Waits for the app to end and calls `tick` about every `every` meanwhile.
+fn wait_ticking(
+    child: &mut Child,
+    every: Duration,
+    mut tick: impl FnMut(),
+) -> std::io::Result<ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        tick();
+        std::thread::sleep(every);
+    }
+}
+
 impl Supervisor {
     pub fn new(
         exe: PathBuf,
@@ -391,7 +406,7 @@ impl Supervisor {
     }
 
     /// Runs kiosk-main once and returns its exit code.
-    fn run_main(&self, safe: bool) -> i32 {
+    fn run_main(&mut self, safe: bool) -> i32 {
         let mut cmd = Command::new(&self.exe);
         cmd.arg("--config").arg(&self.config_dir);
         if safe {
@@ -421,7 +436,12 @@ impl Supervisor {
                 breadcrumb_if_absent(&self.data_dir, "job", &e.to_string());
             }
         }
-        match child.wait() {
+        let waited = wait_ticking(&mut child, Duration::from_secs(1), || {
+            if let Some(t) = self.telemetry.as_mut() {
+                t.logger.tick();
+            }
+        });
+        match waited {
             Ok(status) => exit_code_of(status),
             Err(e) => {
                 eprintln!("kiosk-launcher: waiting for kiosk-main failed: {e}");
@@ -445,11 +465,8 @@ impl Supervisor {
             return;
         };
         t.logger.log(e.log_event(), fields_for(e));
-        // ponytail: flush on every watchdog event instead of running a dedicated
-        // 10 s tick thread. `watchdog.*` entries are rare and all WARNING+, and a
-        // supervisor that only delivered on exit would never report the restart
-        // loop it is living through. Add a tick thread if the launcher ever logs
-        // anything high-volume.
+        // Now, not on the next tick: a restart loop has to be reported while it goes on. If
+        // this fails, `run_main` keeps trying.
         let _ = t.logger.flush();
     }
 }
@@ -464,6 +481,21 @@ mod tests {
     use kiosk_core::logging::ratelimit::RateLimiter;
     use kiosk_core::logging::transport::{HttpResponse, TransportError};
     use std::sync::Mutex;
+
+    /// An upload that failed must be retried while the app runs: the next restart can be
+    /// months away.
+    #[cfg(unix)]
+    #[test]
+    fn the_logger_keeps_ticking_while_the_app_runs() {
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 0.3; exit 7"])
+            .spawn()
+            .unwrap();
+        let mut ticks = 0;
+        let status = wait_ticking(&mut child, Duration::from_millis(20), || ticks += 1).unwrap();
+        assert_eq!(status.code(), Some(7));
+        assert!(ticks > 1, "ticked {ticks} times");
+    }
 
     /// A fake `Transport` that records every body posted to `entries:write` and
     /// answers the token endpoint with a canned bearer token — mirrors kiosk-main's
@@ -1178,7 +1210,7 @@ mod tests {
     #[test]
     fn a_missing_program_counts_as_a_failed_run() {
         let dir = tempfile::tempdir().unwrap();
-        let supervisor = Supervisor::new(
+        let mut supervisor = Supervisor::new(
             dir.path().join("no-such-program"),
             dir.path().to_path_buf(),
             dir.path().to_path_buf(),

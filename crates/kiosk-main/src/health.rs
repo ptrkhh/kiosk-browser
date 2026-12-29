@@ -44,7 +44,7 @@ pub async fn run(
                 let s = kiosk_core::metrics::sample(&mut sys, &mut disks, &data_dir, started);
                 telem.health(kiosk_core::metrics::to_fields(&s, dropped()));
                 if mem_cap.observe(s.webview_rss_mb, max_webview_mem_mb) {
-                    std::process::exit(80);
+                    crate::selfwatch::end_process(80);
                 }
             }
         }

@@ -190,7 +190,7 @@ mod windows_impl {
                         // Give the logger thread time to write the entry above to disk; the
                         // screen is dead either way.
                         std::thread::sleep(std::time::Duration::from_millis(500));
-                        std::process::exit(super::EXIT_ENGINE_DIED);
+                        crate::selfwatch::end_process(super::EXIT_ENGINE_DIED);
                     }
                     super::RecoveryAction::Nothing => {}
                 }

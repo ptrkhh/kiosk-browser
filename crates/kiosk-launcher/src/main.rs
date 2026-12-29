@@ -146,6 +146,17 @@ fn main() {
         }
     };
 
+    // kiosk-main inherits this. Without it, Windows can hold a broken start or a crash open
+    // behind a message box that nobody can click, and the launcher would wait for it forever.
+    #[cfg(windows)]
+    // Safety: a plain Win32 call that only sets flags on this process.
+    unsafe {
+        use windows::Win32::System::Diagnostics::Debug::{
+            SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX,
+        };
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    }
+
     let config_dir = resolve_config_dir(std::env::args());
     let data_dir = resolve_data_dir();
     let bootstrap = load_bootstrap(&config_dir, &data_dir);

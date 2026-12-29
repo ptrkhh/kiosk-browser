@@ -3,7 +3,7 @@
 //! host-tested; the security core (argon2id verify + the persisted backoff curve)
 //! is Task 1's `kiosk_core::exit` — this module only wires it to an in-memory
 //! `Lockout` (loaded from disk once at startup) and, on a correct PIN, the
-//! sanctioned technician exit (`std::process::exit(86)`, spec exit-code-86).
+//! sanctioned technician exit (`end_process(86)`, spec exit-code-86).
 //!
 //! **In-memory `Lockout` is authoritative within a run; disk is only cross-restart
 //! durability.** The command locks the managed `Mutex<Lockout>`, adjudicates against
@@ -164,7 +164,7 @@ pub fn verify_pin(pin: String, state: tauri::State<PinPadState>) -> PinResult {
     // Exit AFTER the persist above: the success-reset lockout should be durable on
     // disk before the process that reset it goes away (spec exit-code-86 + SEC-05).
     if matches!(result, PinResult::Ok) {
-        std::process::exit(86);
+        crate::selfwatch::end_process(86);
     }
     result
 }
