@@ -16,18 +16,13 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use arc_swap::ArcSwap;
 use kiosk_core::exit::{Gate, Lockout};
 use serde::Serialize;
 
 pub const LOCKOUT_FILE: &str = "exit-lockout.json";
-
-/// The exit PIN hash of the config in use; `fetch::run` stores a new one on every apply, so a
-/// changed PIN works, and the old one stops, without a restart.
-pub type SharedPin = Arc<ArcSwap<Option<String>>>;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "result")]
@@ -43,7 +38,7 @@ pub struct PinPadState {
     /// `None` when the gesture is disabled (cfg-12) — Task 4 never navigates to the
     /// pad in that case, but the command below does not trust that and refuses on
     /// its own (no-fail-open: a missing/empty hash must never grant a no-PIN exit).
-    pub pin_hash: SharedPin,
+    pub pin_hash: Option<String>,
     pub data_dir: PathBuf,
     /// The AUTHORITATIVE lockout for this process run, seeded from disk once at
     /// construction. Every invoke adjudicates against this in-memory value (not a
@@ -54,7 +49,7 @@ pub struct PinPadState {
 impl PinPadState {
     /// Build the managed state, seeding the in-memory lockout from disk ONCE
     /// (missing/corrupt → default, per [`load_lockout`]).
-    pub fn new(pin_hash: SharedPin, data_dir: PathBuf) -> Self {
+    pub fn new(pin_hash: Option<String>, data_dir: PathBuf) -> Self {
         let lockout = load_lockout(&data_dir);
         Self {
             pin_hash,
@@ -63,12 +58,11 @@ impl PinPadState {
         }
     }
 
-    /// One PIN attempt against the live hash and the in-memory lockout, then persisted.
+    /// One PIN attempt against the hash and the in-memory lockout, then persisted.
     fn attempt(&self, pin: &str, now: i64) -> PinResult {
         // No-fail-open (cfg-12): a missing effective pin_hash must never grant a
         // no-PIN exit, defensively, even though Task 4 never opens the pad in that case.
-        let pin_hash = self.pin_hash.load();
-        let Some(phc) = pin_hash.as_deref() else {
+        let Some(phc) = self.pin_hash.as_deref() else {
             return PinResult::Rejected;
         };
 
@@ -116,7 +110,7 @@ fn lockout_path(data_dir: &Path) -> PathBuf {
 
 /// Missing or corrupt → a fresh (unblocked) `Lockout`; a damaged lockout file must
 /// never brick the technician exit path (same "absent/corrupt degrades to default"
-/// posture as `kiosk_core::config::store::ConfigStore::load_last_good`).
+/// posture as everywhere else in this app).
 fn load_lockout(data_dir: &Path) -> Lockout {
     std::fs::read_to_string(lockout_path(data_dir))
         .ok()
@@ -210,22 +204,19 @@ mod tests {
         );
     }
 
-    /// A PIN changed by a config update must work at once, and the old one must stop.
     #[test]
-    fn a_new_pin_replaces_the_old_one_without_a_restart() {
+    fn without_a_configured_pin_no_pin_grants_an_exit() {
         let dir = tempfile::tempdir().unwrap();
-        let pin: SharedPin = Default::default();
-        let state = PinPadState::new(pin.clone(), dir.path().to_path_buf());
-        assert!(
-            matches!(state.attempt("1234", 0), PinResult::Rejected),
-            "no PIN configured must never grant an exit"
-        );
-
-        pin.store(std::sync::Arc::new(Some(PHC_1234.to_string())));
-        assert!(matches!(state.attempt("1234", 0), PinResult::Ok));
-
-        pin.store(std::sync::Arc::new(Some("$argon2id$other".to_string())));
-        assert!(matches!(state.attempt("1234", 0), PinResult::Rejected));
+        let state =
+            |pin: Option<&str>| PinPadState::new(pin.map(str::to_string), dir.path().to_path_buf());
+        assert!(matches!(
+            state(None).attempt("1234", 0),
+            PinResult::Rejected
+        ));
+        assert!(matches!(
+            state(Some(PHC_1234)).attempt("1234", 0),
+            PinResult::Ok
+        ));
     }
 
     #[test]

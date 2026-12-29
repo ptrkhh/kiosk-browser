@@ -7,7 +7,6 @@ mod credential_acl;
 mod driver;
 mod effect;
 mod egress;
-mod fetch;
 mod gesture;
 mod hardening;
 mod health;
@@ -20,6 +19,7 @@ mod nav_policy;
 mod pinpad;
 mod probe;
 mod recovery;
+mod retry;
 mod scheme_guard;
 mod selfwatch;
 mod shortcuts;
@@ -29,8 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use arc_swap::ArcSwap;
-use driver::{Driver, EffectSink, SafeLatchedSink, SafeModeLatch};
+use driver::{Driver, EffectSink};
 use effect::PageTarget;
 use kiosk_core::app::state::{Effect, Event as AppEvent, Machine};
 use kiosk_core::logging::time::TrustedClock;
@@ -39,7 +38,7 @@ use kiosk_core::net::reach::resolve_probe_url;
 use nav_policy::{NavPolicy, SharedNavPolicy};
 use sysinfo::{Disks, System};
 use tauri::{AppHandle, Manager};
-use tokio::sync::{mpsc, watch, Notify};
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 const WINDOW_LABEL: &str = "kiosk";
@@ -56,13 +55,12 @@ const APP_ORIGIN: &str = if cfg!(windows) {
     "tauri://localhost"
 };
 
-/// Generous relative to the event rate (one per probe flip / config poll / navigation);
+/// Generous relative to the event rate (one per probe flip / site retry / navigation);
 /// sized so a burst never makes `try_send` the reason an `AppEvent` is dropped.
 const EVENT_CHANNEL_CAPACITY: usize = 64;
 
 /// The state machine's queue, with the boot event already in it. No other task can get in
-/// front: a config check that finishes first would have its new address replaced by the
-/// stored one, and an idle reset that arrives first would be dropped.
+/// front: an idle reset that arrives first would be dropped.
 fn event_channel(first: AppEvent) -> (mpsc::Sender<AppEvent>, mpsc::Receiver<AppEvent>) {
     let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
     tx.try_send(first).expect("a new queue has room");
@@ -182,277 +180,6 @@ mod offline_page_tests {
         assert!(
             !OFFLINE_HTML.contains("offline-video-next"),
             "the offline page must not depend on a hidden second video"
-        );
-    }
-}
-
-/// SEC-09 reload gate, Critical 2 fix: `fetch::run` cannot navigate directly (it was
-/// spawned before the window existed), so it reports the violation message once over
-/// `credential_violation_rx`; this is the task that performs the actual `safe.html`
-/// navigation — the exact same call `--safe` uses — and then holds that state.
-///
-/// Cancelling `fetch_probe_cancel` alone narrows the race but does not close it:
-/// `probe::run`'s in-flight `probe_once` and its unconditional `tx.send` aren't raced
-/// against cancellation, and `driver::run`'s `select!` has no `biased;`, so an
-/// `AppEvent` already buffered in the channel at the moment the token fires can still
-/// be dispatched. `safe_mode_latch.trip()` closes that: it trips the SAME latch
-/// `driver::run`'s `SafeLatchedSink` checks on every `dispatch`, so once tripped, no
-/// buffered event, in-flight probe result, or future producer can push a
-/// `Navigate`/`ShowVideo` through to the webview, however `select!` happens to
-/// schedule. Tripped before the cancel (belt-and-braces: the latch, not the token, is
-/// what makes this race-free).
-///
-/// SEC-09 final review, FIX 2: `fetch_probe_cancel` cancels ONLY `fetch::run` and
-/// `probe::run` — see its doc comment at the call site in `main` — never
-/// `driver::run`, which is handed the top-level shutdown `cancel` instead and stays
-/// alive so `Effect::ClearProfile` (the idle-clear privacy gate) keeps reaching
-/// `TauriSink` while the kiosk sits in safe mode. The `SafeLatchedSink` latch alone is
-/// what keeps the webview from navigating away — narrowing to `fetch`/`probe` doesn't
-/// weaken that: neither task is the one this function's own `navigate` calls route
-/// through, and every OTHER navigating producer (`driver::run`'s dispatch) already
-/// checks the latch on every call, cancelled or not.
-///
-/// SEC-09 final review, FIX 3: `trip()` and `navigate(&url)` are not atomic with a
-/// `driver::run` dispatch that is already in flight — a dispatch that loaded
-/// `latched == false` microseconds before `trip()` runs can still complete
-/// `inner.dispatch` (and thus its own navigation) AFTER this function's first
-/// `navigate(&url)` call lands, leaving the kiosk showing remote content while
-/// everything after it is latched. Navigating to the SAME url a second time, after
-/// the latch is tripped and `fetch`/`probe` are cancelled, makes this call the last
-/// write in that vanishingly rare ordering — simple last-write-wins, not a handshake
-/// protocol.
-///
-/// Extracted from `.setup()` so this is host-testable without a real Tauri window.
-/// One-shot: once tripped there is nothing left to watch for (`fetch::run` has already
-/// stopped polling).
-async fn hold_safe_after_credential_violation(
-    mut credential_violation_rx: mpsc::Receiver<String>,
-    device_id: String,
-    navigate: impl Fn(&str),
-    fetch_probe_cancel: CancellationToken,
-    safe_mode_latch: SafeModeLatch,
-) {
-    if let Some(message) = credential_violation_rx.recv().await {
-        let url = format!(
-            "{}?device={}&err={}",
-            bundled_url("safe.html"),
-            url_encode(&device_id),
-            url_encode(&message),
-        );
-        safe_mode_latch.trip();
-        navigate(&url);
-        fetch_probe_cancel.cancel();
-        // FIX 3: last-write-wins against the residual race described above.
-        navigate(&url);
-    }
-}
-
-#[cfg(test)]
-mod hold_safe_after_credential_violation_tests {
-    use super::*;
-    use std::sync::Mutex;
-
-    /// A no-op `EffectSink`, only so tests can build a `SafeLatchedSink`/`SafeModeLatch`
-    /// pair without a real Tauri window.
-    #[derive(Default)]
-    struct NoopSink;
-    impl EffectSink for NoopSink {
-        fn dispatch(&mut self, _effect: Effect) {}
-    }
-
-    /// TDD RED (Critical 2, before the fix): the prior implementation navigated to
-    /// `safe.html` but never cancelled anything shared with `driver`/`probe` — so this
-    /// assertion on `fetch_probe_cancel.is_cancelled()` failed against that code, proving
-    /// the exact gap the review flagged (a subsequent `LinkChanged` could still reach the
-    /// FSM and repaint over `safe.html`). GREEN once `fetch_probe_cancel.cancel()` was
-    /// added above. `safe_mode_latch.is_tripped()`-equivalent (`.latch_handle()` off the
-    /// same `SafeLatchedSink` `driver::run` would box) closes the residual race the review
-    /// found even after that first cancel fix — see `driver::tests::
-    /// a_buffered_event_never_reaches_the_sink_once_safe_mode_latches` for the mechanism
-    /// itself proven directly against `driver::run`.
-    #[tokio::test]
-    async fn a_reported_violation_navigates_and_holds_safe_mode() {
-        let (tx, rx) = mpsc::channel::<String>(1);
-        let navigated = Arc::new(Mutex::new(Vec::new()));
-        let navigated_task = navigated.clone();
-        let fetch_probe_cancel = CancellationToken::new();
-        let fetch_probe_cancel_task = fetch_probe_cancel.clone();
-        let latched_sink = SafeLatchedSink::new(NoopSink);
-        let safe_mode_latch = latched_sink.latch_handle();
-
-        let handle = tokio::spawn(hold_safe_after_credential_violation(
-            rx,
-            "lobby-01".into(),
-            move |url: &str| navigated_task.lock().unwrap().push(url.to_string()),
-            fetch_probe_cancel_task,
-            safe_mode_latch,
-        ));
-
-        tx.send("credential file permissions are not owner-only".into())
-            .await
-            .unwrap();
-        handle.await.unwrap();
-
-        let urls = navigated.lock().unwrap();
-        // FIX 3 (SEC-09 final review): navigates TWICE, last-write-wins against a
-        // driver dispatch that raced the latch — see this function's doc comment.
-        assert_eq!(
-            urls.len(),
-            2,
-            "must navigate exactly twice (last-write-wins)"
-        );
-        for url in urls.iter() {
-            assert!(url.contains("safe.html"));
-            assert!(url.contains("device=lobby-01"));
-        }
-        assert!(
-            fetch_probe_cancel.is_cancelled(),
-            "fetch/probe must be cancelled so no later LinkChanged/config-fetch can \
-             produce another navigating AppEvent"
-        );
-        // `SafeModeLatch` holds its own `Arc` clone of the flag, so `safe_mode_latch`
-        // stays meaningful regardless of `latched_sink`'s lifetime; this drop only
-        // silences the unused-binding warning.
-        drop(latched_sink);
-    }
-
-    /// A channel closed without ever reporting a violation (e.g. `fetch::run` exited via
-    /// `cancel` at shutdown, not via the credential gate) must not spuriously trip safe
-    /// mode.
-    #[tokio::test]
-    async fn a_closed_channel_without_a_report_does_not_cancel() {
-        let (tx, rx) = mpsc::channel::<String>(1);
-        let fetch_probe_cancel = CancellationToken::new();
-        let fetch_probe_cancel_task = fetch_probe_cancel.clone();
-        let latched_sink = SafeLatchedSink::new(NoopSink);
-        let safe_mode_latch = latched_sink.latch_handle();
-        drop(tx);
-
-        hold_safe_after_credential_violation(
-            rx,
-            "lobby-01".into(),
-            |_| {},
-            fetch_probe_cancel_task,
-            safe_mode_latch,
-        )
-        .await;
-
-        assert!(!fetch_probe_cancel.is_cancelled());
-    }
-
-    /// SEC-09 final review, FIX 2: proves the actual assembly, not just
-    /// `SafeLatchedSink` in isolation (`driver::tests`) or
-    /// `hold_safe_after_credential_violation` in isolation (the tests above). Wires a
-    /// real `driver::run` task on a cancel token this test NEVER cancels — mirroring
-    /// `main`'s `cancel_setup`, distinct from the `fetch_probe_cancel` this function
-    /// DOES cancel — and drives a full violation-then-idle-clear sequence through it:
-    /// after the violation, `Effect::ClearProfile` (rule 9: Online + IdleExpired +
-    /// idle_clear) must still reach the inner sink, and the `Navigate` rule 9 emits
-    /// once `ProfileCleared` completes the gate must NOT. Fails against eadca54, where
-    /// `driver::run` was handed the SAME token this function cancels and the task
-    /// exited outright on violation — dispatching NOTHING at all afterward,
-    /// `ClearProfile` included, contradicting that commit's own message ("so idle
-    /// profile-clear still runs").
-    #[tokio::test]
-    async fn a_reported_violation_leaves_the_driver_running_but_latched() {
-        use kiosk_core::app::state::MachineConfig;
-
-        #[derive(Clone, Default)]
-        struct SharedRecordingSink(Arc<Mutex<Vec<Effect>>>);
-        impl EffectSink for SharedRecordingSink {
-            fn dispatch(&mut self, effect: Effect) {
-                self.0.lock().unwrap().push(effect);
-            }
-        }
-
-        let cfg = MachineConfig { idle_clear: true };
-        let (app_tx, app_rx) = mpsc::channel::<AppEvent>(8);
-        let inner = SharedRecordingSink::default();
-        let effects = inner.0.clone();
-        let latched_sink = SafeLatchedSink::new(inner);
-        let safe_mode_latch = latched_sink.latch_handle();
-
-        // Mirrors `main`: `driver::run` is handed a token this test never cancels —
-        // the point under test is that the violation handler below does not reach it
-        // either (it only ever touches its OWN `fetch_probe_cancel`, below).
-        let driver_never_cancelled = CancellationToken::new();
-        let driver_handle = tokio::spawn(driver::run(
-            app_rx,
-            Driver {
-                machine: Machine::new(cfg),
-            },
-            Box::new(latched_sink),
-            driver_never_cancelled,
-        ));
-
-        // Bring the FSM to `Online` before the violation, same as a real boot. This
-        // legitimately dispatches one `Navigate` — the boot navigation, well before
-        // any latch trips — so it's drained and cleared below rather than being
-        // mistaken for a post-violation leak.
-        app_tx
-            .send(AppEvent::ConfigApplied {
-                url: "https://home.test/".into(),
-            })
-            .await
-            .unwrap();
-        let boot_deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while effects.lock().unwrap().is_empty() && std::time::Instant::now() < boot_deadline {
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(
-            *effects.lock().unwrap(),
-            vec![Effect::Navigate("https://home.test/".into())],
-            "sanity: the boot event must navigate before the violation is ever reported"
-        );
-        effects.lock().unwrap().clear();
-
-        // Drive the violation exactly as `main` wires it: its own
-        // `fetch_probe_cancel`, distinct from `driver_never_cancelled` above.
-        let (violation_tx, violation_rx) = mpsc::channel::<String>(1);
-        let fetch_probe_cancel = CancellationToken::new();
-        let navigated: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let navigated_task = navigated.clone();
-        let handler = tokio::spawn(hold_safe_after_credential_violation(
-            violation_rx,
-            "lobby-01".into(),
-            move |url: &str| navigated_task.lock().unwrap().push(url.to_string()),
-            fetch_probe_cancel,
-            safe_mode_latch,
-        ));
-        violation_tx
-            .send("credential file permissions are not owner-only".into())
-            .await
-            .unwrap();
-        handler.await.unwrap();
-        assert_eq!(
-            navigated.lock().unwrap().len(),
-            2,
-            "the violation itself must still navigate (twice, FIX 3's last-write-wins)"
-        );
-
-        // Post-violation: idle-clear must still fire through the SAME latched sink
-        // the (still-alive) driver task dispatches through.
-        app_tx.send(AppEvent::IdleExpired).await.unwrap();
-        // Post-violation: releasing the privacy gate would normally re-navigate home
-        // (rule 9) — that Navigate must be blocked by the latch.
-        app_tx.send(AppEvent::ProfileCleared).await.unwrap();
-        // Dropping the only sender closes the channel: `driver::run`'s `rx.recv()`
-        // then returns `None` and the loop breaks on its own, WITHOUT this test ever
-        // cancelling `driver_never_cancelled` — guaranteeing both events above were
-        // fully processed (in order) before the join below returns, no sleep-and-hope
-        // polling needed.
-        drop(app_tx);
-        tokio::time::timeout(Duration::from_secs(2), driver_handle)
-            .await
-            .expect("driver::run must drain and exit once its channel closes")
-            .unwrap();
-
-        let got = effects.lock().unwrap();
-        assert_eq!(
-            *got,
-            vec![Effect::ClearProfile { full: true }],
-            "ClearProfile must still reach the inner sink after the violation, and no \
-             Navigate may reach it, even though driver::run was never cancelled: {got:?}"
         );
     }
 }
@@ -682,7 +409,6 @@ const SPLASH_WAIT: Duration = Duration::from_secs(2);
 struct TauriSink {
     app: AppHandle,
     tx: mpsc::Sender<AppEvent>,
-    refetch: Arc<Notify>,
     telem: telemetry::Telemetry,
     /// Whether the splash is the page on screen, from the webview's page-load events.
     splash_on_screen: watch::Receiver<bool>,
@@ -717,7 +443,6 @@ impl EffectSink for TauriSink {
             return;
         }
         match effect {
-            Effect::RefetchConfig => self.refetch.notify_one(),
             // D2c: executes the real WebView2 clear (see `crate::clear`) and always
             // sends `AppEvent::ProfileCleared` back, releasing the P1-D1 `Clearing`
             // privacy gate — on the success path AND on any cast/call failure (never
@@ -741,9 +466,9 @@ impl EffectSink for TauriSink {
                     clear::clear(&window, tx, telem);
                 });
             }
-            other => unreachable!(
-                "effect::page_for only returns None for RefetchConfig/ClearProfile, got {other:?}"
-            ),
+            other => {
+                unreachable!("effect::page_for only returns None for ClearProfile, got {other:?}")
+            }
         }
     }
 }
@@ -759,7 +484,7 @@ async fn main() {
 
     // `data_dir` is pure/CLI-independent (spec §4), so resolve it before config load.
     let data_dir = resolve_data_dir();
-    // Best-effort: %ProgramData%\kiosk\ isn't created until spool.rs/store.rs run
+    // Best-effort: %ProgramData%\kiosk\ isn't created until spool.rs runs
     // later, both after the two early panic sites below. Without this, File::create
     // in the hook fails silently on a fresh install and there's no breadcrumb at all.
     let _ = std::fs::create_dir_all(&data_dir);
@@ -768,7 +493,7 @@ async fn main() {
     let ini_path = config_dir.join("kiosk.ini");
     let machine_id = machine_id();
     let (booted, config_error, boot_fault_reason) =
-        boot::load(&ini_path, &data_dir, machine_id.as_deref()).into_parts();
+        boot::load(&ini_path, machine_id.as_deref()).into_parts();
     let safe = args.safe || config_error.is_some();
     // Config faults win over an older crash breadcrumb. Missing breadcrumb degrades to
     // "unknown"; neither case can abort the safe renderer.
@@ -779,8 +504,7 @@ async fn main() {
         })
     });
 
-    // ---- Extract-before-move: every field this main needs from `booted.manager` is
-    // read out HERE, before `booted.manager` moves into `fetch::run` below. ----
+    // The settings are read once, here: a change takes effect at the next start.
     let bootstrap = booted.manager.bootstrap().clone();
     let ready = selfwatch::Ready::default();
     selfwatch::spawn(
@@ -789,11 +513,6 @@ async fn main() {
         args.safe,
     );
     let device_id = booted.manager.device_id().to_string();
-    // SEC-09 reload gate: cloned before `device_id` moves into the telemetry
-    // thread's closure below — needed to build the `safe.html?device=` url if a
-    // credential-DACL violation trips mid-run (see `credential_violation_sink`
-    // in `.setup()`).
-    let device_id_for_reload = device_id.clone();
     // Build once, before `device_id` moves into telemetry. Recovery uses this same
     // diagnostic URL, never the configured remote home, while safe mode is active.
     let safe_url = safe.then(|| {
@@ -816,69 +535,37 @@ async fn main() {
         .clone()
         .unwrap_or_else(|| booted.manager.home_url());
     let network = booted.manager.current().network.clone();
-    // P1-D2b Task 6: read once, at boot, for the document-start injection + zoom lock.
-    // These are baked into the webview at BUILD time (`initialization_script`/
-    // `SetZoomFactor` below) — a later config fetch that changes any of the three
-    // does NOT take effect until the next process restart (see `inject`'s module doc).
     let display = booted.manager.current().display.clone();
     let content_zoom = booted.manager.current().content.zoom;
-    // P1-D2c Task 3: read once, at boot, like the zoom/injection fields above — a
-    // later config fetch changing `idle_reset_seconds` takes effect only on the next
-    // process restart (this loop is spawned once, below, and never re-reads config).
     let idle_reset_seconds = booted.manager.current().content.idle_reset_seconds;
     let allow_text_selection = booted.manager.current().input.allow_text_selection;
-    // P1-F1 Task 3: same "read once, next-restart to change" convention as the fields
-    // above — the nightly-reload timer is spawned once, below, and never re-reads
-    // config (a later config fetch changing either field takes effect only on the
-    // next process restart).
     let nightly_reload = booted.manager.current().maintenance.nightly_reload.clone();
     let restart_app = booted.manager.current().maintenance.restart_app.clone();
     let maintenance_timezone = booted.manager.current().maintenance.timezone.clone();
-    // P1-D2e Task 2: same "read once, next-restart to change" convention as the
-    // fields above — the health-sample timer is spawned once, below, and never
-    // re-reads config.
     let health_sample_s = booted.manager.current().logging.health_sample_s;
     let max_webview_mem_mb = booted.manager.current().maintenance.max_webview_mem_mb;
     let logging = booted.manager.current().logging.clone();
     let logging_level = logging.level.clone();
-    // P1-D2c Task 4: same "read once, next-restart to change" convention as the
-    // three fields above — remote `input.exit_gesture` wins over bootstrap
-    // `[exit_gesture]` (cfg-12), resolved once here via `gesture::effective_gesture`
-    // and handed to both trigger paths (`shortcuts::install`'s chord,
-    // `gesture::install`'s tap capture) below.
+    // `input.exit_gesture` wins over `kiosk.ini`'s `[exit_gesture]` (cfg-12). Both trigger
+    // paths get the result: `shortcuts::install`'s chord and `gesture::install`'s taps.
     let exit_gesture = gesture::effective_gesture(
         booted.manager.current().input.exit_gesture.as_ref(),
         bootstrap.exit_gesture.as_ref(),
     );
-    // The PIN itself IS live: `fetch::run` swaps it on every config apply.
-    let exit_pin: pinpad::SharedPin = Arc::new(ArcSwap::from_pointee(
-        exit_gesture.as_ref().map(|g| g.pin_hash.clone()),
-    ));
+    let exit_pin = exit_gesture.as_ref().map(|g| g.pin_hash.clone());
     let credential_path = config_dir.join(&bootstrap.credential);
-    // SEC-09 reload gate: fetch::run re-checks the DACL on its own poll cadence
-    // and needs its own copy — `credential_path` itself moves into the
-    // telemetry thread's closure below.
-    let credential_path_for_reload = credential_path.clone();
-    let config_url = bootstrap.config_url.clone();
-    let poll_s = network.config_poll_s;
     let probe_url = resolve_probe_url(&network.connectivity_check_url, &home_url);
     let machine_cfg = booted.machine_cfg;
     let first_event = booted.first_event;
     let warnings = booted.warnings;
 
-    // Live-swappable nav policy (P1-D2b Task 1): built from the just-booted config so
-    // the very first navigation is already judged by it. `fetch::run` (below) stores a
-    // fresh one on every successful config apply; the guard install (Task 2) reads it
-    // lock-free via `nav_policy.load()`.
+    // Built before the window, so the very first navigation is already judged by it.
     let policy = if safe {
         NavPolicy::from_config(&kiosk_core::config::schema::Content::default(), &home_url)
     } else {
         NavPolicy::from_config(&booted.manager.current().content, &home_url)
     };
-    let nav_policy: SharedNavPolicy = Arc::new(ArcSwap::from_pointee(policy));
-    let nav_policy_fetch = nav_policy.clone();
-    let (policy_updates_tx, policy_updates_rx) = std::sync::mpsc::channel::<Arc<NavPolicy>>();
-    let policy_updates_fetch = policy_updates_tx.clone();
+    let nav_policy: SharedNavPolicy = Arc::new(policy);
 
     // TEL-01: ONE clock, cloned into both the logger stack and the prober. Two
     // independent clocks would give each its own, disagreeing view of the
@@ -886,43 +573,8 @@ async fn main() {
     let clock = TrustedClock::new();
 
     let (tx, rx) = event_channel(first_event);
-    // `refetch` carries `Effect::RefetchConfig` (TauriSink `notify_one`) → `fetch::run`'s
-    // immediate poll. I1: in D2a that effect only ever comes from FSM rule 10
-    // `(Offline, Reconnected)`, and nothing emits `Reconnected` (the probe emits only
-    // `LinkChanged` — see `probe::run`). So this handle is forward-wired but dormant;
-    // reconnect recovery runs via rule 4 + the periodic poll. Not dead code.
-    let refetch = Arc::new(Notify::new());
     let cancel = CancellationToken::new();
-    // SEC-09 (Critical 2 fix, narrowed further by the final review's FIX 2): once
-    // the reload gate reports a credential-DACL violation and the kiosk has
-    // navigated to `safe.html`, NOTHING may navigate the webview away from it
-    // again — but `probe::run` keeps emitting `LinkChanged` and `fetch::run` keeps
-    // polling, because `AppState::Safe` is entered out-of-band (no `Event`
-    // transitions into it, by design — see `kiosk_core::app::state`) and neither
-    // task was ever told to stop. A CHILD of `cancel` scoped to exactly
-    // `probe`/`fetch` (never `driver`, and never `idle`/`health`,
-    // which must keep running and reporting regardless of safe mode) lets the
-    // credential-violation handler in `.setup()` (below) permanently silence the
-    // only two tasks that can PRODUCE a navigating `AppEvent`, without touching
-    // the rest of the process. `driver::run` is deliberately NOT cancelled by
-    // this token (see its spawn site below, and `driver::SafeLatchedSink`'s doc
-    // comment): the driver task must stay alive so a later `IdleExpired` can
-    // still dispatch `Effect::ClearProfile` — the FSM's privacy gate — through to
-    // `TauriSink`. The `SafeLatchedSink` latch, not task cancellation, is what
-    // stops a `Navigate`/`ShowVideo` effect from reaching the webview once
-    // tripped. A normal shutdown still cancels this token too, since it is a
-    // child of `cancel`.
-    let fetch_probe_cancel = cancel.child_token();
     let prober = Prober::new(clock.clone());
-    // SEC-09 reload gate: `fetch::run` detects a credential-DACL violation on its
-    // own poll cadence but has no window/`AppHandle` yet at the point it's spawned
-    // (below, before `tauri::Builder` even runs `.setup()`), so it cannot navigate
-    // directly. It reports the fault message once over this channel; the
-    // `.setup()`-spawned receiver below (which DOES have a `TauriSink`) does the
-    // actual `safe.html` navigation — the same navigate path boot uses, not a
-    // second mechanism.
-    let (credential_violation_tx, credential_violation_rx) = mpsc::channel::<String>(1);
-
     // The P1-B logger `Transport` is `reqwest::blocking`, which panics if it is built
     // OR driven inside a tokio runtime (it stands up and drops its own internal
     // runtime, forbidden in an async context). So the ENTIRE logger stack — `build`
@@ -1018,24 +670,13 @@ async fn main() {
     // `spool_boot_config_error`'s call site). No `telem.config_error` call belongs
     // here: it would be a guaranteed no-op against a disabled handle.
 
-    // P1-F1 Task 2: `--safe` must make no remote request — no config fetch, no
-    // prober, no remote content navigation. `booted.manager`/`network`/`prober` are
-    // simply left unmoved and drop here; everything `.setup()` needs from them was
-    // already extracted above.
+    // `--safe` must make no remote request: no prober and no site.
     if !safe {
-        tokio::spawn(fetch::run(
-            booted.manager, // MOVES — every field needed above was extracted first.
-            config_url,
-            poll_s,
+        tokio::spawn(retry::run(
+            home_url,
+            retry::EVERY,
             tx.clone(),
-            telem.clone(),
-            refetch.clone(),
-            fetch_probe_cancel.clone(),
-            nav_policy_fetch,
-            policy_updates_fetch,
-            credential_path_for_reload,
-            credential_violation_tx,
-            exit_pin.clone(),
+            cancel.clone(),
         ));
         tokio::spawn(probe::run(
             prober,
@@ -1043,7 +684,7 @@ async fn main() {
             probe_url,
             tx.clone(),
             telem.clone(),
-            fetch_probe_cancel.clone(),
+            cancel.clone(),
         ));
     }
     // P1-D2c Task 3: emits `IdleExpired` UNCONDITIONALLY — the FSM (rule 9) already
@@ -1127,15 +768,12 @@ async fn main() {
 
     let windowed = args.windowed;
     let tx_setup = tx.clone();
-    let refetch_setup = refetch.clone();
     let offline_url = offline_url(&config_dir);
     let telem_setup = telem.clone();
     let cancel_setup = cancel.clone();
-    let fetch_probe_cancel_setup = fetch_probe_cancel.clone();
     let nav_policy_setup = nav_policy.clone();
     let exit_gesture_setup = exit_gesture.clone();
     let ready_setup = ready.clone();
-    let policy_updates_rx_setup = policy_updates_rx;
     let data_dir_setup = data_dir.clone();
 
     // P1-D2c Task 5: the `verify_pin` command's state. `resolve_data_dir()` is a
@@ -1224,12 +862,13 @@ async fn main() {
                 let guard_policy = nav_policy_setup.clone();
                 let guard_telem = telem_setup.clone();
                 builder = builder.on_navigation(move |url| {
-                    let policy = guard_policy.load();
                     let decision = scheme_guard::navigation_block_reason(
                         url.as_str(),
-                        policy.scheme_allowlist(),
+                        guard_policy.scheme_allowlist(),
                     )
-                    .or_else(|| nav::should_block(&policy, url.as_str(), nav::ENFORCE_ALL_FRAMES));
+                    .or_else(|| {
+                        nav::should_block(&guard_policy, url.as_str(), nav::ENFORCE_ALL_FRAMES)
+                    });
                     match decision {
                         Some(reason) => {
                             guard_telem.nav_blocked(reason.as_str(), url.as_str());
@@ -1317,7 +956,6 @@ async fn main() {
                 &window,
                 telem_setup.clone(),
                 nav_policy_setup.clone(),
-                policy_updates_rx_setup,
                 data_dir_setup,
             );
             hardening::apply(
@@ -1350,18 +988,10 @@ async fn main() {
             let sink = TauriSink {
                 app: app.handle().clone(),
                 tx: tx_setup.clone(),
-                refetch: refetch_setup.clone(),
                 telem: telem_setup.clone(),
                 splash_on_screen,
                 offline_url,
             };
-            // SEC-09 Critical 2 fix: the ONE `EffectSink` `driver::run` ever dispatches
-            // through — see `latch_handle()`'s use below at the credential-violation
-            // spawn, and `driver::SafeLatchedSink`'s doc comment for why wrapping here
-            // (rather than hardening `probe::run`/`driver::run`'s `select!`
-            // separately) closes every producer, present or future, in one place.
-            let latched_sink = SafeLatchedSink::new(sink.clone());
-
             // P1-F1 Task 2: `--safe` never drives the FSM (`AppState::Safe` has no
             // `Event` transitions in) or spawns the remote-content driver — it just
             // renders the bundled safe page once, directly, with the device id plus
@@ -1370,35 +1000,6 @@ async fn main() {
             if let Some(safe_url) = safe_url.as_deref() {
                 sink.navigate(safe_url);
             } else {
-                // SEC-09 reload gate: `fetch::run` cannot navigate directly (it was
-                // spawned before this window existed — see the channel's doc comment
-                // at its creation), so it reports the violation message once here,
-                // where a real `TauriSink` exists, and THIS task performs the actual
-                // `safe.html` navigation — the exact same call `--safe` uses above,
-                // never a second mechanism. One-shot: once tripped there is nothing
-                // left to watch for (`fetch::run` has already stopped polling).
-                // SEC-09 Critical 2 fix: `driver::run` below is handed a
-                // `SafeLatchedSink` wrapping `sink`, not `sink` directly — the choke
-                // point every `Navigate`/`ShowVideo` effect funnels through. This
-                // `latch_handle()` is a second, `Clone`+`Send` handle onto that SAME
-                // latch, so this task (which navigates through its own unwrapped
-                // `sink` clone, never through `dispatch`) can still trip it. Tripping
-                // it makes every later `dispatch` on the driver's sink a no-op,
-                // regardless of whether the event behind it was already buffered in
-                // the channel or produced by an in-flight probe that lands after
-                // `fetch_probe_cancel.cancel()` — closing the residual race
-                // cancellation alone left open.
-                let credential_violation_sink = sink.clone();
-                let fetch_probe_cancel_violation = fetch_probe_cancel_setup.clone();
-                let safe_mode_latch = latched_sink.latch_handle();
-                tokio::spawn(hold_safe_after_credential_violation(
-                    credential_violation_rx,
-                    device_id_for_reload,
-                    move |url| credential_violation_sink.navigate(url),
-                    fetch_probe_cancel_violation,
-                    safe_mode_latch,
-                ));
-
                 // P1-F1 Task 3: nightly-reload timer. Fires `IdleExpired` INTO the FSM
                 // rather than navigating the webview directly, so the reload obeys the
                 // machine's rules (state.rs rule 9): Online + idle_clear clears the
@@ -1439,25 +1040,12 @@ async fn main() {
                     cancel_setup.clone(),
                 ));
 
-                // SEC-09 final review, FIX 2: `driver::run` is handed the top-level
-                // shutdown `cancel`, NOT `fetch_probe_cancel_setup` — the credential-
-                // violation handler cancels only `fetch::run`/`probe::run` (see
-                // `hold_safe_after_credential_violation`'s doc comment), leaving the
-                // driver task alive so idle-triggered `ClearProfile` keeps reaching
-                // `TauriSink` even after a reload-gate violation latches navigation.
-                // The `SafeLatchedSink` wrapping `latched_sink` above is the sole
-                // choke point that must (and does — see this module's
-                // `a_reported_violation_leaves_the_driver_running_but_latched` test)
-                // close the navigation race; cancelling the driver task itself would
-                // reopen the exact idle-clear gap eadca54's commit message claimed to
-                // fix but did not (the driver task would simply exit and dispatch
-                // nothing at all, `ClearProfile` included).
                 tokio::spawn(driver::run(
                     rx,
                     Driver {
                         machine: Machine::new(machine_cfg),
                     },
-                    Box::new(latched_sink),
+                    Box::new(sink),
                     cancel_setup.clone(),
                 ));
             }

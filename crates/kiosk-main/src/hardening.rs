@@ -291,7 +291,7 @@ mod windows_impl {
                     let mut raw_kind = webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
                     args.PermissionKind(&mut raw_kind)?;
                     let kind = super::classify_permission_kind(raw_kind.0);
-                    let allowed = permission_allowed(kind, nav_policy.load().permissions());
+                    let allowed = permission_allowed(kind, nav_policy.permissions());
                     args.SetState(if allowed {
                         COREWEBVIEW2_PERMISSION_STATE_ALLOW
                     } else {
@@ -463,9 +463,9 @@ mod linux_impl {
 
                 let allowed = match verdict {
                     Verdict::Deny => false,
-                    Verdict::Kind(kind) => permission_allowed(kind, policy.load().permissions()),
+                    Verdict::Kind(kind) => permission_allowed(kind, policy.permissions()),
                     Verdict::Both => {
-                        let permissions = policy.load();
+                        let permissions = &policy;
                         permission_allowed(PermissionKind::Camera, permissions.permissions())
                             && permission_allowed(
                                 PermissionKind::Microphone,

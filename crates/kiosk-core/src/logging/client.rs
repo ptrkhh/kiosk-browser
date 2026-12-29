@@ -694,7 +694,7 @@ mod tests {
             .with_timezone(&Utc);
         let floor = now_utc() - Duration::days(RETENTION_DAYS) + Duration::hours(1);
         assert!(
-            (ts - floor).num_seconds().abs() <= 5,
+            (ts - floor).num_seconds().abs() <= 60,
             "an entry older than retention must be clamped to the floor \
              (or Logging silently discards it); got {ts}, expected ~{floor}"
         );

@@ -1,18 +1,12 @@
-//! Boot wiring (spec §5, P1-D2a Task 2): parse `kiosk.ini`, resolve device identity, boot
-//! the `ConfigManager`, and derive the driver's `MachineConfig` + first `AppEvent`. Pure
-//! marshalling only — parsing, signature verification, defaults and validation all live in
-//! kiosk-core; this module never reimplements them.
-//!
-//! Wired into `main.rs` (Task 6): `main` calls [`boot`] and builds the `Driver`/
-//! `TauriSink` from the returned `Booted`.
+//! Boot wiring (spec §5): read `kiosk.ini` and `kiosk-config.json`, resolve device identity,
+//! and derive the driver's `MachineConfig` + first `AppEvent`. Parsing, defaults and
+//! validation all live in kiosk-core; this module never reimplements them.
 
 use std::path::Path;
 
 use kiosk_core::app::state::{Event as AppEvent, MachineConfig};
 use kiosk_core::config::bootstrap::BootstrapConfig;
 use kiosk_core::config::schema::Content;
-use kiosk_core::config::signature::VerifyingKey;
-use kiosk_core::config::store::{ConfigStore, LAST_GOOD_FILE};
 use kiosk_core::config::ConfigManager;
 use kiosk_core::error::ConfigError;
 use kiosk_core::logging::auth::ServiceAccount;
@@ -20,15 +14,11 @@ use kiosk_core::logging::auth::ServiceAccount;
 use crate::credential_acl;
 
 /// The stable `config.error` reason (spec §8/SEC-09) for a credential whose DACL
-/// grants read to someone other than its owner/SYSTEM — reported distinctly from a
-/// signature/rollback/device-binding rejection. Shared with `fetch::run` (the
-/// reload gate), which re-checks the same DACL on the config-poll cadence.
+/// grants read to someone other than its owner/SYSTEM.
 pub(crate) const CREDENTIAL_PERMISSIONS_REASON: &str = "credential_permissions";
 
 /// The exact operator-facing message (spec §8/SEC-09) for a credential-permissions
-/// violation, shown on `safe.html?err=` and handed to `telem.config_error` (which
-/// only carries `reason`, not this text — the reload gate emits the same text via
-/// [`CREDENTIAL_PERMISSIONS_REASON`]'s companion `try_send`).
+/// violation, shown on `safe.html?err=`.
 pub(crate) const CREDENTIAL_PERMISSIONS_MESSAGE: &str =
     "credential file permissions are not owner-only — refusing to load";
 
@@ -86,88 +76,53 @@ impl BootOutcome {
     }
 }
 
-/// The compiled-in Ed25519 verifying key (spec §8). `None` when no key was baked in at
-/// build time (`KIOSK_CONFIG_PUBKEY_B64` unset) — fail-closed: `ConfigManager` then rejects
-/// every fetched/last-good config, but boot itself still succeeds off the bootstrap config.
-pub fn pinned_key() -> Option<VerifyingKey> {
-    kiosk_core::config::signature::pinned_key().ok()
-}
+/// The kiosk's settings, next to `kiosk.ini`.
+const SETTINGS_FILE: &str = "kiosk-config.json";
 
-/// Parse `kiosk.ini`, resolve the device id (`machine_id` when the ini leaves it empty), boot the `ConfigManager` against `data_dir`,
-/// and derive the FSM's starting config + first event.
+/// `settings`: the bytes of `kiosk-config.json`, if the folder has one. `machine_id` is used
+/// when the ini leaves `device_id` empty.
 pub fn boot(
     ini_text: &str,
-    data_dir: &Path,
+    settings: Option<&[u8]>,
     machine_id: Option<&str>,
-) -> Result<Booted, ConfigError> {
-    let bootstrap = BootstrapConfig::parse(ini_text)?;
+) -> Result<Booted, String> {
+    let ini_error = |e: ConfigError| format!("kiosk.ini: {e}");
+    let bootstrap = BootstrapConfig::parse(ini_text).map_err(ini_error)?;
     let device_id =
-        kiosk_core::identity::effective_device_id(bootstrap.device_id.as_deref(), machine_id)?;
-    let store = ConfigStore::new(data_dir);
-    let key = pinned_key();
-    let (manager, applied) = ConfigManager::boot(bootstrap, device_id, store, key);
+        kiosk_core::identity::effective_device_id(bootstrap.device_id.as_deref(), machine_id)
+            .map_err(ini_error)?;
+    let (manager, warnings) = ConfigManager::load(bootstrap, device_id, settings)
+        .map_err(|e| format!("{SETTINGS_FILE}: {e}"))?;
     let machine_cfg = machine_config(&manager.current().content);
     let first_event = boot_event(&manager.home_url());
     Ok(Booted {
         manager,
         machine_cfg,
         first_event,
-        warnings: applied.warnings,
+        warnings,
     })
 }
 
-/// An install's own plain-JSON config, next to `kiosk.ini`.
-const LOCAL_CONFIG_FILE: &str = "kiosk-config.json";
-
-/// A keyless build rejects every fetched config, so `config-lastgood.json` is its whole
-/// config, and every install on the machine shares the one data dir that holds it. When
-/// this install ships its own `kiosk-config.json`, write it over last-good before boot so
-/// the exe runs with its own folder's rules however it is started. Signed builds never do
-/// this: their last-good comes only from a verified fetch and carries the anti-rollback
-/// floor.
-fn adopt_local_config(config_dir: &Path, data_dir: &Path) -> Result<(), String> {
-    let local = config_dir.join(LOCAL_CONFIG_FILE);
-    if pinned_key().is_some() || !local.exists() {
-        return Ok(());
-    }
-    // read + write, not `fs::copy`: copy carries a read-only attribute over to last-good,
-    // and the next boot's overwrite would then fail.
-    std::fs::read(&local)
-        .and_then(|bytes| {
-            std::fs::create_dir_all(data_dir)?;
-            std::fs::write(data_dir.join(LAST_GOOD_FILE), bytes)
-        })
-        .map_err(|e| format!("kiosk-main: cannot apply {} ({e})", local.display()))
+fn read_and_boot(ini_path: &Path, machine_id: Option<&str>) -> Result<Booted, String> {
+    let unreadable = |path: &Path, e| format!("cannot read {} ({e})", path.display());
+    let ini = std::fs::read_to_string(ini_path).map_err(|e| unreadable(ini_path, e))?;
+    let settings_path = ini_path.with_file_name(SETTINGS_FILE);
+    let settings = match std::fs::read(&settings_path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(unreadable(&settings_path, e)),
+    };
+    boot(&ini, settings.as_deref(), machine_id)
 }
 
 /// Load boot config and credential without letting either fault abort the process.
-pub fn load(ini_path: &Path, data_dir: &Path, machine_id: Option<&str>) -> BootOutcome {
-    let config_dir = ini_path.parent().unwrap_or_else(|| Path::new("."));
-    // Fail closed: booting on the shared last-good would run another install's rules.
-    if let Err(error) = adopt_local_config(config_dir, data_dir) {
-        return BootOutcome::RenderSafe {
-            booted: safe_boot(data_dir, machine_id),
-            error,
-            reason: None,
-        };
-    }
-    let loaded = std::fs::read_to_string(ini_path)
-        .map_err(|e| format!("kiosk-main: cannot read {} ({e})", ini_path.display()))
-        .and_then(|text| {
-            boot(&text, data_dir, machine_id).map_err(|e| {
-                format!(
-                    "kiosk-main: {} is not a valid kiosk.ini: {e}",
-                    ini_path.display()
-                )
-            })
-        });
-
-    let booted = match loaded {
+pub fn load(ini_path: &Path, machine_id: Option<&str>) -> BootOutcome {
+    let booted = match read_and_boot(ini_path, machine_id) {
         Ok(booted) => booted,
         Err(error) => {
             return BootOutcome::RenderSafe {
-                booted: safe_boot(data_dir, machine_id),
-                error,
+                booted: safe_boot(machine_id),
+                error: format!("kiosk-main: {error}"),
                 reason: None,
             }
         }
@@ -229,7 +184,7 @@ pub fn load(ini_path: &Path, data_dir: &Path, machine_id: Option<&str>) -> BootO
     }
 }
 
-fn safe_boot(data_dir: &Path, machine_id: Option<&str>) -> Booted {
+fn safe_boot(machine_id: Option<&str>) -> Booted {
     let device_id = machine_id
         .map(str::trim)
         .filter(|id| !id.is_empty() && !id.chars().any(|c| matches!(c, '\r' | '\n')))
@@ -237,7 +192,7 @@ fn safe_boot(data_dir: &Path, machine_id: Option<&str>) -> Booted {
     let ini = format!(
         "[kiosk]\nconfig_url = https://invalid/\ndevice_id = {device_id}\nsite = safe\nproject_id = safe\ncredential = missing\n\n[bootstrap]\nurl = {APP_SAFE_URL}\n"
     );
-    boot(&ini, data_dir, None).expect("built-in safe config is valid")
+    boot(&ini, None, None).expect("built-in safe config is valid")
 }
 
 const APP_SAFE_URL: &str = "http://tauri.localhost/safe.html";
@@ -283,21 +238,14 @@ mod tests {
     }
 
     #[test]
-    fn pinned_key_is_none_when_no_key_is_compiled_in() {
-        // This dev build does not set KIOSK_CONFIG_PUBKEY_B64 — fail closed.
-        assert!(pinned_key().is_none());
-    }
-
-    #[test]
-    fn boot_with_no_store_uses_bootstrap_and_emits_config_applied() {
-        let dir = tempfile::tempdir().unwrap();
+    fn a_boot_without_a_settings_file_opens_the_bootstrap_url() {
         // A genuinely minimal-but-valid kiosk.ini: BootstrapConfig::parse requires
         // kiosk.config_url/site/project_id/credential and bootstrap.url.
         let ini = "[kiosk]\nconfig_url = https://cfg.test/c.json\n\
                    device_id = test-device\nsite = s\nproject_id = p\n\
                    credential = cred.json\n\n\
                    [bootstrap]\nurl = https://site.test/\n";
-        let booted = boot(ini, dir.path(), None).expect("boot ok");
+        let booted = boot(ini, None, None).expect("boot ok");
         match booted.first_event {
             AppEvent::ConfigApplied { url } => assert_eq!(url, "https://site.test/"),
             other => panic!("expected ConfigApplied, got {other:?}"),
@@ -307,38 +255,49 @@ mod tests {
     /// Both shipped sample configs leave `device_id` empty.
     #[test]
     fn an_empty_device_id_falls_back_to_the_machine_id() {
-        let dir = tempfile::tempdir().unwrap();
         let ini = valid_ini().replace("device_id = test-device", "device_id =");
-        let booted = boot(&ini, dir.path(), Some("machine-1")).expect("boot ok");
+        let booted = boot(&ini, None, Some("machine-1")).expect("boot ok");
         assert_eq!(booted.manager.device_id(), "machine-1");
-        assert!(boot(&ini, dir.path(), None).is_err(), "no id at all");
+        assert!(boot(&ini, None, None).is_err(), "no id at all");
+    }
+
+    /// `kiosk.ini` + a usable key in a folder, with `settings` as its `kiosk-config.json`.
+    fn load_with_settings(settings: &[u8]) -> BootOutcome {
+        let dir = tempfile::tempdir().unwrap();
+        let ini_path = dir.path().join("kiosk.ini");
+        std::fs::write(&ini_path, valid_ini()).unwrap();
+        let cred_path = dir.path().join("cred.json");
+        std::fs::write(&cred_path, valid_credential_json()).unwrap();
+        #[cfg(windows)]
+        force_owner_only_acl(&cred_path);
+        #[cfg(unix)]
+        force_owner_only_mode(&cred_path);
+        std::fs::write(dir.path().join("kiosk-config.json"), settings).unwrap();
+        load(&ini_path, None)
     }
 
     #[test]
-    fn a_keyless_build_boots_on_its_own_folders_config() {
-        let install = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let ini_path = install.path().join("kiosk.ini");
-        std::fs::write(&ini_path, valid_ini()).unwrap();
-        let config = |host: &str| {
-            format!(
-                r#"{{"version":1,"revision":1,"content":{{"allowlist":["https://{host}/*"]}}}}"#
-            )
-        };
-        // Another install's config is the shared last-good, as after running that install.
-        std::fs::write(data.path().join(LAST_GOOD_FILE), config("other.test")).unwrap();
-        std::fs::write(install.path().join(LOCAL_CONFIG_FILE), config("site.test")).unwrap();
+    fn the_folders_file_is_used() {
+        match load_with_settings(br#"{"content":{"url":"https://file.test/"}}"#) {
+            BootOutcome::Ready(booted) => {
+                assert_eq!(booted.manager.home_url(), "https://file.test/")
+            }
+            BootOutcome::RenderSafe { error, .. } => panic!("{error}"),
+        }
+    }
 
-        let (booted, _, _) = load(&ini_path, data.path(), None).into_parts();
-        assert_eq!(
-            booted.manager.current().content.allowlist,
-            vec!["https://site.test/*".to_string()]
+    #[test]
+    fn a_broken_settings_file_shows_the_safe_page_and_names_the_file() {
+        let outcome = load_with_settings(b"{\"content\":{");
+        assert_render_safe(outcome, "kiosk-config.json");
+    }
+
+    #[test]
+    fn a_wrong_value_shows_the_safe_page_and_names_the_setting() {
+        assert_render_safe(
+            load_with_settings(br#"{"content":{"zoom":9}}"#),
+            "content.zoom",
         );
-
-        // A data dir that cannot take the file fails closed instead of booting on the old one.
-        let not_a_dir = data.path().join("not-a-dir");
-        std::fs::write(&not_a_dir, "").unwrap();
-        assert_render_safe(load(&ini_path, &not_a_dir, None), "cannot apply");
     }
 
     #[test]
@@ -347,10 +306,10 @@ mod tests {
         let ini_path = dir.path().join("kiosk.ini");
         std::fs::write(&ini_path, "not ini").unwrap();
 
-        match load(&ini_path, dir.path(), Some("machine-01")) {
+        match load(&ini_path, Some("machine-01")) {
             BootOutcome::RenderSafe { booted, error, .. } => {
                 assert_eq!(booted.manager.device_id(), "machine-01");
-                assert!(error.contains("not a valid kiosk.ini"));
+                assert!(error.contains("kiosk.ini: "), "{error}");
             }
             BootOutcome::Ready(_) => panic!("config fault must render safe"),
         }
@@ -359,10 +318,7 @@ mod tests {
     #[test]
     fn missing_config_load_returns_render_safe() {
         let dir = tempfile::tempdir().unwrap();
-        assert_render_safe(
-            load(&dir.path().join("kiosk.ini"), dir.path(), None),
-            "cannot read",
-        );
+        assert_render_safe(load(&dir.path().join("kiosk.ini"), None), "cannot read");
     }
 
     /// Non-Windows only (Task 3, SEC-09): `credential_is_owner_only`'s Unix arm
@@ -379,7 +335,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ini_path = dir.path().join("kiosk.ini");
         std::fs::write(&ini_path, valid_ini()).unwrap();
-        match load(&ini_path, dir.path(), None) {
+        match load(&ini_path, None) {
             BootOutcome::RenderSafe { error, reason, .. } => {
                 assert_eq!(reason, Some(CREDENTIAL_PERMISSIONS_REASON));
                 assert_eq!(error, CREDENTIAL_PERMISSIONS_MESSAGE);
@@ -404,7 +360,7 @@ mod tests {
         let ini_path = dir.path().join("kiosk.ini");
         std::fs::write(&ini_path, valid_ini()).unwrap();
         // No cred.json written — the file the ini names never exists.
-        match load(&ini_path, dir.path(), None) {
+        match load(&ini_path, None) {
             BootOutcome::RenderSafe { error, reason, .. } => {
                 assert_eq!(reason, Some(CREDENTIAL_PERMISSIONS_REASON));
                 assert_eq!(error, CREDENTIAL_PERMISSIONS_MESSAGE);
@@ -427,7 +383,7 @@ mod tests {
         let cred_path = dir.path().join("cred.json");
         std::fs::write(&cred_path, "{}").unwrap();
         force_owner_only_mode(&cred_path);
-        assert_render_safe(load(&ini_path, dir.path(), None), "cannot parse");
+        assert_render_safe(load(&ini_path, None), "cannot parse");
     }
 
     /// FIX 4 (SEC-09 final review): the Windows counterpart of
@@ -445,7 +401,7 @@ mod tests {
         let cred_path = dir.path().join("cred.json");
         std::fs::write(&cred_path, "{}").unwrap();
         force_owner_only_acl(&cred_path);
-        assert_render_safe(load(&ini_path, dir.path(), None), "cannot parse");
+        assert_render_safe(load(&ini_path, None), "cannot parse");
     }
 
     /// FIX 4 (SEC-09 final review): the case the review specifically flagged — a
@@ -481,7 +437,7 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
 
-        match load(&ini_path, dir.path(), None) {
+        match load(&ini_path, None) {
             BootOutcome::RenderSafe { error, reason, .. } => {
                 assert_eq!(
                     reason,
@@ -580,7 +536,7 @@ mod tests {
         std::fs::set_permissions(&cred_path, std::fs::Permissions::from_mode(0o644))
             .expect("chmod 0644 fixture credential");
 
-        match load(&ini_path, dir.path(), None) {
+        match load(&ini_path, None) {
             BootOutcome::Ready(_) => {}
             BootOutcome::RenderSafe { error, .. } => {
                 panic!("explicit permission bypass must allow a valid credential: {error:?}")
@@ -607,7 +563,7 @@ mod tests {
         force_owner_only_acl(&cred_path);
         #[cfg(unix)]
         force_owner_only_mode(&cred_path);
-        match load(&ini_path, dir.path(), None) {
+        match load(&ini_path, None) {
             BootOutcome::Ready(_) => {}
             BootOutcome::RenderSafe { error, .. } => {
                 panic!("a valid ini + valid credential must boot Ready, got {error:?}")
@@ -645,7 +601,7 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
 
-        match load(&ini_path, dir.path(), None) {
+        match load(&ini_path, None) {
             BootOutcome::RenderSafe { error, reason, .. } => {
                 assert_eq!(reason, Some(CREDENTIAL_PERMISSIONS_REASON));
                 assert_eq!(error, CREDENTIAL_PERMISSIONS_MESSAGE);
@@ -684,7 +640,7 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
 
-        match load(&ini_path, dir.path(), None) {
+        match load(&ini_path, None) {
             BootOutcome::Ready(_) => {}
             BootOutcome::RenderSafe { error, .. } => {
                 panic!("explicit permission bypass must allow a valid credential: {error:?}")

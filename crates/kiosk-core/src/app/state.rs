@@ -19,15 +19,11 @@
 //! *is* the stuck kiosk. `Online { url }` still carries its url because that url is the
 //! identity of what is on screen — but it is always a clone of `home`, by construction.
 //!
-//! # Driver contract: `ConfigApplied` must be level-triggered (a P1-D2 requirement)
+//! # Driver contract: `ConfigApplied` repeats
 //!
-//! A `ConfigApplied` whose url *changed* is only acted on while `Online` (navigate) or
-//! `Offline` (`go_online`). Delivered while `Clearing`, it is a deliberate no-op —
-//! re-navigating mid-clear would break the privacy gate. That is safe **only if `kiosk-main` re-emits `ConfigApplied` at level** (idempotent,
-//! on every poll — the same-url `Online` arm already absorbs the repeats), not edge-triggered
-//! (once per change). Under an edge-triggered driver a url change that lands during a
-//! clear would be dropped and never recover; under the level-triggered contract the FSM
-//! converges on the newest url the next time it is back in `Online`/`Offline`.
+//! `kiosk-main` sends `ConfigApplied` again every few minutes. That is what brings the site
+//! back after a failed load while the network is fine. While `Online` the repeat does nothing,
+//! and while `Clearing` it is ignored, because navigating then would break the privacy gate.
 
 use crate::net::prober::Link;
 
@@ -41,7 +37,7 @@ pub enum AppState {
     /// Showing the content site at `url`. `url` is always the current [`Machine::home`].
     Online { url: String },
     /// Showing the looping offline video: no network, or the site failed to load. Every
-    /// config check tries the site again.
+    /// repeated `ConfigApplied` tries the site again.
     Offline,
     /// A profile clear is in flight after an idle reset; the site stays hidden until
     /// [`Event::ProfileCleared`] arrives (spec §3.5).
@@ -51,7 +47,7 @@ pub enum AppState {
 }
 
 /// An input to the state machine. Emitted by `kiosk-main` from the prober, the webview,
-/// the idle timer, the profile-clear callback, and the config fetch.
+/// the idle timer, the profile-clear callback, and the retry timer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// Config loaded/applied; the effective home url to navigate to.
@@ -64,8 +60,6 @@ pub enum Event {
     IdleExpired,
     /// The async profile clear finished (Task 3, spec §3.5).
     ProfileCleared,
-    /// Network returned; triggers an immediate config refetch (Task 3, spec §3.3).
-    Reconnected,
 }
 
 /// A side effect for `kiosk-main` to execute. The FSM never acts (spec §4) — it only
@@ -80,8 +74,6 @@ pub enum Effect {
     ShowSplash,
     /// Clear cookies/storage (and autofill/login stores if `full`).
     ClearProfile { full: bool },
-    /// Kick a config refetch (on reconnect).
-    RefetchConfig,
 }
 
 /// The static configuration the machine needs to decide transitions. Built by `kiosk-main`
@@ -133,21 +125,14 @@ impl Machine {
         match (&self.state, event) {
             // Rule 1 (+ its natural extensions): config resolved while we are NOT already
             // showing the site → navigate there. `Boot`/`ConfigLoad` are the first-config
-            // paths; `Offline` is the recovery path: the driver re-sends `ConfigApplied` after
-            // every config check, and without this arm one failed load would leave the kiosk
+            // paths; `Offline` is the recovery path: the retry timer re-sends `ConfigApplied`,
+            // and without this arm one failed load would leave the kiosk
             // on the video for as long as the link stays up. (`Online + ConfigApplied` is the next
             // arm: it navigates only when the url actually changed.)
             (Boot | ConfigLoad | Offline, ConfigApplied { url }) => self.go_online(url),
 
-            // RT-04 / OD-6 (applied this revision): a config applied while Online that
-            // CHANGES `content.url` must navigate to the new url; the same url re-applied
-            // (the every-300s poll) must NOT reload the live page. `home` is the current
-            // url by the `go_online` invariant, so the equality check gates whether we
-            // navigate — and `go_online` refreshes `home` so a later rule-4 reconnect uses
-            // the new url, never the stale one. (The revert-on-failure half of RT-04 —
-            // fall back to config-lastgood when the post-change load fails while the link is
-            // up — needs the ConfigManager + connectivity signal + telemetry and is P1-D2's;
-            // see the report's handoff note.)
+            // The same url again (the retry timer) must NOT reload the live page; another url
+            // navigates there. `home` is the current url by the `go_online` invariant.
             (Online { .. }, ConfigApplied { url }) => {
                 if self.home.as_deref() == Some(url.as_str()) {
                     Vec::new()
@@ -199,11 +184,6 @@ impl Machine {
                 Some(url) => self.go_online(url),
                 None => Vec::new(),
             },
-
-            // Rule 10 (reconnect): network returned while Offline → kick a config refetch and
-            // STAY Offline. The resulting `ConfigApplied` drives the nav via the Offline+
-            // ConfigApplied arm above; navigating here would race that fetch on a stale home.
-            (Offline, Reconnected) => vec![Effect::RefetchConfig],
 
             // Rule 8: a LinkChanged to the link we are already in is a no-op
             // (the prober already damped it), and every other unmatched pair is a no-op for now.
@@ -627,44 +607,6 @@ mod tests {
         let fx = off.on(Event::IdleExpired);
         assert!(fx.is_empty(), "IdleExpired from Offline is a no-op");
         assert_eq!(off.state(), &AppState::Offline, "Offline unchanged");
-    }
-
-    // Rule 10 (reconnect) — Offline + Reconnected kicks a config refetch and STAYS Offline; the
-    // resulting ConfigApplied drives the nav via the existing Offline+ConfigApplied arm.
-    #[test]
-    fn offline_reconnected_refetches_config_and_stays_offline() {
-        let mut m = online();
-        m.on(Event::LinkChanged(Link::Offline));
-        assert_eq!(m.state(), &AppState::Offline, "premise: offline");
-
-        let fx = m.on(Event::Reconnected);
-
-        assert_eq!(
-            fx,
-            vec![Effect::RefetchConfig],
-            "reconnect kicks a config refetch"
-        );
-        assert_eq!(
-            m.state(),
-            &AppState::Offline,
-            "the refetch is in flight: stay Offline until ConfigApplied lands"
-        );
-    }
-
-    // Rule 10 (mirror) — Reconnected while not Offline is a no-op.
-    #[test]
-    fn reconnected_while_online_is_a_noop() {
-        let mut m = online();
-
-        let fx = m.on(Event::Reconnected);
-
-        assert!(fx.is_empty(), "Reconnected while Online is a no-op");
-        assert_eq!(
-            m.state(),
-            &AppState::Online {
-                url: HOME.to_string()
-            }
-        );
     }
 
     // Rule 9 (mirror) — ProfileCleared while NOT in Clearing is a no-op: only the async clear

@@ -1,36 +1,23 @@
-//! Live-swappable navigation policy (spec §3.6, P1-D2b Task 1).
+//! The navigation policy (spec §3.6).
 //!
 //! `NavPolicy` is a thin, read-only view over the config-derived navigation inputs
 //! (allowlist + scheme allowlist). It never reimplements the decision logic — every
-//! verdict is delegated to `kiosk_core::nav::decide`, which is itself adversarially
-//! host-tested in `kiosk-core`. This type exists only so the live config (which
-//! changes underneath a running kiosk on every successful fetch) can be read
-//! lock-free by WebView2's navigation callbacks (`ArcSwap::load`) while being
-//! swapped out by the config-apply path (`ArcSwap::store`) without blocking either
-//! side.
+//! verdict is delegated to `kiosk_core::nav::decide`.
 
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
 use kiosk_core::config::schema::{Content, Permissions};
 use kiosk_core::nav::allowlist::Allowlist;
 use kiosk_core::nav::filter::compile_filter;
 use kiosk_core::nav::{decide, Decision};
 
-/// Shared handle to the live policy: cloned into every reader (the nav guard) and
-/// the single writer (the config-apply path). `ArcSwap` gives readers a lock-free
-/// `load`, and the writer an atomic `store` — no navigation is ever judged against a
-/// half-updated policy.
-pub type SharedNavPolicy = Arc<ArcSwap<NavPolicy>>;
+pub type SharedNavPolicy = Arc<NavPolicy>;
 
-/// The navigation inputs derived from the currently-applied config. Rebuilt (never
-/// mutated) on every config apply, including the very first one at boot.
+/// The navigation inputs derived from the config. Built once, at start.
 pub struct NavPolicy {
     allowlist: Allowlist,
-    /// The live, already-expanded home URL (`active_url` in [`from_config`]). Read by
-    /// `recovery`'s `ProcessFailed` handler so crash-recovery navigates to the CURRENT
-    /// operator-pushed home, not a stale boot snapshot — rebuilt on every config apply
-    /// (fetch.rs re-stores the policy), so it tracks automatically.
+    /// The already-expanded home URL (`active_url` in [`from_config`]), where `recovery` goes
+    /// after a crash.
     home: String,
     scheme_allowlist: Vec<String>,
     permissions: Permissions,
@@ -52,7 +39,7 @@ impl NavPolicy {
         }
     }
 
-    /// The live home URL (already expanded), for `recovery`'s crash-recovery Navigate.
+    /// The home URL (already expanded), for `recovery`'s crash-recovery Navigate.
     pub fn home(&self) -> &str {
         &self.home
     }
