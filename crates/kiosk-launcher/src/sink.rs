@@ -29,7 +29,7 @@ use kiosk_core::logging::{Logger, MAX_BATCH};
 use kiosk_core::watchdog::{Action, Event, WatchdogEvent};
 use serde_json::{Map, Value};
 
-use crate::clock::now;
+use crate::clock::{now, wall_clock};
 use crate::credential_acl;
 use crate::job::Job;
 use crate::loop_::ActionSink;
@@ -180,7 +180,7 @@ pub fn breadcrumb(data_dir: &Path, reason: &str, detail: &str) {
     let _ = std::fs::create_dir_all(data_dir);
     if let Ok(mut f) = std::fs::File::create(data_dir.join(DEGRADED_FILE)) {
         use std::io::Write;
-        let _ = writeln!(f, "{} {reason}: {detail}", now());
+        let _ = writeln!(f, "{} {reason}: {detail}", wall_clock());
         let _ = f.sync_all();
     }
 }

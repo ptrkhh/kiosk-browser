@@ -332,7 +332,7 @@ mod unix_tests {
         let dir = std::env::temp_dir().join(format!(
             "kiosk-launcher-lock-{}-{}",
             std::process::id(),
-            crate::clock::now()
+            crate::clock::wall_clock()
         ));
         let first = acquire_single_instance_at(&dir).expect("first lock attempt");
         assert!(first.is_some());
