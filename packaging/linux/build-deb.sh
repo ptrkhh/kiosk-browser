@@ -3,7 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE="${KIOSK_DEB_STAGE:-$ROOT/packaging/linux/.stage}"
-OUT="${1:-$ROOT/kiosk_0.1.0_amd64.deb}"
+VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/Cargo.toml")"
+OUT="${1:-$ROOT/kiosk_${VERSION}_amd64.deb}"
 
 test -x "$ROOT/target/release/kiosk-main"
 test -x "$ROOT/target/release/kiosk-launcher"
@@ -13,6 +14,7 @@ mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/lib/kiosk" "$STAGE/usr/share/kiosk" \
 
 install -m 0755 "$ROOT/target/release/kiosk-main" "$STAGE/usr/lib/kiosk/kiosk-main"
 install -m 0755 "$ROOT/target/release/kiosk-launcher" "$STAGE/usr/lib/kiosk/kiosk-launcher"
+install -m 0755 "$ROOT/target/release/examples/kioskctl" "$STAGE/usr/lib/kiosk/kioskctl"
 for page in offline.html pinpad.html safe.html splash.html; do
   install -m 0644 "$ROOT/crates/kiosk-main/bundled/$page" "$STAGE/usr/lib/kiosk/$page"
 done
@@ -38,9 +40,19 @@ mkdir -p "$SHLIBDEPS_DIR/debian"
 install -m 0644 "$STAGE/DEBIAN/control" "$SHLIBDEPS_DIR/debian/control"
 (cd "$SHLIBDEPS_DIR" && dpkg-shlibdeps -O \
   -e "$STAGE/usr/lib/kiosk/kiosk-main" \
-  -e "$STAGE/usr/lib/kiosk/kiosk-launcher") > "$STAGE/DEBIAN/substvars"
+  -e "$STAGE/usr/lib/kiosk/kiosk-launcher" \
+  -e "$STAGE/usr/lib/kiosk/kioskctl") > "$STAGE/DEBIAN/substvars"
+cat > "$SHLIBDEPS_DIR/changelog" <<CHANGELOG
+kiosk ($VERSION) stable; urgency=medium
+
+  * See https://github.com/ptrkhh/kiosk-browser/releases
+
+ -- kiosk browser maintainers <maintainers@example.invalid>  $(date -R)
+CHANGELOG
+install -d "$STAGE/usr/share/doc/kiosk"
+gzip -9nc "$SHLIBDEPS_DIR/changelog" > "$STAGE/usr/share/doc/kiosk/changelog.gz"
 (cd "$SHLIBDEPS_DIR" && dpkg-gencontrol -pkiosk -P"$STAGE" \
-  -c"$STAGE/DEBIAN/control" -l"$ROOT/packaging/linux/DEBIAN/changelog" \
+  -c"$STAGE/DEBIAN/control" -l"$SHLIBDEPS_DIR/changelog" \
   -T"$STAGE/DEBIAN/substvars" -O"$STAGE/DEBIAN/control.generated")
 mv "$STAGE/DEBIAN/control.generated" "$STAGE/DEBIAN/control"
 if grep -q '${shlibs:Depends}' "$STAGE/DEBIAN/control"; then

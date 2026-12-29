@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs the launcher in cage for kiosk.service and ends with the launcher's own exit code.
-# Debian 12's cage (0.1.4) always ends with 0, so after a technician exit (86) systemd would
+# Ubuntu 24.04's cage (0.1.5) always ends with 0, so after a technician exit (86) systemd would
 # start the kiosk again.
 status="$XDG_RUNTIME_DIR/launcher-status"
 cage -- sh -c '"$1" --config /etc/kiosk; echo $? > "$0"' "$status" "${0%/*}/kiosk-launcher"

@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   gate:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     outputs:
       dry_run: ${{ inputs.dry_run || false }}
     steps:
@@ -52,38 +52,9 @@ jobs:
     needs: gate
     uses: ./.github/workflows/build.yml
 
-  build-deb:
-    needs: build
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y dpkg-dev lintian cage
-      - uses: actions/download-artifact@v4
-        with:
-          name: kiosk-linux-x86_64-${{ github.sha }}
-          path: artifacts/linux
-      - name: Stage release binaries
-        run: |
-          mkdir -p target/release
-          cp artifacts/linux/kiosk-main target/release/
-          cp artifacts/linux/kiosk-launcher target/release/
-          chmod +x target/release/kiosk-main target/release/kiosk-launcher
-      - name: Assemble package in the declared order
-        run: packaging/linux/build-deb.sh "$GITHUB_WORKSPACE/kiosk_0.1.0_amd64.deb"
-      - name: Lint package
-        run: lintian --fail-on error kiosk_0.1.0_amd64.deb
-      - uses: actions/upload-artifact@v4
-        with:
-          name: kiosk-deb-${{ github.sha }}
-          path: kiosk_0.1.0_amd64.deb
-          if-no-files-found: error
-
   publish:
-    needs: [gate, build-deb]
-    runs-on: ubuntu-22.04
+    needs: [gate, build]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -98,5 +69,5 @@ jobs:
             echo "dry_run: all gates passed; release creation skipped"
             exit 0
           fi
-          gh release create "$GITHUB_REF_NAME" release/kiosk_0.1.0_amd64.deb \
+          gh release create "$GITHUB_REF_NAME" release/kiosk_*_amd64.deb \
             --draft --title "$GITHUB_REF_NAME" --generate-notes

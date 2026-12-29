@@ -40,11 +40,10 @@ test ! -e /etc/kiosk/kiosk-config.json
 test ! -e /etc/kiosk/kiosk-credential.json
 test ! -e /etc/kiosk/kiosk-offline.mp4
 systemctl --root=/ is-enabled kiosk.service | grep -qx enabled
-systemd-analyze verify packaging/linux/kiosk.service
+systemd-analyze verify /lib/systemd/system/kiosk.service
 
 control_dir="$(mktemp -d)"
 trap 'rm -rf "$control_dir"' EXIT
 dpkg-deb -e "$KIOSK_DEB" "$control_dir"
-! grep -R -q 'BEGIN PRIVATE KEY' "$control_dir"
-! grep -R -q 'shlibs:Depends' "$control_dir/control"
+if grep -R -E 'BEGIN PRIVATE KEY|shlibs:Depends' "$control_dir"; then exit 1; fi
 echo "container assertions passed"

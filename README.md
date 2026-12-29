@@ -162,9 +162,10 @@ Alongside Assigned Access / Shell Launcher, the imaging baseline (spec §7.2) mu
 
 ### Linux / Android (summary — see spec §7.2)
 
-- **Linux:** a **cage** (Wayland) locked session is the supported secure config; disable VT
-  switching/zap (`NAutoVTs=0`/`ReserveVT=0` or `DontVTSwitch`/`DontZap`), dedicated seat,
-  no other TTYs, DPMS/screensaver off, sleep/suspend masked. (X11/openbox is demo-only.)
+- **Linux:** a package for PCs with **Ubuntu 24.04 or 26.04 LTS**. It shows the kiosk in **cage**, a
+  window manager for one program, with no desktop behind it. Set the PC up with
+  [`packaging/linux/lockdown.md`](packaging/linux/lockdown.md): no log-in screen, no text
+  log-ins, no sleep.
 - **Android:** **device-owner provisioning** (QR/zero-touch) is required; screen pinning is
   demo-only.
 
@@ -216,6 +217,8 @@ the browser engine, so cover them with the setup named here.
 - **Blocked requests are not logged:** WebKitGTK does not report what the filter blocked. If the
   filter is missing, nothing is blocked and the log says `egress.filter_absent`: set an alert on it.
 - **Frozen display:** if cage itself freezes, nothing restarts it. Power-cycle the device.
+- **Root:** the kiosk runs as root unless you give it an account of its own, which is safer
+  ([how](packaging/linux/lockdown.md#5-an-account-of-its-own)).
 
 **All platforms**
 

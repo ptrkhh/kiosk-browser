@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Install the package in a virtual Ubuntu PC and use the kiosk as a visitor and as staff would.
+
+Needs /dev/kvm, qemu-system-x86 and cloud-image-utils. Screenshots go to --screens.
+"""
+import argparse
+import http.server
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.parse
+
+HERE = pathlib.Path(__file__).resolve().parent
+WIDTH, HEIGHT = 1280, 800
+GREEN = (0, 160, 0)
+SSH_PORT = 2222
+SITE_PORT = 8000
+# The page tells where the "a" key of the on-screen keyboard is, and what was typed.
+PAGE = """<!doctype html><meta name=viewport content="width=device-width">
+<body style="margin:0;background:rgb(0,160,0)">
+<input id=field style="position:fixed;left:440px;top:200px;width:400px;height:60px;font-size:30px">
+<script>
+field.oninput = () => fetch('/typed?' + encodeURIComponent(field.value));
+let told = false;
+setInterval(() => {
+  const key = [...document.querySelectorAll('#kiosk-osk button')].find(b => b.textContent === 'a');
+  if (!key || told) return;
+  const r = key.getBoundingClientRect();
+  told = true;
+  fetch('/key?' + Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2));
+}, 300);
+</script>"""
+
+hits = []
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        hits.append(urllib.parse.unquote(self.path))
+        body = PAGE.encode() if self.path == "/" else b""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def wait(what, check, seconds=120):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        result = check()
+        if result:
+            print(f"ok: {what}", flush=True)
+            return result
+        time.sleep(1)
+    raise SystemExit(f"FAILED: {what} (waited {seconds} s; the site got {hits[-5:]})")
+
+
+class Pc:
+    def __init__(self, work, image, screens):
+        self.work, self.screens = work, screens
+        key = work / "key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+        (work / "user-data").write_text(
+            "#cloud-config\nssh_authorized_keys:\n - " + (work / "key.pub").read_text()
+        )
+        (work / "meta-data").write_text("instance-id: kiosk\nlocal-hostname: kiosk\n")
+        subprocess.run(
+            ["cloud-localds", work / "seed.img", work / "user-data", work / "meta-data"], check=True
+        )
+        disk = work / "disk.qcow2"
+        subprocess.run(
+            ["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", image.resolve(), disk, "12G"],
+            check=True,
+        )
+        self.process = subprocess.Popen(
+            [
+                "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", "4", "-m", "4096",
+                "-drive", f"file={disk},if=virtio",
+                "-drive", f"file={work}/seed.img,if=virtio,format=raw",
+                "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22",
+                "-device", f"virtio-vga,xres={WIDTH},yres={HEIGHT}",
+                "-device", "virtio-multitouch-pci", "-device", "virtio-keyboard-pci",
+                "-display", "none", "-serial", f"file:{screens}/console.txt",
+                "-qmp", f"unix:{work}/qmp,server=on,wait=off",
+            ]
+        )
+        wait("the virtual PC runs", (work / "qmp").exists, 20)
+        self.socket = socket.socket(socket.AF_UNIX)
+        self.socket.connect(str(work / "qmp"))
+        self.lines = self.socket.makefile()
+        self.lines.readline()
+        self.qmp("qmp_capabilities")
+
+    def qmp(self, command, **arguments):
+        self.socket.sendall(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
+        for line in self.lines:
+            answer = json.loads(line)
+            if "error" in answer:
+                raise SystemExit(f"FAILED: {command}: {answer['error']}")
+            if "return" in answer:
+                return answer["return"]
+
+    def run(self, script, check=True):
+        """Run a script as root in the virtual PC."""
+        done = subprocess.run(
+            ["ssh", "-i", self.work / "key", "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no",
+             "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5",
+             "ubuntu@127.0.0.1", "sudo bash -euo pipefail -s"],
+            input=script, text=True, capture_output=True, timeout=900,
+        )
+        if check and done.returncode:
+            raise SystemExit(f"FAILED: {script}\n{done.stdout[-3000:]}\n{done.stderr[-3000:]}")
+        return done.stdout.strip() if check else done.returncode == 0
+
+    def copy(self, *files):
+        subprocess.run(
+            ["scp", "-q", "-i", self.work / "key", "-P", str(SSH_PORT), "-o", "StrictHostKeyChecking=no",
+             "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", *files, "ubuntu@127.0.0.1:"],
+            check=True,
+        )
+
+    def restart(self):
+        before = self.run("cat /proc/sys/kernel/random/boot_id")
+        self.run("systemctl reboot", check=False)
+
+        def is_new():
+            try:
+                now = subprocess.run(
+                    ["ssh", "-i", self.work / "key", "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no",
+                     "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5",
+                     "ubuntu@127.0.0.1", "cat /proc/sys/kernel/random/boot_id"],
+                    text=True, capture_output=True, timeout=20)
+            except subprocess.TimeoutExpired:
+                return False
+            return now.returncode == 0 and now.stdout.strip() != before
+
+        wait("the virtual PC restarted", is_new, 180)
+
+    def touch(self, x, y):
+        position = {"x": x * 32767 // WIDTH, "y": y * 32767 // HEIGHT}
+
+        def contact(kind, axis="x", value=0, tracking=0):
+            return {"type": "mtt", "data": {"type": kind, "slot": 0, "tracking-id": tracking,
+                                            "axis": axis, "value": value}}
+
+        pressed = lambda down: {"type": "btn", "data": {"button": "touch", "down": down}}
+        self.qmp("input-send-event", events=[
+            contact("begin"), pressed(True), *(contact("data", a, v) for a, v in position.items())])
+        time.sleep(0.05)
+        self.qmp("input-send-event", events=[contact("end", tracking=-1), pressed(False)])
+        time.sleep(0.15)
+
+    def screen(self, name):
+        """Save the screen and return a function that gives the colour of a point."""
+        picture = self.work / "screen.ppm"
+        self.qmp("screendump", filename=str(picture))
+        self.qmp("screendump", filename=f"{self.screens}/{name}.png", format="png")
+        kind, size, _, pixels = picture.read_bytes().split(b"\n", 3)
+        width, height = map(int, size.split())
+        assert (kind, width, height) == (b"P6", WIDTH, HEIGHT), (kind, width, height)
+        return lambda x, y: tuple(pixels[3 * (y * width + x):][:3])
+
+
+def guide(section):
+    """The first block of commands in a section of the setup guide."""
+    text = (HERE / "lockdown.md").read_text().split(f"## {section}\n")[1].split("```")[1]
+    return text.removeprefix("sh\n")
+
+
+def is_green(colour):
+    return all(abs(a - b) < 12 for a, b in zip(colour, GREEN))
+
+
+def opens(pc, what, action, screen):
+    """`action` must make the kiosk open the site and show it."""
+    hits.clear()
+    action()
+    wait(f"{what}: the kiosk asks for the site", lambda: "/" in hits, 120)
+    wait(f"{what}: the site is on the screen", lambda: is_green(pc.screen(screen)(640, 600)), 30)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--image", type=pathlib.Path, required=True)
+    parser.add_argument("--deb", type=pathlib.Path, required=True)
+    parser.add_argument("--screens", type=pathlib.Path, required=True)
+    args = parser.parse_args()
+    args.screens.mkdir(parents=True, exist_ok=True)
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", SITE_PORT), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+
+    with tempfile.TemporaryDirectory() as work:
+        pc = Pc(pathlib.Path(work), args.image, args.screens)
+        try:
+            use(pc, args.deb)
+        except BaseException:
+            pc.screen("failed")
+            subprocess.run(["ssh", "-i", pc.work / "key", "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no",
+                            "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "ubuntu@127.0.0.1",
+                            "uname -r; ls -l /dev/dri /dev/input; sudo systemctl status kiosk --no-pager;"
+                            " sudo journalctl -b -u kiosk --no-pager | tail -80;"
+                            " sudo sh -c 'cat /var/lib/kiosk/spool/*/*/*.jsonl' | tail -20"])
+            raise
+        finally:
+            pc.process.kill()
+    print("PASSED")
+
+
+def use(pc, deb):
+    wait("Ubuntu started", lambda: pc.run("cloud-init status --wait || true", check=False), 300)
+    print(pc.run(". /etc/os-release; echo $PRETTY_NAME; uname -r"), flush=True)
+    pc.copy(deb, HERE / "container-assertions.sh")
+    pc.run("export DEBIAN_FRONTEND=noninteractive; apt-get update -q;"
+           f" apt-get install -yq ./{deb.name}")
+    pc.run(f"KIOSK_DEB={deb.name} bash container-assertions.sh")
+    print("ok: the package is installed", flush=True)
+
+    pc.run(guide("1. Settings").replace("nano", "true"))
+    pin = pc.run("/usr/lib/kiosk/kioskctl hash-pin 1234")
+    pc.run(f"""cat > /etc/kiosk/kiosk.ini <<'INI'
+[bootstrap]
+url = http://10.0.2.2:{SITE_PORT}/
+[kiosk]
+device_id = vm
+[exit_gesture]
+pin_hash = {pin}
+taps = 7
+region = top-left
+INI""")
+    pc.run(guide("2. Screen and log-in"))
+    pc.run(guide("3. Sleep and updates"))
+    opens(pc, "after a restart of the PC", pc.restart, "1-start")
+
+    pc.touch(640, 230)
+    x, y = wait("touching a field opens the keyboard",
+                lambda: [h for h in hits if h.startswith("/key?")], 30)[0][5:].split(",")
+    pc.screen("2-keyboard")
+    pc.touch(int(x), int(y))
+    wait("the keyboard types into the page", lambda: "/typed?a" in hits, 15)
+
+    opens(pc, "after the app is killed", lambda: pc.run("pkill -9 -x kiosk-main"), "3-killed")
+
+    settings = "sha256sum /etc/kiosk/*"
+    before = pc.run(settings)
+    opens(pc, "after an update",
+          lambda: pc.run(f"DEBIAN_FRONTEND=noninteractive apt-get install -yq --reinstall ./{deb.name}"),
+          "4-updated")
+    assert pc.run(settings) == before, "the update changed the settings"
+
+    for _ in range(7):
+        pc.touch(20, 20)
+    wait("seven taps open the PIN pad", lambda: not is_green(pc.screen("5-pin")(640, 600)), 15)
+    time.sleep(1)
+    for x, y in [(568, 320), (640, 320), (712, 320), (568, 379), (712, 497)]:  # 1 2 3 4 OK
+        pc.touch(x, y)
+    wait("the PIN ends the kiosk", lambda: pc.run("systemctl is-active kiosk || true") == "inactive", 30)
+    time.sleep(35)  # RestartSec=30
+    assert pc.run("systemctl is-active kiosk || true") == "inactive", "the kiosk came back by itself"
+    print("ok: the kiosk stays closed", flush=True)
+    assert not pc.run("grep -rl egress.filter_absent /var/lib/kiosk/spool || true"), "nothing was blocked"
+
+    pc.run("export DEBIAN_FRONTEND=noninteractive\n" + guide("5. An account of its own"))
+    opens(pc, "with an account of its own", lambda: pc.run("systemctl start kiosk"), "6-own-account")
+    assert pc.run("ps -o user= -C kiosk-main | sort -u") == "kiosk"
+    opens(pc, "after another restart", pc.restart, "7-own-account")
+
+    pc.run("DEBIAN_FRONTEND=noninteractive apt-get purge -yq kiosk")
+    assert pc.run("systemctl is-active kiosk || true") == "inactive"
+    assert not pc.run("systemctl cat kiosk", check=False), "the service is still there"
+    print("ok: the package can be removed", flush=True)
+
+
+if __name__ == "__main__":
+    main()

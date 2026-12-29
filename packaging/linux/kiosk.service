@@ -2,6 +2,8 @@
 Description=kiosk browser
 StartLimitIntervalSec=0
 After=systemd-user-sessions.service
+# The start-up logo has the screen until then.
+After=plymouth-quit-wait.service
 
 [Service]
 Type=simple

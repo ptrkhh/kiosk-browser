@@ -1,6 +1,7 @@
 # Linux hardening and hardware checklist
 
-Run each row per device class; record date, kernel, cage version and result.
+For Ubuntu 24.04 and 26.04. Run each row per device class; record date, kernel, cage version and result.
+[`test-vm.py`](../../packaging/linux/test-vm.py) already does H1, H2, H4a, H4b, H8 and H9 in a virtual PC.
 
 | ID | Check |
 |---|---|

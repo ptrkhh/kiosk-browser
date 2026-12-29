@@ -9,7 +9,7 @@ env:
 
 jobs:
   lint-test:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install webkit2gtk and system deps
@@ -39,7 +39,11 @@ jobs:
 
   smoke-linux:
     needs: build
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
       issues: write
@@ -133,7 +137,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: smoke-linux-${{ github.sha }}
+          name: smoke-${{ matrix.os }}-${{ github.sha }}
           path: |
             /var/lib/kiosk/spool
           if-no-files-found: warn
