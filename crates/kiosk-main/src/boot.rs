@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use kiosk_core::app::state::{Event as AppEvent, MachineConfig, DEFAULT_ERROR_RETRY_SECONDS};
+use kiosk_core::app::state::{Event as AppEvent, MachineConfig};
 use kiosk_core::config::bootstrap::BootstrapConfig;
 use kiosk_core::config::schema::Content;
 use kiosk_core::config::signature::VerifyingKey;
@@ -35,11 +35,7 @@ pub(crate) const CREDENTIAL_PERMISSIONS_MESSAGE: &str =
 /// Map the effective remote `content` onto the FSM's static config (spec §3.3).
 pub fn machine_config(content: &Content) -> MachineConfig {
     MachineConfig {
-        fallback: content.fallback,
-        error_max_retries: content.error_max_retries,
         idle_clear: content.clear_data_on_reset,
-        // No remote field controls the countdown length (spec §3.3); kiosk-core default.
-        error_retry_seconds: DEFAULT_ERROR_RETRY_SECONDS,
     }
 }
 
@@ -249,17 +245,7 @@ const APP_SAFE_URL: &str = "http://tauri.localhost/safe.html";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiosk_core::config::schema::{Content, Fallback};
-
-    fn content(url: Option<&str>, fallback: Fallback, retries: u32, clear: bool) -> Content {
-        Content {
-            url: url.map(str::to_string),
-            fallback,
-            error_max_retries: retries,
-            clear_data_on_reset: clear,
-            ..Content::default()
-        }
-    }
+    use kiosk_core::config::schema::Content;
 
     fn valid_ini() -> &'static str {
         "[kiosk]\nconfig_url = https://cfg.test/c.json\ndevice_id = test-device\nsite = s\nproject_id = p\ncredential = cred.json\n\n[bootstrap]\nurl = https://site.test/\n"
@@ -276,16 +262,14 @@ mod tests {
     }
 
     #[test]
-    fn machine_config_maps_clear_flag_and_retries() {
-        let c = content(Some("https://h/"), Fallback::ErrorPage, 3, false);
-        let mc = machine_config(&c);
-        assert_eq!(mc.error_max_retries, 3);
-        assert_eq!(mc.fallback, Fallback::ErrorPage);
-        assert!(!mc.idle_clear, "idle_clear mirrors clear_data_on_reset");
-        assert_eq!(
-            mc.error_retry_seconds,
-            kiosk_core::app::state::DEFAULT_ERROR_RETRY_SECONDS
-        );
+    fn machine_config_maps_the_clear_flag() {
+        for clear_data_on_reset in [true, false] {
+            let content = Content {
+                clear_data_on_reset,
+                ..Content::default()
+            };
+            assert_eq!(machine_config(&content).idle_clear, clear_data_on_reset);
+        }
     }
 
     #[test]
@@ -555,6 +539,8 @@ mod tests {
             .arg("/inheritance:r")
             .arg("/grant:r")
             .arg(format!("*{sid}:(F)"))
+            // Not everything is inherited: on CI runners Administrators has its own entry.
+            .args(["/remove:g", "*S-1-5-32-544"])
             .output()
             .expect("failed to spawn icacls /inheritance:r")
             .status

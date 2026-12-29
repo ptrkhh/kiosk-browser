@@ -10,20 +10,6 @@ pub const SCHEMA_MAJOR: u32 = 1;
 /// Severity levels recognized by `logging.level` (spec §6).
 const VALID_LOG_LEVELS: &[&str] = &["debug", "info", "warning", "error", "critical"];
 
-/// Config fields whose runtime feature is not implemented in this build.
-/// Setting them to a non-default value is accepted but warned about (spec RT-08).
-const UNIMPLEMENTED: &[(&str, &str)] = &[
-    ("content.inject_css", "P2"),
-    ("content.inject_js", "P2"),
-    ("content.pdf_view", "P1"),
-    ("content.frame_allowlist", "later"),
-    ("input.allow_context_menu", "later"),
-    ("input.touch_keyboard", "later"),
-    // The PIN pad has digits only and checks no length.
-    ("input.exit_gesture.min_len", "later"),
-    ("input.exit_gesture.alphanumeric", "later"),
-];
-
 fn range_u64(value: u64, lo: u64, hi: u64, field: &str, errors: &mut Vec<FieldError>) {
     if value < lo || value > hi {
         errors.push(FieldError::new(
@@ -175,35 +161,6 @@ pub fn validate(cfg: &RemoteConfig) -> Result<Vec<String>, ConfigError> {
         }
     }
 
-    // capability set (RT-08)
-    let defaults = RemoteConfig::default();
-    for (field, phase) in UNIMPLEMENTED {
-        let set = match *field {
-            "content.inject_css" => cfg.content.inject_css != defaults.content.inject_css,
-            "content.inject_js" => cfg.content.inject_js != defaults.content.inject_js,
-            "content.pdf_view" => cfg.content.pdf_view != defaults.content.pdf_view,
-            "content.frame_allowlist" => cfg.content.frame_allowlist.is_some(),
-            "input.allow_context_menu" => cfg.input.allow_context_menu,
-            "input.touch_keyboard" => cfg.input.touch_keyboard != defaults.input.touch_keyboard,
-            "input.exit_gesture.min_len" => cfg
-                .input
-                .exit_gesture
-                .as_ref()
-                .is_some_and(|g| g.min_len.is_some()),
-            "input.exit_gesture.alphanumeric" => cfg
-                .input
-                .exit_gesture
-                .as_ref()
-                .is_some_and(|g| g.alphanumeric),
-            _ => false,
-        };
-        if set {
-            warnings.push(format!(
-                "field {field} accepted but feature unavailable in this build (introduced {phase})"
-            ));
-        }
-    }
-
     if !errors.is_empty() {
         return Err(ConfigError::Invalid {
             errors,
@@ -344,45 +301,37 @@ mod tests {
         );
     }
 
+    /// Configs in the field still have these. They must load, and the operator must hear that
+    /// the setting does nothing.
     #[test]
-    fn unimplemented_features_warn_when_set_to_non_default() {
-        // RT-08: knobs whose feature is not in this build's capability set must be
-        // visible in telemetry, not silent no-ops.
-        let warnings = validate(&cfg(r#"{"content":{"inject_js":"alert(1)"}}"#))
-            .expect("accepted but unavailable");
-        assert!(
-            warnings.iter().any(|w| w.contains("content.inject_js")),
-            "got {warnings:?}"
-        );
-    }
-
-    /// An operator must not believe a protection is on when nothing reads the setting.
-    #[test]
-    fn every_setting_nothing_reads_warns_when_set() {
+    fn settings_that_were_removed_still_load_and_warn() {
         for (json, field) in [
             (
-                r#"{"content":{"frame_allowlist":[]}}"#,
-                "content.frame_allowlist",
+                r#"{"content":{"frame_allowlist":[],"inject_css":"","inject_js":"x","pdf_view":true}}"#,
+                &[
+                    "content.frame_allowlist",
+                    "content.inject_css",
+                    "content.inject_js",
+                    "content.pdf_view",
+                ][..],
             ),
             (
-                r#"{"input":{"allow_context_menu":true}}"#,
-                "input.allow_context_menu",
+                r#"{"input":{"allow_context_menu":true,"touch_keyboard":"off"}}"#,
+                &["input.allow_context_menu", "input.touch_keyboard"],
             ),
             (
-                r#"{"input":{"touch_keyboard":"off"}}"#,
-                "input.touch_keyboard",
-            ),
-            (
-                r#"{"input":{"exit_gesture":{"taps":5,"region":"center","pin_hash":"h","min_len":6}}}"#,
-                "input.exit_gesture.min_len",
-            ),
-            (
-                r#"{"input":{"exit_gesture":{"taps":5,"region":"center","pin_hash":"h","alphanumeric":true}}}"#,
-                "input.exit_gesture.alphanumeric",
+                r#"{"input":{"exit_gesture":{"taps":5,"region":"center","pin_hash":"h","min_len":6,"alphanumeric":true}}}"#,
+                &[
+                    "input.exit_gesture.min_len",
+                    "input.exit_gesture.alphanumeric",
+                ],
             ),
         ] {
-            let w = validate(&cfg(json)).expect("accepted");
-            assert!(w.iter().any(|m| m.contains(field)), "{field}: {w:?}");
+            let warnings = validate(&cfg(json)).expect("accepted");
+            for field in field {
+                let expected = format!("unknown field {field} — ignored");
+                assert!(warnings.contains(&expected), "{field}: {warnings:?}");
+            }
         }
         let plain = r#"{"input":{"exit_gesture":{"taps":5,"region":"center","pin_hash":"h"}}}"#;
         assert_eq!(validate(&cfg(plain)).unwrap(), Vec::<String>::new());
@@ -456,6 +405,17 @@ mod tests {
             validate(&cfg(&json)).unwrap_or_else(|e| {
                 panic!("level {level:?} should be valid, got {e:?}");
             });
+        }
+    }
+
+    /// The error page is gone, but configs in the field still ask for it.
+    #[test]
+    fn a_config_that_asks_for_the_error_page_loads_and_warns() {
+        let json = r#"{"content":{"fallback":"error_page","error_max_retries":3}}"#;
+        let warnings = validate(&cfg(json)).expect("accepted");
+        for field in ["content.fallback", "content.error_max_retries"] {
+            let expected = format!("unknown field {field} — ignored");
+            assert!(warnings.contains(&expected), "{field}: {warnings:?}");
         }
     }
 }

@@ -75,7 +75,7 @@ jobs:
           cargo build --release -p kiosk-core --example kioskctl
       # The only place the Windows-only tests run.
       - name: Test on Windows
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
       - uses: actions/upload-artifact@v4
         with:
           name: kiosk-windows-${{ github.sha }}
