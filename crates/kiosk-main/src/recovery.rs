@@ -4,14 +4,11 @@
 //! permanently black/frozen screen with no operator on site to reboot it.
 //!
 //! `ProcessFailed`'s `COREWEBVIEW2_PROCESS_FAILED_KIND` (webview2-com-sys 0.38.2
-//! bindings.rs:702-722) has ten values; this module only special-cases the one that
-//! needs a DIFFERENT recovery than the rest —
-//! `COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE` (raw `2`, a hang:
-//! the process is still alive, so `Reload()` on the existing `ICoreWebView2` is
-//! enough) — and treats every other kind (render-process-exited, frame-render-
-//! process-exited, the browser/GPU/utility/sandbox/PPAPI process kinds, and any
-//! future kind this crate doesn't yet name) as "the process is gone", recovered by
-//! navigating the (WebView2-recreated-under-the-hood) webview back to `home`.
+//! bindings.rs:702-722) has ten values, and Microsoft's "Handle process-related events"
+//! guide splits them into the four cases of [`RecoveryAction`]: a hung renderer (still
+//! alive, `Reload()` is enough), a dead page or frame renderer (navigate home), a dead
+//! browser process (every control is closed, only a new app process helps), and the
+//! GPU/utility/other helpers, which WebView2 restarts by itself.
 //!
 //! **Recreate-vs-reload-fallback, and why this took the fallback (concern, see
 //! the implementation note):** the brief's preferred shape is "recreate/reload the
@@ -42,7 +39,16 @@ pub enum RecoveryAction {
     /// The renderer process is gone: navigate back to `home` (see module doc on
     /// why this stands in for "recreate the webview").
     NavigateHome,
+    /// The browser process is gone and took the control with it: exit, so the launcher
+    /// starts a new app. Its heartbeat cannot see this, the app itself is still alive.
+    ExitForRestart,
+    /// WebView2 replaces the process itself; navigating would only lose the user's place.
+    Nothing,
 }
+
+/// Any code the launcher restarts on. Never 86, which means "staff exit".
+#[cfg_attr(not(windows), allow(dead_code))]
+const EXIT_ENGINE_DIED: i32 = 1;
 
 // Raw `COREWEBVIEW2_PROCESS_FAILED_KIND` values (webview2-com-sys 0.38.2
 // bindings.rs:702-722), pinned here (not imported from `windows`) so
@@ -69,14 +75,19 @@ const KIND_PPAPI_BROKER_PROCESS_EXITED: i32 = 8;
 #[cfg_attr(not(windows), allow(dead_code))]
 const KIND_UNKNOWN_PROCESS_EXITED: i32 = 9;
 
-/// Pure, host-tested: the only kind that gets `Reload` instead of `NavigateHome`
-/// is the hang (`RENDER_PROCESS_UNRESPONSIVE`) — see module doc.
+/// Pure, host-tested. A kind this crate does not know yet counts as a dead page.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn recovery_action(raw_kind: i32) -> RecoveryAction {
-    if raw_kind == KIND_RENDER_PROCESS_UNRESPONSIVE {
-        RecoveryAction::Reload
-    } else {
-        RecoveryAction::NavigateHome
+    match raw_kind {
+        KIND_BROWSER_PROCESS_EXITED => RecoveryAction::ExitForRestart,
+        KIND_RENDER_PROCESS_UNRESPONSIVE => RecoveryAction::Reload,
+        KIND_UTILITY_PROCESS_EXITED
+        | KIND_SANDBOX_HELPER_PROCESS_EXITED
+        | KIND_GPU_PROCESS_EXITED
+        | KIND_PPAPI_PLUGIN_PROCESS_EXITED
+        | KIND_PPAPI_BROKER_PROCESS_EXITED
+        | KIND_UNKNOWN_PROCESS_EXITED => RecoveryAction::Nothing,
+        _ => RecoveryAction::NavigateHome,
     }
 }
 
@@ -175,6 +186,13 @@ mod windows_impl {
                             eprintln!("recovery: Navigate(home) after ProcessFailed failed: {e}");
                         }
                     }
+                    super::RecoveryAction::ExitForRestart => {
+                        // Give the logger thread time to write the entry above to disk; the
+                        // screen is dead either way.
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        std::process::exit(super::EXIT_ENGINE_DIED);
+                    }
+                    super::RecoveryAction::Nothing => {}
                 }
                 Ok(())
             }));
@@ -252,14 +270,18 @@ mod tests {
         assert_eq!(kind_label(3), "frame_render_process_exited");
     }
 
+    /// The control is closed for good, so no navigation can bring the screen back.
     #[test]
-    fn every_other_named_kind_navigates_home() {
-        for raw in [0, 4, 5, 6, 7, 8, 9] {
-            assert_eq!(
-                recovery_action(raw),
-                RecoveryAction::NavigateHome,
-                "raw kind {raw} must recover via NavigateHome"
-            );
+    fn browser_process_exited_restarts_the_app() {
+        assert_eq!(recovery_action(0), RecoveryAction::ExitForRestart);
+        assert_ne!(EXIT_ENGINE_DIED, 0);
+        assert_ne!(EXIT_ENGINE_DIED, 86, "86 stops the launcher too");
+    }
+
+    #[test]
+    fn helper_processes_webview2_restarts_itself_leave_the_page_alone() {
+        for raw in [4, 5, 6, 7, 8, 9] {
+            assert_eq!(recovery_action(raw), RecoveryAction::Nothing, "kind {raw}");
         }
     }
 
