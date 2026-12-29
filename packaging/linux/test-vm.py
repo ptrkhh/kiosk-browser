@@ -25,6 +25,7 @@ PAGE = """<!doctype html><meta name=viewport content="width=device-width">
 <body style="margin:0;background:rgb(0,160,0)">
 <input id=field style="position:fixed;left:440px;top:200px;width:400px;height:60px;font-size:30px">
 <script>
+fetch('/loaded');
 field.oninput = () => fetch('/typed?' + encodeURIComponent(field.value));
 let told = false;
 setInterval(() => {
@@ -170,10 +171,10 @@ class Pc:
         return lambda x, y: tuple(pixels[3 * (y * width + x):][:3])
 
 
-def guide(section):
-    """The first block of commands in a section of the setup guide."""
-    text = (HERE / "lockdown.md").read_text().split(f"## {section}\n")[1].split("```")[1]
-    return text.removeprefix("sh\n")
+def guide(section, block=0):
+    """The commands in a section of the setup guide. `pc.restart` does the restart."""
+    text = (HERE / "lockdown.md").read_text().split(f"## {section}\n")[1].split("\n## ")[0]
+    return text.split("```")[2 * block + 1].removeprefix("sh\n").replace("\nreboot\n", "\n")
 
 
 def is_green(colour):
@@ -184,7 +185,8 @@ def opens(pc, what, action, screen):
     """`action` must make the kiosk open the site and show it."""
     hits.clear()
     action()
-    wait(f"{what}: the kiosk asks for the site", lambda: "/" in hits, 120)
+    # Not "/": the kiosk also asks for that to check the connection.
+    wait(f"{what}: the kiosk opens the site", lambda: "/loaded" in hits, 120)
     wait(f"{what}: the site is on the screen", lambda: is_green(pc.screen(screen)(640, 600)), 30)
 
 
@@ -224,21 +226,19 @@ def use(pc, deb):
     pc.run(f"KIOSK_DEB={deb.name} bash container-assertions.sh")
     print("ok: the package is installed", flush=True)
 
+    assert pc.run("systemctl is-active kiosk || true") == "inactive", "it took the screen without settings"
+    print("ok: without settings the kiosk does not start", flush=True)
+    # The log-in screen of Ubuntu Desktop.
+    pc.run("DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends gdm3")
+
     pc.run(guide("1. Settings").replace("nano", "true"))
-    pin = pc.run("/usr/lib/kiosk/kioskctl hash-pin 1234")
-    pc.run(f"""cat > /etc/kiosk/kiosk.ini <<'INI'
-[bootstrap]
-url = http://10.0.2.2:{SITE_PORT}/
-[kiosk]
-device_id = vm
-[exit_gesture]
-pin_hash = {pin}
-taps = 7
-region = top-left
-INI""")
-    pc.run(guide("2. Screen and log-in"))
-    pc.run(guide("3. Sleep and updates"))
+    pc.run(f"sed -i 's#^url = .*#url = http://10.0.2.2:{SITE_PORT}/#; s#^device_id =.*#device_id = vm#'"
+           " /etc/kiosk/kiosk.ini")
+    pc.run(guide("1. Settings", 1).replace("4291", "1234"))
+    pc.run(guide("2. Sleep and updates"))
+    pc.run(guide("4. Screen and log-in"))
     opens(pc, "after a restart of the PC", pc.restart, "1-start")
+    assert pc.run("systemctl is-active gdm3 || true") == "inactive", "Ubuntu Desktop's log-in screen runs"
 
     pc.touch(640, 230)
     x, y = wait("touching a field opens the keyboard",
@@ -268,14 +268,18 @@ INI""")
     print("ok: the kiosk stays closed", flush=True)
     assert not pc.run("grep -rl egress.filter_absent /var/lib/kiosk/spool || true"), "nothing was blocked"
 
-    pc.run("export DEBIAN_FRONTEND=noninteractive\n" + guide("5. An account of its own"))
+    opens(pc, "started again", lambda: pc.run("systemctl start kiosk"), "6-started")
+    pc.run("export DEBIAN_FRONTEND=noninteractive\n" + guide("3. An account of its own"))
+    assert not pc.run("find /var/lib/kiosk ! -user kiosk"), "the account cannot change all of its files"
     opens(pc, "with an account of its own", lambda: pc.run("systemctl start kiosk"), "6-own-account")
     assert pc.run("ps -o user= -C kiosk-main | sort -u") == "kiosk"
     opens(pc, "after another restart", pc.restart, "7-own-account")
 
-    pc.run("DEBIAN_FRONTEND=noninteractive apt-get purge -yq kiosk")
-    assert pc.run("systemctl is-active kiosk || true") == "inactive"
+    pc.run("export DEBIAN_FRONTEND=noninteractive\n" + guide("6. Remove the kiosk"))
     assert not pc.run("systemctl cat kiosk", check=False), "the service is still there"
+    pc.restart()
+    wait("the log-in is back", lambda: pc.run("systemctl is-active gdm3 || true") == "active", 60)
+    assert pc.run("systemctl is-enabled getty@.service || true") != "masked", "no text log-in"
     print("ok: the package can be removed", flush=True)
 
 

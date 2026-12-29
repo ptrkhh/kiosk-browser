@@ -1,16 +1,20 @@
 # Linux kiosk
 
 For PCs with Ubuntu 24.04 LTS or 26.04 LTS, 64-bit Intel or AMD. Ubuntu Server is the better
-start, because it has no desktop; Ubuntu Desktop works too. Run every command as root on a PC that
-is only used as a kiosk:
+start, because it has no desktop; Ubuntu Desktop works too. Use a PC that is only a kiosk, and run
+every command as root (`sudo -i`), in this order.
+
+**After step 4 nobody can log in at the PC itself.** To service it later, install SSH now and try
+it from another computer. Without SSH the only way back in is a USB stick.
 
 ```sh
 apt update
+apt install openssh-server
 apt install ./kiosk_*_amd64.deb
 ```
 
 The kiosk runs in cage, a small window manager that shows one program on the whole screen and has
-no desktop behind it.
+no desktop behind it. It starts only when there is a `kiosk.ini`.
 
 ## 1. Settings
 
@@ -23,9 +27,15 @@ nano /etc/kiosk/kiosk.ini
 ```
 
 Set the address of the site in `kiosk.ini`. The [README](../../README.md#settings) explains the
-settings. For the staff exit, make the hash of your PIN with
-`/usr/lib/kiosk/kioskctl hash-pin 4291`. The offline video goes to
-`/etc/kiosk/kiosk-offline.mp4`.
+settings. The offline video goes to `/etc/kiosk/kiosk-offline.mp4`.
+
+This adds the staff exit to `kiosk.ini`: seven taps in the top left corner, then the PIN. Use your
+own PIN instead of 4291:
+
+```sh
+printf '\n[exit_gesture]\npin_hash = %s\ntaps = 7\nregion = top-left\n' \
+  "$(/usr/lib/kiosk/kioskctl hash-pin 4291)" >> /etc/kiosk/kiosk.ini
+```
 
 After a later change: `systemctl restart kiosk`.
 
@@ -40,25 +50,7 @@ only, with nothing but `logging.logWriter`, and turn on the `credential` line in
 A key file that other users can read is not used: the site still shows, and the log has a
 `config.warn` for `kiosk.credential`.
 
-## 2. Screen and log-in
-
-The first line keeps the login screen of Ubuntu Desktop from starting; it would take the screen.
-The others remove the text log-ins that a keyboard could reach:
-
-```sh
-systemctl set-default multi-user.target
-mkdir -p /etc/systemd/logind.conf.d
-printf '[Login]\nNAutoVTs=0\nReserveVT=0\nIdleAction=ignore\n' > /etc/systemd/logind.conf.d/kiosk.conf
-systemctl mask getty@.service getty@tty1.service
-```
-
-Restart the PC. The kiosk is on the screen a few seconds after the start. cage does not switch to
-another text screen with Ctrl+Alt+F1 to F12.
-
-After this the staff exit is the only way out on the PC itself, and it ends at an empty screen. To
-service the PC, use SSH if your network allows it, or start it from a USB stick.
-
-## 3. Sleep and updates
+## 2. Sleep and updates
 
 The package cannot be installed next to the usual screen savers. Turn off sleep, and choose
 yourself when the browser part is updated:
@@ -81,17 +73,13 @@ reboot
 
 If the screen freezes and does not recover within a minute, turn the PC off and on.
 
-## 4. On-screen keyboard
-
-The kiosk brings its own (English layout) and opens it for every text field. It does not open for
-fields inside a frame from another page. Try every field of your site.
-
-## 5. An account of its own
+## 3. An account of its own
 
 By default the kiosk runs as root, which needs no further setup. An account of its own is safer:
 somebody who breaks into the browser then does not own the whole PC.
 
 ```sh
+systemctl stop kiosk
 apt install -y seatd
 adduser --system --group --home /var/lib/kiosk --no-create-home kiosk
 chown -R kiosk:kiosk /var/lib/kiosk
@@ -109,9 +97,32 @@ systemctl daemon-reload
 ```
 
 If you use a Google key, give it to that account, and again after you replace the key:
-`chown kiosk: /etc/kiosk/kiosk-credential.json`. Then `systemctl restart kiosk`.
+`chown kiosk: /etc/kiosk/kiosk-credential.json`. If you do this step later, end it with
+`systemctl start kiosk`.
 
-## 6. Check
+## 4. Screen and log-in
+
+The first line keeps the login screen of Ubuntu Desktop from starting; it would take the screen.
+The others remove the text log-ins that a keyboard could reach:
+
+```sh
+systemctl set-default multi-user.target
+mkdir -p /etc/systemd/logind.conf.d
+printf '[Login]\nNAutoVTs=0\nReserveVT=0\nIdleAction=ignore\n' > /etc/systemd/logind.conf.d/kiosk.conf
+systemctl mask getty@.service getty@tty1.service
+reboot
+```
+
+The kiosk is on the screen a few seconds after the start. cage does not switch to another text
+screen with Ctrl+Alt+F1 to F12. The staff exit ends at an empty screen; to work on the PC, use SSH
+or a USB stick.
+
+## 5. Check
+
+Try every field of your site by touch. The kiosk brings its own on-screen keyboard (English layout)
+and opens it for every text field, but not for fields inside a frame from another page.
+
+Over SSH:
 
 ```sh
 systemctl status kiosk --no-pager
@@ -126,3 +137,16 @@ Every pull request installs the package on both Ubuntu versions in a virtual PC,
 of this page, and tries the start, the keyboard, an update and the staff exit
 ([`test-vm.py`](test-vm.py)). It cannot try your screen, touch device or graphics card: use the
 [hardware checklist](../../docs/testing/linux-hardening-checklist.md) for those.
+
+## 6. Remove the kiosk
+
+This also deletes the settings, the logs and the Google key, and brings the log-in back:
+
+```sh
+apt purge -y kiosk
+apt-mark unhold libwebkit2gtk-4.1-0
+systemctl unmask getty@.service getty@tty1.service sleep.target suspend.target hibernate.target hybrid-sleep.target
+rm -rf /etc/systemd/logind.conf.d/kiosk.conf /etc/systemd/system/kiosk.service.d /etc/kiosk /var/lib/kiosk
+systemctl set-default graphical.target
+reboot
+```

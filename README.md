@@ -218,7 +218,7 @@ the browser engine, so cover them with the setup named here.
   filter is missing, nothing is blocked and the log says `egress.filter_absent`: set an alert on it.
 - **Frozen display:** if cage itself freezes, nothing restarts it. Power-cycle the device.
 - **Root:** the kiosk runs as root unless you give it an account of its own, which is safer
-  ([how](packaging/linux/lockdown.md#5-an-account-of-its-own)).
+  ([how](packaging/linux/lockdown.md#3-an-account-of-its-own)).
 
 **All platforms**
 
