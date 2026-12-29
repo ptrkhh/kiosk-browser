@@ -5,7 +5,7 @@ After=systemd-user-sessions.service
 
 [Service]
 Type=simple
-ExecStart=cage -- /usr/lib/kiosk/kiosk-launcher --config /etc/kiosk
+ExecStart=/usr/lib/kiosk/kiosk-session
 Restart=always
 RestartSec=30
 RestartPreventExitStatus=86

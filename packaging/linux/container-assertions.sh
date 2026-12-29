@@ -9,6 +9,16 @@ if [ "${1:-}" = --probe-only ]; then
   grep -q '^WantedBy=multi-user.target$' packaging/linux/kiosk.service
   grep -q '^RuntimeDirectory=kiosk$' packaging/linux/kiosk.service
   grep -q '^Environment=XDG_RUNTIME_DIR=/run/kiosk$' packaging/linux/kiosk.service
+  # systemd must see the launcher's exit code: 86 is the technician exit.
+  probe_dir="$(mktemp -d)"
+  cp packaging/linux/kiosk-session "$probe_dir/"
+  printf '#!/bin/sh\nexit 86\n' >"$probe_dir/kiosk-launcher"
+  chmod +x "$probe_dir/kiosk-launcher"
+  rc=0
+  XDG_RUNTIME_DIR="$probe_dir" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 \
+    WLR_RENDERER=pixman timeout 30 "$probe_dir/kiosk-session" || rc=$?
+  rm -rf "$probe_dir"
+  test "$rc" = 86
   echo "container probe passed"
   exit 0
 fi
@@ -16,6 +26,7 @@ fi
 : "${KIOSK_DEB:?set KIOSK_DEB to the package under test}"
 test -f "$KIOSK_DEB"
 DEBIAN_FRONTEND=noninteractive dpkg -i "$KIOSK_DEB" </dev/null
+test -x /usr/lib/kiosk/kiosk-session
 test -x /usr/lib/kiosk/kiosk-launcher
 test -x /usr/lib/kiosk/kiosk-main
 test -d /etc/kiosk
