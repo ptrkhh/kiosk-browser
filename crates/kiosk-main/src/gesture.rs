@@ -317,11 +317,10 @@ mod windows_impl {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 
-    #[cfg(not(windows))]
     #[test]
     fn observe_always_proceeds_after_observing() {
         let seen = std::rc::Rc::new(std::cell::Cell::new(false));
