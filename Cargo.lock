@@ -1845,9 +1845,6 @@ dependencies = [
 [[package]]
 name = "kiosk-smoke"
 version = "0.1.0"
-dependencies = [
- "serde_json",
-]
 
 [[package]]
 name = "lazy_static"

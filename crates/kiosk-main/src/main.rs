@@ -70,6 +70,21 @@ fn event_channel(first: AppEvent) -> (mpsc::Sender<AppEvent>, mpsc::Receiver<App
 }
 
 #[cfg(test)]
+mod command_tests {
+    /// Tauri refuses a command that is missing in either list, and only the page notices.
+    #[test]
+    fn the_bundled_pages_may_use_every_command() {
+        for command in ["verify_pin", "media_error", "wake"] {
+            let build = include_str!("../build.rs");
+            assert!(build.contains(&format!("\"{command}\"")), "{command}");
+            let allowed = include_str!("../capabilities/default.json");
+            let permission = format!("\"allow-{}\"", command.replace('_', "-"));
+            assert!(allowed.contains(&permission), "{permission}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod event_channel_tests {
     use super::*;
 
