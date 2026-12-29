@@ -34,7 +34,6 @@ pub enum Event {
     ConfigApplied,
     ConfigError,
     ConfigWarn,
-    ConfigReverted,
     NetOnline,
     NetOffline,
     NavError,
@@ -61,7 +60,6 @@ impl Event {
             Event::ConfigApplied => "config.applied",
             Event::ConfigError => "config.error",
             Event::ConfigWarn => "config.warn",
-            Event::ConfigReverted => "config.reverted",
             Event::NetOnline => "net.online",
             Event::NetOffline => "net.offline",
             Event::NavError => "nav.error",
@@ -89,7 +87,6 @@ impl Event {
             | Event::HealthSample => Severity::Info,
 
             Event::ConfigWarn
-            | Event::ConfigReverted
             | Event::NetOffline
             | Event::NavError
             | Event::NavBlocked
@@ -122,7 +119,6 @@ mod tests {
         (Event::ConfigApplied, "config.applied", Severity::Info),
         (Event::ConfigError, "config.error", Severity::Error),
         (Event::ConfigWarn, "config.warn", Severity::Warning),
-        (Event::ConfigReverted, "config.reverted", Severity::Warning),
         (Event::NetOnline, "net.online", Severity::Info),
         (Event::NetOffline, "net.offline", Severity::Warning),
         (Event::NavError, "nav.error", Severity::Warning),
@@ -157,13 +153,13 @@ mod tests {
     }
 
     #[test]
-    fn the_table_covers_all_21_events() {
+    fn the_table_covers_all_20_events() {
         // Adding an Event variant is already caught by the compiler: name() and
         // severity() match exhaustively with no catch-all arm, so a new variant
         // fails to compile (E0004). This test covers the other direction — a row
         // silently deleted from TAXONOMY would shrink the loop above's coverage
         // without any compile error, so the table's size is pinned.
-        assert_eq!(TAXONOMY.len(), 21);
+        assert_eq!(TAXONOMY.len(), 20);
     }
 
     #[test]

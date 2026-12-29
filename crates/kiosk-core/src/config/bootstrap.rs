@@ -152,10 +152,7 @@ impl BootstrapConfig {
         });
 
         if !errors.is_empty() {
-            return Err(ConfigError::Invalid {
-                errors,
-                rejected_revision: None,
-            });
+            return Err(ConfigError::Invalid { errors });
         }
 
         Ok(BootstrapConfig {
@@ -263,7 +260,7 @@ url = https://app.example.com/
         let ini = "[bootstrap]\nurl = https://app.example.com/\n";
         let err = BootstrapConfig::parse(ini).expect_err("must reject");
         match err {
-            ConfigError::Invalid { errors, .. } => {
+            ConfigError::Invalid { errors } => {
                 let fields: Vec<&str> = errors.iter().map(|e| e.field.as_str()).collect();
                 assert!(fields.contains(&"kiosk.config_url"), "got {fields:?}");
                 assert!(fields.contains(&"kiosk.site"), "got {fields:?}");
@@ -279,7 +276,7 @@ url = https://app.example.com/
         let ini = "[kiosk]\nconfig_url = https://e/c.json\nsite = s\nproject_id = p\ncredential = c.json\n";
         let err = BootstrapConfig::parse(ini).expect_err("must reject");
         match err {
-            ConfigError::Invalid { errors, .. } => {
+            ConfigError::Invalid { errors } => {
                 assert!(errors.iter().any(|e| e.field == "bootstrap.url"));
             }
             other => panic!("expected Invalid, got {other:?}"),
@@ -301,7 +298,7 @@ url = https://app.example.com/
 "#;
         let err = BootstrapConfig::parse(ini).expect_err("must reject");
         match err {
-            ConfigError::Invalid { errors, .. } => {
+            ConfigError::Invalid { errors } => {
                 let e = errors
                     .iter()
                     .find(|e| e.field == "kiosk.startup_grace_s")

@@ -85,14 +85,6 @@ pub fn validate(cfg: &RemoteConfig) -> Result<Vec<String>, ConfigError> {
         "network.probe_offline_s",
         &mut errors,
     );
-    // 0 is INVALID: polling is the only remote lever (cfg-01).
-    range_u64(
-        cfg.network.config_poll_s,
-        30,
-        3600,
-        "network.config_poll_s",
-        &mut errors,
-    );
 
     // maintenance — {0} ∪ [256, 8192]
     let mem = cfg.maintenance.max_webview_mem_mb;
@@ -162,24 +154,15 @@ pub fn validate(cfg: &RemoteConfig) -> Result<Vec<String>, ConfigError> {
     }
 
     if !errors.is_empty() {
-        return Err(ConfigError::Invalid {
-            errors,
-            rejected_revision: cfg.revision,
-        });
+        return Err(ConfigError::Invalid { errors });
     }
     Ok(warnings)
 }
 
-/// Runtime clamps applied to the EFFECTIVE config, so a legacy last-good document can
-/// never disable polling or over-reserve the spool (spec cfg-01).
+/// The one value that is corrected with a warning instead of refused.
 pub fn clamp_effective(cfg: &mut RemoteConfig) {
-    cfg.network.config_poll_s = cfg.network.config_poll_s.clamp(30, 3600);
-    cfg.network.probe_online_s = cfg.network.probe_online_s.clamp(5, 3600);
-    cfg.network.probe_offline_s = cfg.network.probe_offline_s.clamp(5, 3600);
-    cfg.content.zoom = cfg.content.zoom.clamp(0.5, 3.0);
-    if cfg.logging.spool_reserve_high_mb > cfg.logging.spool_max_mb {
-        cfg.logging.spool_reserve_high_mb = cfg.logging.spool_max_mb;
-    }
+    let logging = &mut cfg.logging;
+    logging.spool_reserve_high_mb = logging.spool_reserve_high_mb.min(logging.spool_max_mb);
 }
 
 #[cfg(test)]
@@ -200,31 +183,18 @@ mod tests {
     fn collects_every_out_of_range_field_in_one_rejection() {
         let c = cfg(r#"{
           "content": { "zoom": 9.0 },
-          "network": { "probe_online_s": 1, "config_poll_s": 0 },
+          "network": { "probe_online_s": 1 },
           "logging": { "spool_max_mb": 0, "health_sample_s": 1 }
         }"#);
         let err = validate(&c).expect_err("must reject");
         match err {
-            ConfigError::Invalid { errors, .. } => {
+            ConfigError::Invalid { errors } => {
                 let f: Vec<&str> = errors.iter().map(|e| e.field.as_str()).collect();
                 assert!(f.contains(&"content.zoom"), "got {f:?}");
                 assert!(f.contains(&"network.probe_online_s"), "got {f:?}");
-                assert!(f.contains(&"network.config_poll_s"), "got {f:?}");
                 assert!(f.contains(&"logging.spool_max_mb"), "got {f:?}");
                 assert!(f.contains(&"logging.health_sample_s"), "got {f:?}");
-                assert_eq!(errors.len(), 5, "whole-document: all errors at once");
-            }
-            other => panic!("expected Invalid, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn config_poll_zero_is_invalid_cannot_disable_the_only_remote_lever() {
-        let err = validate(&cfg(r#"{"network":{"config_poll_s":0}}"#)).expect_err("must reject");
-        match err {
-            ConfigError::Invalid { errors, .. } => {
-                assert_eq!(errors[0].field, "network.config_poll_s");
-                assert_eq!(errors[0].value, "0");
+                assert_eq!(errors.len(), 4, "whole-document: all errors at once");
             }
             other => panic!("expected Invalid, got {other:?}"),
         }
@@ -255,7 +225,7 @@ mod tests {
         let bad = r#"{"input":{"exit_gesture":{"taps":99,"region":"top-left","pin_hash":"$h"}}}"#;
         let err = validate(&cfg(bad)).expect_err("must reject");
         match err {
-            ConfigError::Invalid { errors, .. } => {
+            ConfigError::Invalid { errors } => {
                 assert_eq!(errors[0].field, "input.exit_gesture.taps");
             }
             other => panic!("expected Invalid, got {other:?}"),
@@ -346,16 +316,6 @@ mod tests {
         assert_eq!(c.logging.spool_reserve_high_mb, 20);
     }
 
-    #[test]
-    fn clamp_effective_restores_a_sane_poll_interval() {
-        // A legacy last-good doc could carry an out-of-range value; the runtime clamp
-        // guarantees polling can never be disabled (cfg-01).
-        let mut c = cfg("{}");
-        c.network.config_poll_s = 0;
-        clamp_effective(&mut c);
-        assert_eq!(c.network.config_poll_s, 30);
-    }
-
     // --- Extra scope 1: nested unknown-field capture for Permissions and ExitGesture ---
 
     #[test]
@@ -390,7 +350,7 @@ mod tests {
     fn bad_logging_level_is_rejected() {
         let err = validate(&cfg(r#"{"logging":{"level":"OOPS"}}"#)).expect_err("must reject");
         match err {
-            ConfigError::Invalid { errors, .. } => {
+            ConfigError::Invalid { errors } => {
                 let f: Vec<&str> = errors.iter().map(|e| e.field.as_str()).collect();
                 assert!(f.contains(&"logging.level"), "got {f:?}");
             }
