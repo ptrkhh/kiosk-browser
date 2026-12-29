@@ -16,6 +16,11 @@ pub fn verify_pin(pin: &str, phc: &str) -> bool {
     }
 }
 
+/// Whether there can be a PIN for `phc` at all.
+pub fn is_pin_hash(phc: &str) -> bool {
+    PasswordHash::new(phc).is_ok_and(|h| h.algorithm.as_str() == "argon2id" && h.hash.is_some())
+}
+
 pub const FREE_ATTEMPTS: u32 = 3; // first N failures are free (fat-finger tolerance)
 pub const BACKOFF_BASE_S: i64 = 5; // then 5s, 10s, 20s, ...
 pub const BACKOFF_CAP_S: i64 = 3600; // capped at 1h

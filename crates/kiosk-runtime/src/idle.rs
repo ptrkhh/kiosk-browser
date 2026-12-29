@@ -23,7 +23,7 @@ pub fn should_fire(idle_secs: u64, threshold: u64, already_fired: bool) -> bool 
     threshold != 0 && idle_secs >= threshold && !already_fired
 }
 
-/// `reset`: `content.idle_reset_seconds`. `screensaver`: `display.screensaver_seconds`, which has
+/// `reset`: `idle_reset_seconds`. `screensaver`: `screensaver_seconds`, which has
 /// no latch: the state machine ignores a screen saver that is already on, and needs the repeat
 /// to start it again after a lost connection. Zero turns either off. `idle_secs`: how long nobody
 /// has used the device.

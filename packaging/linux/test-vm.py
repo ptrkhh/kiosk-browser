@@ -45,7 +45,7 @@ hang = threading.Event()  # the page stops working at its next question
 
 class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = PAGE.encode() if self.path == "/" else b""
+        body = PAGE.encode() if self.path.partition("?")[0] == "/" else b""
         if self.path == "/hang":
             if hang.is_set():
                 hang.clear()
@@ -196,12 +196,6 @@ class Pc:
         return lambda x, y: tuple(pixels[3 * (y * width + x):][:3])
 
 
-def guide(section, block=0):
-    """The commands in a section of the setup guide. `pc.restart` does the restart."""
-    text = (HERE / "lockdown.md").read_text().split(f"## {section}\n")[1].split("\n## ")[0]
-    return text.split("```")[2 * block + 1].removeprefix("sh\n").replace("\nreboot\n", "\n")
-
-
 def is_green(colour):
     return all(abs(a - b) < 12 for a, b in zip(colour, GREEN))
 
@@ -276,12 +270,12 @@ def install(pc, deb):
     # The log-in screen of Ubuntu Desktop.
     pc.run("DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends gdm3")
 
-    pc.run(guide("1. Settings").replace("nano", "true"))
-    pc.run(f"sed -i 's#^url = .*#url = http://10.0.2.2:{SITE_PORT}/#; s#^device_id =.*#device_id = vm#'"
-           " /etc/kiosk/kiosk.ini")
-    pc.run(guide("1. Settings", 1).replace("4291", "1234"))
-    pc.run(guide("2. Sleep and updates"))
-    pc.run(guide("4. Screen and log-in"))
+    print(pc.run(f"printf 'http://10.0.2.2:{SITE_PORT}/?a=1&b=2\\nab12\\n1234\\n' | kiosk-setup"))
+    settings = pc.run("cat /etc/kiosk/kiosk.ini")
+    assert f"\nurl = http://10.0.2.2:{SITE_PORT}/?a=1&b=2\n" in settings and "\npin_hash = $argon2" in settings, settings
+    pc.run("sed -i 's/$/\\r/' /etc/kiosk/kiosk.ini; kiosk-setup </dev/null")  # as saved on Windows
+    assert pc.run("cat /etc/kiosk/kiosk.ini") == settings, "a second set-up changed the settings"
+    print("ok: kiosk-setup", flush=True)
 
 
 def soak(pc, minutes):
@@ -340,8 +334,7 @@ def use(pc, deb):
     pc.touch(60, 760)
     wait("Back returns to the site", lambda: is_green(pc.screen("3-back")(640, 600)), 15)
 
-    config = "/etc/kiosk/kiosk-config.json"
-    pc.run(f"sed -i 's/\"screensaver_seconds\": 300/\"screensaver_seconds\": 15/' {config}")
+    pc.run("sed -i 's/^screensaver_seconds = 300/screensaver_seconds = 15/' /etc/kiosk/kiosk.ini")
     opens(pc, "with a short time to the screen saver", lambda: pc.run("systemctl restart kiosk"), "4-restarted")
     wait("the screen saver starts", lambda: is_screensaver(average(pc, "5-screensaver")), 60)
     first = average(pc, "5-screensaver")
@@ -373,10 +366,12 @@ def use(pc, deb):
     wait("when the connection is back the kiosk opens the site", lambda: "/loaded" in hits, 120)
     wait("nobody is there, so the screen saver starts", lambda: is_screensaver(average(pc, "8-back")), 30)
     opens(pc, "after touching it", lambda: pc.touch(640, 230), "8-touched")
-    pc.run(f"sed -i 's/\"screensaver_seconds\": 15/\"screensaver_seconds\": 300/' {config}")
+    pc.run("sed -i 's/^screensaver_seconds = 15/screensaver_seconds = 300/' /etc/kiosk/kiosk.ini")
 
     settings = "sha256sum /etc/kiosk/*"
     before = pc.run(settings)
+    # Before 0.2.0 the kiosk ran as root, and so did its files.
+    pc.run("chown -R root: /etc/kiosk /var/lib/kiosk")
     opens(pc, "after an update",
           lambda: pc.run(f"DEBIAN_FRONTEND=noninteractive apt-get install -yq --reinstall ./{deb.name}"),
           "9-updated")
@@ -393,15 +388,15 @@ def use(pc, deb):
     assert pc.run("systemctl is-active kiosk || true") == "inactive", "the kiosk came back by itself"
     print("ok: the kiosk stays closed", flush=True)
     assert not pc.run("grep -rl egress.filter_absent /var/lib/kiosk/spool || true"), "nothing was blocked"
+    warnings = pc.run("grep -rh config.warn /var/lib/kiosk/spool || true")
+    assert not warnings, f"needless warnings in the log: {warnings[:900]}"
 
     opens(pc, "started again", lambda: pc.run("systemctl start kiosk"), "11-started")
-    pc.run("export DEBIAN_FRONTEND=noninteractive\n" + guide("3. An account of its own"))
-    assert not pc.run("find /var/lib/kiosk ! -user kiosk"), "the account cannot change all of its files"
-    opens(pc, "with an account of its own", lambda: pc.run("systemctl start kiosk"), "11-own-account")
-    assert pc.run("ps -o user= -C kiosk-main | sort -u") == "kiosk"
-    opens(pc, "after another restart", pc.restart, "12-own-account")
+    assert pc.run("ps -o user:20= -C kiosk-main | sort -u") == "kiosk-browser", "it runs with too many rights"
+    pc.run("runuser -u kiosk-browser -- sh -c '! [ -w /etc/kiosk ] && ! [ -w /etc/kiosk/kiosk.ini ]'")
 
-    pc.run("export DEBIAN_FRONTEND=noninteractive\n" + guide("6. Remove the kiosk"))
+    pc.run("DEBIAN_FRONTEND=noninteractive kiosk-setup --remove")
+    assert pc.run("ls -d /etc/kiosk /var/lib/kiosk || true") == "", "files of the kiosk are left"
     assert not pc.run("systemctl cat kiosk", check=False), "the service is still there"
     pc.restart()
     wait("the log-in is back", lambda: pc.run("systemctl is-active gdm3 || true") == "active", 60)

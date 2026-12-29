@@ -450,8 +450,8 @@ devices, and give it no access to storage. **Owner waiver, 2026-12-29:** a plain
 accepted instead of protected Windows storage, on condition that the disk is encrypted (§6), the
 app's own check of the file's permissions is on, and each device has its own key.
 
-Copy the key to `C:\Program Files\kiosk\kiosk-credential.json`, turn on the `credential` line in
-`kiosk.ini`, and run [`setup.ps1`](README.md#start-at-sign-in) again, with
+Copy the key to `C:\Program Files\kiosk\kiosk-credential.json` and run
+[`setup.ps1`](README.md#start-at-sign-in) again, with
 `-NoAutoStart` if you use Shell Launcher. It lets only the kiosk
 account and `SYSTEM` read the file; do it after every copy or restore too, because copying can
 change the permissions. Check the result:
@@ -462,7 +462,7 @@ icacls 'C:\Program Files\kiosk\kiosk-credential.json'
 
 Expected: only `NT AUTHORITY\SYSTEM` and the local `kiosk` account. The app checks this at start
 and does not use a key that anyone else can read; the site still shows, and the log has a
-`config.warn` for `kiosk.credential`. An administrator cannot open the file either, but can delete
+`config.warn` for `kiosk-credential.json`. An administrator cannot open the file either, but can delete
 and replace it.
 
 Also verify the data directory, which holds the logs and the count of wrong PINs:
@@ -488,7 +488,7 @@ If compromise is suspected, revoke first, accept that the single kiosk goes offl
 
 These §8 controls are not firmware/GPO settings. They are covered by the automated tests; check them on the device too:
 
-- **Settings:** `kiosk.ini` and `kiosk-config.json` are not signed. Whoever can change them decides what the kiosk shows, so the kiosk account must not be able to write in `C:\Program Files\kiosk`. Check it with `icacls "C:\Program Files\kiosk"`. They cannot inject scripts or styles into the site.
+- **Settings:** `kiosk.ini` is not signed. Whoever can change it decides what the kiosk shows, so the kiosk account must not be able to write in `C:\Program Files\kiosk`. Check it with `icacls "C:\Program Files\kiosk"`. It cannot inject scripts or styles into the site.
 - **Remote-origin boundary:** remote pages have no Tauri IPC/navigation-sentinel bridge; remote `kiosk://` navigation is logged and blocked.
 - **SEC-05 exit secret:** `pin_hash` is an Argon2id hash; use another PIN on each device; persisted exponential lockout passes restart testing. Use a longer PIN or hardware token where four digits are insufficient.
 - **Native privacy controls:** main-frame navigation allowlist and idle reset remain native and cannot be disabled by page JavaScript.

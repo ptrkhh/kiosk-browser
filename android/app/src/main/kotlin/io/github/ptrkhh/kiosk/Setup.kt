@@ -98,7 +98,7 @@ class SetupProvider : ContentProvider() {
             }
         }
         // The settings can be read back, the Google key cannot.
-        if (mode == "r" && uri.lastPathSegment in setOf(Settings.INI, Settings.JSON)) {
+        if (mode == "r" && uri.lastPathSegment == Settings.INI) {
             return ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY)
         }
         if (!mode.startsWith("w")) throw FileNotFoundException("write only")

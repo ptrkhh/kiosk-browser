@@ -12,10 +12,7 @@ pub struct EntryContext {
     pub project_id: String,
     pub device_id: String,
     pub site: String,
-    /// Defaults to `site` when `[kiosk] region` is unset (spec TEL-04).
-    pub region: String,
     pub app_version: String,
-    pub config_revision: Option<i64>,
     pub url_detail: UrlDetail,
 }
 
@@ -81,13 +78,6 @@ impl LogEntry {
     ) -> LogEntry {
         let mut labels = Map::new();
         labels.insert("app_version".into(), Value::from(ctx.app_version.clone()));
-        labels.insert(
-            "config_revision".into(),
-            match ctx.config_revision {
-                Some(r) => Value::from(r.to_string()),
-                None => Value::from(""),
-            },
-        );
         labels.insert("device_id".into(), Value::from(ctx.device_id.clone()));
         labels.insert("site".into(), Value::from(ctx.site.clone()));
 
@@ -107,7 +97,7 @@ impl LogEntry {
                     project_id: ctx.project_id.clone(),
                     node_id: ctx.device_id.clone(),
                     namespace: ctx.site.clone(),
-                    location: ctx.region.clone(),
+                    location: ctx.site.clone(),
                 },
             },
             labels,
@@ -167,9 +157,7 @@ mod tests {
             project_id: "proj".into(),
             device_id: "lobby-01".into(),
             site: "hq".into(),
-            region: "asia-southeast1".into(),
             app_version: "0.1.0+abc1234".into(),
-            config_revision: Some(42),
             url_detail: UrlDetail::Path,
         }
     }
@@ -189,14 +177,13 @@ mod tests {
         assert_eq!(e.resource.labels.project_id, "proj");
         assert_eq!(e.resource.labels.node_id, "lobby-01");
         assert_eq!(e.resource.labels.namespace, "hq");
-        assert_eq!(e.resource.labels.location, "asia-southeast1");
+        assert_eq!(e.resource.labels.location, "hq");
     }
 
     #[test]
     fn non_schema_identity_goes_in_entry_labels() {
         let e = LogEntry::new(Event::AppStart, &ctx(), 1, &established_clock(), Map::new());
         assert_eq!(e.labels.get("app_version").unwrap(), "0.1.0+abc1234");
-        assert_eq!(e.labels.get("config_revision").unwrap(), "42");
         assert_eq!(e.labels.get("device_id").unwrap(), "lobby-01");
         assert_eq!(e.labels.get("site").unwrap(), "hq");
     }

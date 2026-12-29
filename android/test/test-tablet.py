@@ -164,7 +164,9 @@ class Tablet:
 
     def text(self):
         shell("uiautomator dump /sdcard/view.xml", check=False)
-        return " ".join(re.findall(r'text="([^"]+)"', shell("cat /sdcard/view.xml", check=False)))
+        # In single quotes when the text itself has a double one.
+        found = re.finditer(r"""text=(["'])(.*?)\1""", shell("cat /sdcard/view.xml", check=False), re.S)
+        return " ".join(text[2] for text in found)
 
     def front(self):
         line = re.search(r"(?:topResumedActivity|ResumedActivity)\S*[:=].*", shell("dumpsys activity activities"))
@@ -216,12 +218,10 @@ def opens(tablet, what, action, name, seconds=90):
 
 def use(tablet, args):
     settings = pathlib.Path(tempfile.mkdtemp())
-    (settings / "kiosk.ini").write_text(
-        f"[bootstrap]\nurl = http://localhost:{SITE}/\n[kiosk]\ndevice_id = simulated\n"
-        f"[exit_gesture]\npin_hash = {PIN_HASH}\ntaps = 3\nregion = top-left\n")
-    config = ('{"content": {"idle_reset_seconds": %s}, "display": {"screensaver_seconds": %s},'
-              ' "network": {"connectivity_check_url": "http://localhost:%s/check", "probe_online_s": 5, "probe_offline_s": 5}}')
-    write = lambda idle, saver: (settings / "kiosk-config.json").write_text(config % (idle, saver, SITE))
+    write = lambda idle, saver: (settings / "kiosk.ini").write_text(
+        f"url = http://localhost:{SITE}/\ndevice_id = simulated\npin_hash = {PIN_HASH}\nexit_taps = 3\n"
+        f"idle_reset_seconds = {idle}\nscreensaver_seconds = {saver}\n"
+        f"connectivity_check_url = http://localhost:{SITE}/check\nprobe_online_s = 5\nprobe_offline_s = 5\n")
     set_up = lambda: print(subprocess.run([HERE.parent / "setup/setup-usb.sh", args.apk, settings], check=True,
                                           capture_output=True, text=True, timeout=300).stdout[-600:], flush=True)
     open_icon = lambda: shell("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
@@ -329,9 +329,9 @@ def use(tablet, args):
         if not full:
             open_icon()
     opens(tablet, "after an update", update, "13-update")
-    (settings / "kiosk-config.json").write_text("{")
+    write(0, 1)
     set_up()
-    wait("broken settings show what is wrong", lambda: "kiosk-config.json" in tablet.text(), 60)
+    wait("broken settings show what is wrong", lambda: "screensaver_seconds" in tablet.text(), 60)
     tablet.pixel(0.1, 0.35, "14-broken")
     write(0, 0)
     opens(tablet, "after the settings are right again", set_up, "15-right")

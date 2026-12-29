@@ -55,8 +55,8 @@ impl SpoolConfig {
 
     pub fn from_logging(cfg: &Logging) -> SpoolConfig {
         SpoolConfig {
-            max_mb: cfg.spool_max_mb,
-            reserve_high_mb: cfg.spool_reserve_high_mb,
+            max_mb: cfg.max_mb,
+            reserve_high_mb: 10,
             segment_mb: Self::DEFAULT_SEGMENT_MB,
         }
     }
@@ -707,9 +707,7 @@ mod tests {
             project_id: "p".into(),
             device_id: "d1".into(),
             site: "s".into(),
-            region: "r".into(),
             app_version: "0.1.0".into(),
-            config_revision: None,
             url_detail: UrlDetail::Path,
         }
     }

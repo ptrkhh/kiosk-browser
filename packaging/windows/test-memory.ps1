@@ -18,15 +18,12 @@ function Get-Events([string]$Name) {
         Get-Content | ForEach-Object { ($_ | ConvertFrom-Json).jsonPayload } | Where-Object event -EQ $Name
 }
 function Get-Memory { @(Get-Events 'health.sample' | ForEach-Object webview_rss_mb) }
-function Get-PageLoads { @(Select-String -Path $serverLog -SimpleMatch "GET /$page" -ErrorAction SilentlyContinue).Count }
+function Get-PageLoads { @(Select-String -Path $serverLog -SimpleMatch "GET /opened?$page" -ErrorAction SilentlyContinue).Count }
 function Start-Kiosk([string]$Page, [hashtable]$Maintenance) {
     Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
     $script:page = $Page
-    @{
-        content = @{ url = "http://127.0.0.1:8099/$Page"; idle_reset_seconds = 0; clear_data_on_reset = $false }
-        logging = @{ health_sample_s = 10 }
-        maintenance = $Maintenance
-    } | ConvertTo-Json | Set-Content "$folder\kiosk-config.json"
+    $settings = @{ url = "http://127.0.0.1:8099/$Page"; idle_reset_seconds = 0; health_sample_s = 10 } + $Maintenance
+    $settings.GetEnumerator() | ForEach-Object { "$($_.Key) = $($_.Value)" } | Set-Content "$folder\kiosk.ini"
     $script:loads = Get-PageLoads
     $script:launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
     Check "$Page opens" (Wait-For 60 { (Get-PageLoads) -gt $script:loads })
@@ -38,12 +35,14 @@ function Stop-Kiosk {
 
 Expand-Archive -LiteralPath $Zip -DestinationPath "$env:TEMP\kiosk-memory"
 $site = New-Item -ItemType Directory "$env:TEMP\kiosk-memory\site"
-Set-Content "$site\plain.html" '<!doctype html><title>plain</title><h1>plain page</h1>'
+# The page itself can come from the browser's cache, so it tells the server that it is open.
+$opened = '<script>fetch("/opened?" + location.pathname.slice(1) + "&" + Math.random())</script>'
+Set-Content "$site\plain.html" "<!doctype html><title>plain</title><h1>plain page</h1>$opened"
 # 10 MB every second, up to 700 MB.
-Set-Content "$site\leak.html" @'
-<!doctype html><title>leak</title><h1>leaking page</h1>
+Set-Content "$site\leak.html" ('<!doctype html>' + $opened + @'
+<title>leak</title><h1>leaking page</h1>
 <script>const kept = []; setInterval(() => { if (kept.length < 70) kept.push(new Uint8Array(1e7).fill(kept.length + 1)); }, 1000);</script>
-'@
+'@)
 $serverLog = "$env:TEMP\kiosk-memory\site.log"
 $server = Start-Process python -PassThru -WindowStyle Hidden -RedirectStandardError $serverLog `
     -ArgumentList "-u -m http.server 8099 --bind 127.0.0.1 --directory `"$site`""

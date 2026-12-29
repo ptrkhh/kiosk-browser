@@ -16,9 +16,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use kiosk_core::config::bootstrap::BootstrapConfig;
-use kiosk_core::config::schema::{Logging, UrlDetail};
-use kiosk_core::config::ConfigManager;
+use kiosk_core::config::schema::{Settings, UrlDetail};
 use kiosk_core::logging::auth::{ServiceAccount, TokenSource};
 use kiosk_core::logging::client::GclClient;
 use kiosk_core::logging::entry::{redact_url, EntryContext};
@@ -132,12 +130,8 @@ impl Telemetry {
         self.emit(LogEvent::ConfigError, f);
     }
 
-    pub fn config_applied(&self, revision: Option<i64>, warnings: &[String]) {
+    pub fn config_applied(&self, warnings: &[String]) {
         let mut f = Map::new();
-        f.insert(
-            "revision".into(),
-            Value::from(revision.map(|r| r.to_string()).unwrap_or_default()),
-        );
         if !warnings.is_empty() {
             f.insert("warnings".into(), Value::from(warnings.join("; ")));
         }
@@ -230,20 +224,15 @@ impl Telemetry {
 
 /// Assembles the P1-B logger stack for this device.
 ///
-/// `device_id` is the resolved one (`ConfigManager::device_id()`), not the raw
-/// `bootstrap.device_id`, which is `None` on every device that leaves it to the machine id.
-/// Without an `account` everything stays in the spool.
-// One production caller, distinct inputs.
-#[allow(clippy::too_many_arguments)]
+/// `device_id` is the resolved one, not the one in `settings`, which is `None` on every device that
+/// leaves it to the machine id. Without an `account` everything stays in the spool.
 pub fn build(
-    bootstrap: &BootstrapConfig,
-    account: Option<ServiceAccount>,
+    settings: &Settings,
     device_id: &str,
+    account: Option<ServiceAccount>,
     clock: TrustedClock,
     app_version: String,
-    revision: Option<i64>,
     data_dir: &Path,
-    logging: &Logging,
 ) -> Result<(Telemetry, Logger, Receiver<LogReq>), Box<dyn std::error::Error>> {
     let transport: Arc<dyn Transport> = Arc::new(ReqwestTransport::new(Duration::from_secs(10))?);
     let client = account.map(|account| {
@@ -259,21 +248,16 @@ pub fn build(
     // mirrors kiosk-launcher's `LAUNCHER_PARTITION` in `supervisor.rs`.
     let spool = Spool::open(
         &data_dir.join("spool").join("main"),
-        SpoolConfig::from_logging(logging),
+        SpoolConfig::from_logging(&settings.logging),
     )?;
     let limiter = RateLimiter::new(clock.clone());
 
     let ctx = EntryContext {
-        project_id: bootstrap.project_id.clone().unwrap_or_default(),
+        project_id: settings.device.project_id.clone().unwrap_or_default(),
         device_id: device_id.to_string(),
-        site: bootstrap.site.clone(),
-        region: bootstrap
-            .region
-            .clone()
-            .unwrap_or_else(|| bootstrap.site.clone()),
+        site: settings.device.site.clone(),
         app_version,
-        config_revision: revision,
-        url_detail: logging.url_detail,
+        url_detail: settings.logging.url_detail,
     };
 
     let logger = Logger::new(ctx, spool, client, limiter, clock);
@@ -363,17 +347,15 @@ pub fn run(
 /// Returns the handle, the number of entries that got too old to send (for `health::run`; the
 /// `Logger` itself never leaves its thread), and the thread, which ends after `cancel`.
 pub fn spawn(
-    manager: &ConfigManager,
+    settings: &Settings,
+    device_id: &str,
     account: Option<ServiceAccount>,
     clock: TrustedClock,
     data_dir: &Path,
     cancel: CancellationToken,
 ) -> (Telemetry, Arc<AtomicU64>, Option<JoinHandle<()>>) {
-    let bootstrap = manager.bootstrap().clone();
-    let device_id = manager.device_id().to_string();
-    let revision = manager.revision();
-    let logging = manager.current().logging.clone();
-    let level = logging.level.clone();
+    let (settings, device_id) = (settings.clone(), device_id.to_string());
+    let level = settings.logging.level.clone();
     let data_dir = data_dir.to_path_buf();
     let dropped_expired = Arc::new(AtomicU64::new(0));
     let dropped = dropped_expired.clone();
@@ -382,14 +364,12 @@ pub fn spawn(
         .name("telemetry".into())
         .spawn(move || {
             let built = build(
-                &bootstrap,
-                account,
+                &settings,
                 &device_id,
+                account,
                 clock,
                 kiosk_core::app_version().to_string(),
-                revision,
                 &data_dir,
-                &logging,
             );
             match built {
                 Ok((telem, logger, log_rx)) => {
@@ -409,7 +389,7 @@ pub fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiosk_core::config::schema::UrlDetail;
+    use kiosk_core::config::schema::{Logging, UrlDetail};
     use kiosk_core::logging::client::ENTRIES_WRITE_URL;
     use kiosk_core::logging::transport::{HttpResponse, TransportError};
     use std::sync::Mutex;
@@ -510,9 +490,7 @@ mod tests {
                 project_id: "proj".into(),
                 device_id: "lobby-01".into(),
                 site: "hq".into(),
-                region: "hq".into(),
                 app_version: "0.1.0".into(),
-                config_revision: None,
                 url_detail: UrlDetail::Path,
             },
             spool,
@@ -715,7 +693,7 @@ mod tests {
         let telem = Telemetry::disabled();
         telem.app_start();
         telem.net_offline();
-        telem.config_applied(Some(7), &["w".into()]);
+        telem.config_applied(&["w".into()]);
         telem.nav_error("boom");
         telem.panic("boom");
         // No assertion beyond "did not panic": the whole contract is that a dropped
@@ -727,19 +705,16 @@ mod tests {
     #[test]
     fn without_a_key_events_are_kept_on_the_device() {
         let dir = tempfile::tempdir().unwrap();
-        let bootstrap = BootstrapConfig::parse("[bootstrap]\nurl = https://a.test/\n").unwrap();
         let (telem, logger, rx) = build(
-            &bootstrap,
-            None,
+            &Settings::default(),
             "lobby-01",
+            None,
             established_clock(),
             "0.2.0".into(),
-            None,
             dir.path(),
-            &Logging::default(),
         )
         .unwrap();
-        telem.config_error("kiosk-config.json: a typo");
+        telem.config_error("kiosk.ini: a typo");
         drop(telem);
         run(logger, rx, CancellationToken::new(), Default::default());
 

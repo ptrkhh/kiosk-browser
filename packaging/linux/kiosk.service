@@ -3,12 +3,17 @@ Description=kiosk browser
 # Without settings there is no staff exit: whoever just installed the package could not go on.
 ConditionPathExists=/etc/kiosk/kiosk.ini
 StartLimitIntervalSec=0
+# It gives the kiosk's account the screen and the keyboard.
+Wants=seatd.service
+After=seatd.service
 After=systemd-user-sessions.service
 # The start-up logo has the screen until then.
 After=plymouth-quit-wait.service
 
 [Service]
 Type=simple
+User=kiosk-browser
+SupplementaryGroups=video input render audio
 ExecStart=/usr/lib/kiosk/kiosk-session
 Restart=always
 RestartSec=30

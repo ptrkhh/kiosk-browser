@@ -13,8 +13,7 @@ safe.
 |---|---|
 | `kiosk-launcher.exe` | starts the kiosk and starts it again after a crash; this is the one to run |
 | `kiosk-main.exe` | the kiosk itself |
-| `kiosk.ini` | settings of this device: the address, its name, the staff PIN |
-| `kiosk-config.json` | settings of the site: allowed addresses, idle reset, and so on |
+| `kiosk.ini` | the settings: the address, the staff PIN, idle reset, and so on |
 | `kiosk-offline.mp4` | the video that plays while the site cannot be reached |
 | `kiosk-screensaver.mp4` | the screen saver; delete it if you do not want one |
 | `kiosk-credential.json` | optional, not in the zip: a Google key, to send the logs to Google Cloud |
@@ -59,8 +58,8 @@ over the old ones, and restart the PC. Do not unpack the whole zip over the fold
 replace your settings.
 
 From a version before 0.2: also copy the two videos, `kiosk-offline.mp4` and
-`kiosk-screensaver.mp4`. For the screen saver add `"screensaver_seconds": 300` under `"display"` in
-`kiosk-config.json`.
+`kiosk-screensaver.mp4`, and take the new `kiosk.ini` as well. There is only
+[one settings file](https://github.com/ptrkhh/kiosk-browser#old-settings) now.
 
 ## Logs
 

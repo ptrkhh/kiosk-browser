@@ -11,13 +11,12 @@ struct Started {
     _dir: tempfile::TempDir,
 }
 
-fn start(json: &str) -> Started {
+fn start(settings: &str) -> Started {
     let dir = tempfile::tempdir().unwrap();
     let ini = format!(
-        "[bootstrap]\nurl = http://127.0.0.1:9/home\n[exit_gesture]\npin_hash = {PHC_1234}\ntaps = 3\n"
+        "url = http://127.0.0.1:9/home\npin_hash = {PHC_1234}\nexit_taps = 3\n{settings}\n"
     );
     std::fs::write(dir.path().join("kiosk.ini"), ini).unwrap();
-    std::fs::write(dir.path().join("kiosk-config.json"), json).unwrap();
     let (tx, commands) = channel();
     let screen: Screen = Arc::new(move |command, url| {
         let _ = tx.send((command.to_string(), url.to_string()));
@@ -39,7 +38,7 @@ impl Started {
 
 #[test]
 fn opens_the_site_and_shows_the_offline_video_when_it_fails() {
-    let started = start(r#"{"content": {"zoom": 1.5}}"#);
+    let started = start("zoom = 1.5");
     assert_eq!(started.view.error, None);
     assert_eq!(started.view.device_id, "tablet-1");
     assert_eq!(started.view.zoom, 1.5);
@@ -52,9 +51,9 @@ fn opens_the_site_and_shows_the_offline_video_when_it_fails() {
 
 #[test]
 fn broken_settings_show_the_error_and_never_the_site() {
-    let started = start("{");
+    let started = start("zoom = 9");
     let error = started.view.error.as_deref().unwrap();
-    assert!(error.contains("kiosk-config.json"), "{error}");
+    assert!(error.contains("kiosk.ini"), "{error}");
     let command = started.commands.recv_timeout(Duration::from_millis(500));
     assert!(command.is_err(), "{command:?}");
     // The staff can still leave.
@@ -63,7 +62,7 @@ fn broken_settings_show_the_error_and_never_the_site() {
 
 #[test]
 fn only_allowed_addresses_open_and_load() {
-    let kiosk = start("{}").kiosk;
+    let kiosk = start("").kiosk;
     assert!(kiosk.allowed("http://127.0.0.1:9/other", true));
     assert!(kiosk.allowed("http://127.0.0.1:9/a.js", false));
     assert!(kiosk.allowed("data:image/png;base64,AA==", false));
@@ -74,13 +73,13 @@ fn only_allowed_addresses_open_and_load() {
 /// The idle timer stands still while the tablet sleeps, so the next visitor would see the last one's page.
 #[test]
 fn a_sleeping_tablet_forgets_the_visitor_unless_the_reset_is_off() {
-    let started = start("{}");
+    let started = start("");
     assert_eq!(started.next().0, "site");
     started.kiosk.event("slept");
     assert_eq!(started.next().0, "blank");
     assert_eq!(started.next().0, "clear");
 
-    let started = start(r#"{"content": {"idle_reset_seconds": 0}}"#);
+    let started = start("idle_reset_seconds = 0");
     assert_eq!(started.next().0, "site");
     started.kiosk.event("slept");
     let command = started.commands.recv_timeout(Duration::from_millis(500));
@@ -90,13 +89,13 @@ fn a_sleeping_tablet_forgets_the_visitor_unless_the_reset_is_off() {
 /// Another app would come up over the kiosk.
 #[test]
 fn the_scheme_list_opens_no_other_app() {
-    let kiosk = start(r#"{"content": {"scheme_allowlist": ["tel"]}}"#).kiosk;
+    let kiosk = start("scheme_allowlist = tel").kiosk;
     assert!(!kiosk.allowed("tel:123", true));
 }
 
 #[test]
 fn quick_taps_in_the_corner_ask_for_the_pin() {
-    let kiosk = start("{}").kiosk;
+    let kiosk = start("").kiosk;
     let corner = || kiosk.tap(10.0, 10.0, 1280.0, 800.0);
     assert!(!corner());
     assert!(!kiosk.tap(640.0, 400.0, 1280.0, 800.0));

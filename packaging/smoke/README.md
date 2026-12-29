@@ -30,18 +30,18 @@ It deletes `/var/lib/kiosk` between scenarios, which is why it wants `KIOSK_SMOK
 
 | # | Proves | Mechanism |
 |---|---|---|
-| 1 | Boot → splash → remote home commits, window reaches fullscreen | boots against `fixtures/config.json`; the fixture httpd's access log is the "the browser really fetched this" oracle, `config.applied{revision:1}` in the spool is the "kiosk-config.json was used" oracle |
+| 1 | Boot → splash → remote home commits, window reaches fullscreen | boots against `fixtures/kiosk.ini`; the fixture httpd's access log is the "the browser really fetched this" oracle, `config.applied` in the spool is the "kiosk.ini was used" oracle |
 | 2 | Off-allowlist main-frame nav is blocked exactly once; target=_blank semantics | `fixtures/home.html` drives itself (see "Why the pages drive themselves") |
 | 3 | Offline fallback: a failed reload falls to the bundled offline page | stops the fixture httpd, the page's own `location.reload()` hits a closed port |
 | 4 | Renderer crash → `webview.crash` spooled, recovery navigates home | `pkill -f WebKitWebProcess` against the real subprocess (confirmed via `ps` before writing this: `/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess`) |
-| 5 | Iframe main-frame-scope pin: an off-allowlist iframe is blocked with no leak into the top-level FSM | `fixtures/iframe-host.html`, loaded directly as `content.url` via `fixtures/config-iframe.json` |
+| 5 | Iframe main-frame-scope pin: an off-allowlist iframe is blocked with no leak into the top-level FSM | `fixtures/iframe-host.html`, loaded directly as `url` |
 | 6 | Profile clear completion: the privacy gate receives exactly one completion event | `kiosk-main --example clear_probe` uses the production `clear::clear` callback |
-| 7 | A broken `kiosk.ini` or `kiosk-config.json` shows the safe page and never opens the site | `fixtures/kiosk-malformed.ini`, then a `kiosk-config.json` cut off after `{` |
+| 7 | A wrong setting shows the safe page and never opens the site | `zoom = 9` in `kiosk.ini` |
 | 8 | Native egress filter and the filter-degrade path | `hardening.html` drives off-list image/CSS/fetch/beacon/service-worker requests; the regular-file filter variant must emit `config.error` |
 | 9 | Attachment downloads are cancelled before persistence | `download.html` reaches the attachment response, while the spool records `nav.blocked{reason:download}` and `/var/lib/kiosk` stays clear |
 | 10 | On-screen keyboard, print and beforeunload | `controls.html` drives itself |
 | 11 | Permission default-deny and the camera setting | `permissions.html` records geolocation/camera outcomes in denied and capability-enabled boots |
-| 12 | Bus-less keep-awake degradation is non-fatal | `systemd-inhibit` child failure becomes `config.warn{field:display.keep_awake}` |
+| 12 | Bus-less keep-awake degradation is non-fatal | `systemd-inhibit` child failure becomes `config.warn{field:keep_awake}` |
 | 16 | Idle expiry clears profile data once | `idle.html` sets a cookie, then observes it absent after the real clear completion |
 
 
@@ -56,11 +56,7 @@ It deletes `/var/lib/kiosk` between scenarios, which is why it wants `KIOSK_SMOK
   one off-allowlist iframe (`http://evil.test/...`, never served — the guard
   must cancel before any DNS attempt, which it does: no external network is
   ever touched).
-- `fixtures/kiosk.ini` — the device settings of every scenario but the malformed one.
-- `fixtures/config.json`, `fixtures/config-reload.json`, `fixtures/config-iframe.json`
-  — three variants of `kiosk-config.json` that differ only in `content.url`.
-  `stage_config` picks one for the next start; `stage_probe_config` makes one with `jq` for
-  the other pages.
+- `fixtures/kiosk.ini` — the settings. `stage_config` puts the scenario's page and options in.
 - `fixtures/kiosk-credential.json` — a syntactically well-formed but fake
   service-account JSON. `ServiceAccount::from_json` only checks the three
   fields are non-empty (no PEM validation at boot or at telemetry-build time —

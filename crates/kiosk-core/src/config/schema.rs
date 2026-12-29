@@ -1,47 +1,176 @@
-//! The `kiosk-config.json` document (spec §5.2). Every field has a default, so `{}` is
-//! valid. Unknown fields are captured, not rejected — validation turns them into warnings.
+//! Every setting, with its default. In `kiosk.ini` they are all on one level: the groups below only
+//! exist in the code, so a name must not be used twice.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 
-fn d_true() -> bool {
-    true
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(flatten)]
+    pub device: Device,
+    #[serde(flatten)]
+    pub content: Content,
+    #[serde(flatten)]
+    pub display: Display,
+    #[serde(flatten)]
+    pub input: Input,
+    #[serde(flatten)]
+    pub network: Network,
+    #[serde(flatten)]
+    pub maintenance: Maintenance,
+    #[serde(flatten)]
+    pub logging: Logging,
 }
-fn d_zoom() -> f64 {
-    1.0
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Device {
+    /// The address of the site, the only required setting. `{device_id}` in it becomes the
+    /// device's name.
+    pub url: String,
+    /// The device's name in the logs. `None`: the computer's own ID.
+    pub device_id: Option<String>,
+    /// Where the device stands, for the logs.
+    pub site: String,
+    /// The Google Cloud project. `None`: the one in the key file.
+    pub project_id: Option<String>,
+    /// How long the first page may take.
+    pub startup_grace_s: u64,
+    /// After this long the launcher forgets earlier crashes.
+    pub healthy_run_s: u64,
 }
-fn d_version() -> u32 {
-    1
+
+impl Default for Device {
+    fn default() -> Self {
+        Device {
+            url: String::new(),
+            device_id: None,
+            site: "kiosk".into(),
+            project_id: None,
+            startup_grace_s: 90,
+            healthy_run_s: 120,
+        }
+    }
 }
-fn d_idle_reset() -> u64 {
-    180
+
+/// What the site may use, default-deny (spec §7 M9).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Permissions {
+    pub camera: bool,
+    pub microphone: bool,
+    pub geolocation: bool,
+    pub notifications: bool,
+    pub clipboard_read: bool,
 }
-fn d_cursor_autohide() -> u64 {
-    5
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Content {
+    pub allowlist: Vec<String>,
+    pub scheme_allowlist: Vec<String>,
+    pub zoom: f64,
+    pub idle_reset_seconds: u64,
+    pub clear_data_on_reset: bool,
+    #[serde(flatten)]
+    pub permissions: Permissions,
 }
-fn d_check_url() -> String {
-    "https://www.gstatic.com/generate_204".to_string()
+
+impl Default for Content {
+    fn default() -> Self {
+        Content {
+            allowlist: Vec::new(),
+            scheme_allowlist: Vec::new(),
+            zoom: 1.0,
+            idle_reset_seconds: 180,
+            clear_data_on_reset: true,
+            permissions: Permissions::default(),
+        }
+    }
 }
-fn d_probe_online() -> u64 {
-    30
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Display {
+    pub cursor_autohide_seconds: u64,
+    pub monitor: u32,
+    pub keep_awake: bool,
+    /// Time without input until the screen saver plays. 0: never.
+    pub screensaver_seconds: u64,
 }
-fn d_probe_offline() -> u64 {
-    10
+
+impl Default for Display {
+    fn default() -> Self {
+        Display {
+            cursor_autohide_seconds: 5,
+            monitor: 0,
+            keep_awake: true,
+            screensaver_seconds: 0,
+        }
+    }
 }
-fn d_max_mem() -> u64 {
-    1500
+
+/// Where the taps of the staff exit must land.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GestureRegion {
+    #[default]
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Center,
 }
-fn d_level() -> String {
-    "info".to_string()
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Input {
+    pub allow_text_selection: bool,
+    /// Without it there is no staff exit (spec cfg-12).
+    pub pin_hash: Option<String>,
+    pub exit_taps: u8,
+    pub exit_corner: GestureRegion,
 }
-fn d_health_sample() -> u64 {
-    60
+
+impl Default for Input {
+    fn default() -> Self {
+        Input {
+            allow_text_selection: false,
+            pin_hash: None,
+            exit_taps: 7,
+            exit_corner: GestureRegion::TopLeft,
+        }
+    }
 }
-fn d_spool_max() -> u64 {
-    50
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Network {
+    pub connectivity_check_url: String,
+    pub probe_online_s: u64,
+    pub probe_offline_s: u64,
 }
-fn d_spool_reserve() -> u64 {
-    10
+
+impl Default for Network {
+    fn default() -> Self {
+        Network {
+            connectivity_check_url: "https://www.gstatic.com/generate_204".into(),
+            probe_online_s: 30,
+            probe_offline_s: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Maintenance {
+    pub nightly_reload: Option<String>,
+    pub restart_app: Option<String>,
+    pub timezone: Option<String>,
+    pub max_webview_mem_mb: u64,
+}
+
+impl Default for Maintenance {
+    fn default() -> Self {
+        Maintenance {
+            nightly_reload: None,
+            restart_app: None,
+            timezone: None,
+            max_webview_mem_mb: 1500,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,313 +181,24 @@ pub enum UrlDetail {
     Full,
 }
 
-/// Web-permission policy, default-deny (spec §7 M9).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct Permissions {
-    #[serde(default)]
-    pub camera: bool,
-    #[serde(default)]
-    pub microphone: bool,
-    #[serde(default)]
-    pub geolocation: bool,
-    #[serde(default)]
-    pub notifications: bool,
-    #[serde(default)]
-    pub clipboard_read: bool,
-    #[serde(flatten)]
-    pub unknown: Map<String, Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Content {
-    /// `None` ⇒ fall back to the `[bootstrap]` url (spec cfg-05).
-    #[serde(default)]
-    pub url: Option<String>,
-    #[serde(default)]
-    pub allowlist: Vec<String>,
-    #[serde(default)]
-    pub scheme_allowlist: Vec<String>,
-    #[serde(default = "d_zoom")]
-    pub zoom: f64,
-    #[serde(default = "d_idle_reset")]
-    pub idle_reset_seconds: u64,
-    #[serde(default = "d_true")]
-    pub clear_data_on_reset: bool,
-    #[serde(default)]
-    pub permissions: Permissions,
-    #[serde(flatten)]
-    pub unknown: Map<String, Value>,
-}
-
-impl Default for Content {
-    fn default() -> Self {
-        serde_json::from_str("{}").expect("Content defaults must deserialize")
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Display {
-    #[serde(default = "d_cursor_autohide")]
-    pub cursor_autohide_seconds: u64,
-    #[serde(default)]
-    pub monitor: u32,
-    #[serde(default = "d_true")]
-    pub keep_awake: bool,
-    /// Time without input until the screen saver plays. 0: never.
-    #[serde(default)]
-    pub screensaver_seconds: u64,
-    #[serde(flatten)]
-    pub unknown: Map<String, Value>,
-}
-
-impl Default for Display {
-    fn default() -> Self {
-        serde_json::from_str("{}").expect("Display defaults must deserialize")
-    }
-}
-
-/// The screen corner (or centre) the exit-gesture taps must land in. Spec §5.2
-/// enumerates exactly these — a free string would let a wrong value
-/// reach the platform layer with no field-level `config.error` for the operator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum GestureRegion {
-    TopLeft,
-    TopRight,
-    BottomLeft,
-    BottomRight,
-    Center,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ExitGesture {
-    pub taps: u8,
-    pub region: GestureRegion,
-    pub pin_hash: String,
-    #[serde(flatten)]
-    pub unknown: Map<String, Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Input {
-    #[serde(default)]
-    pub allow_text_selection: bool,
-    #[serde(default)]
-    pub exit_gesture: Option<ExitGesture>,
-    #[serde(flatten)]
-    pub unknown: Map<String, Value>,
-}
-
-impl Default for Input {
-    fn default() -> Self {
-        serde_json::from_str("{}").expect("Input defaults must deserialize")
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Network {
-    #[serde(default = "d_check_url")]
-    pub connectivity_check_url: String,
-    #[serde(default = "d_probe_online")]
-    pub probe_online_s: u64,
-    #[serde(default = "d_probe_offline")]
-    pub probe_offline_s: u64,
-    #[serde(flatten)]
-    pub unknown: Map<String, Value>,
-}
-
-impl Default for Network {
-    fn default() -> Self {
-        serde_json::from_str("{}").expect("Network defaults must deserialize")
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Maintenance {
-    #[serde(default)]
-    pub nightly_reload: Option<String>,
-    #[serde(default)]
-    pub restart_app: Option<String>,
-    #[serde(default)]
-    pub timezone: Option<String>,
-    #[serde(default = "d_max_mem")]
-    pub max_webview_mem_mb: u64,
-    #[serde(flatten)]
-    pub unknown: Map<String, Value>,
-}
-
-impl Default for Maintenance {
-    fn default() -> Self {
-        serde_json::from_str("{}").expect("Maintenance defaults must deserialize")
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Logging {
-    #[serde(default = "d_level")]
+    #[serde(rename = "log_level")]
     pub level: String,
-    #[serde(default = "d_health_sample")]
-    pub health_sample_s: u64,
-    #[serde(default = "d_spool_max")]
-    pub spool_max_mb: u64,
-    #[serde(default = "d_spool_reserve")]
-    pub spool_reserve_high_mb: u64,
-    #[serde(default = "d_url_detail")]
+    #[serde(rename = "log_max_mb")]
+    pub max_mb: u64,
+    #[serde(rename = "log_url_detail")]
     pub url_detail: UrlDetail,
-    #[serde(flatten)]
-    pub unknown: Map<String, Value>,
-}
-
-fn d_url_detail() -> UrlDetail {
-    UrlDetail::Path
+    pub health_sample_s: u64,
 }
 
 impl Default for Logging {
     fn default() -> Self {
-        serde_json::from_str("{}").expect("Logging defaults must deserialize")
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RemoteConfig {
-    #[serde(default = "d_version")]
-    pub version: u32,
-    /// The operator's own label for this version of the file, for the logs.
-    #[serde(default)]
-    pub revision: Option<i64>,
-    #[serde(default)]
-    pub content: Content,
-    #[serde(default)]
-    pub display: Display,
-    #[serde(default)]
-    pub input: Input,
-    #[serde(default)]
-    pub network: Network,
-    #[serde(default)]
-    pub maintenance: Maintenance,
-    #[serde(default)]
-    pub logging: Logging,
-    #[serde(flatten)]
-    pub unknown: Map<String, Value>,
-}
-
-impl Default for RemoteConfig {
-    fn default() -> Self {
-        serde_json::from_str("{}").expect("RemoteConfig defaults must deserialize")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn empty_body_deserializes_to_all_defaults() {
-        let c: RemoteConfig = serde_json::from_str("{}").expect("empty body is valid");
-        assert_eq!(c.version, 1);
-        assert_eq!(c.revision, None);
-        assert_eq!(c.content.url, None);
-        assert_eq!(c.content.allowlist, Vec::<String>::new());
-        assert_eq!(c.content.zoom, 1.0);
-        assert_eq!(c.content.idle_reset_seconds, 180);
-        assert!(c.content.clear_data_on_reset);
-        assert!(!c.content.permissions.camera);
-        assert_eq!(c.display.cursor_autohide_seconds, 5);
-        assert_eq!(c.display.monitor, 0);
-        assert!(c.display.keep_awake);
-        assert!(!c.input.allow_text_selection);
-        assert_eq!(c.input.exit_gesture, None);
-        assert_eq!(
-            c.network.connectivity_check_url,
-            "https://www.gstatic.com/generate_204"
-        );
-        assert_eq!(c.network.probe_online_s, 30);
-        assert_eq!(c.network.probe_offline_s, 10);
-        assert_eq!(c.maintenance.nightly_reload, None);
-        assert_eq!(c.maintenance.max_webview_mem_mb, 1500);
-        assert_eq!(c.logging.level, "info");
-        assert_eq!(c.logging.health_sample_s, 60);
-        assert_eq!(c.logging.spool_max_mb, 50);
-        assert_eq!(c.logging.spool_reserve_high_mb, 10);
-        assert_eq!(c.logging.url_detail, UrlDetail::Path);
-    }
-
-    #[test]
-    fn parses_a_populated_document() {
-        let json = r#"{
-          "version": 1,
-          "revision": 42,
-          "content": {
-            "url": "https://app.example.com/kiosk?device={device_id}",
-            "allowlist": ["https://app.example.com/*"],
-            "zoom": 1.25,
-            "idle_reset_seconds": 0
-          },
-          "input": { "exit_gesture": { "taps": 5, "region": "top-right", "pin_hash": "$argon2id$x" } },
-          "logging": { "url_detail": "full" }
-        }"#;
-        let c: RemoteConfig = serde_json::from_str(json).expect("valid");
-        assert_eq!(c.revision, Some(42));
-        assert_eq!(
-            c.content.url.as_deref(),
-            Some("https://app.example.com/kiosk?device={device_id}")
-        );
-        assert_eq!(c.content.zoom, 1.25);
-        assert_eq!(c.content.idle_reset_seconds, 0);
-        let g = c.input.exit_gesture.expect("gesture");
-        assert_eq!(g.taps, 5);
-        assert_eq!(g.region, GestureRegion::TopRight);
-        assert_eq!(c.logging.url_detail, UrlDetail::Full);
-        // Untouched sections still default.
-        assert_eq!(c.network.probe_online_s, 30);
-    }
-
-    #[test]
-    fn unknown_fields_are_captured_not_rejected() {
-        let json = r#"{ "content": { "url": "https://a/", "future_knob": 7 },
-                        "brand_new_section_ignored_by_serde": 1 }"#;
-        let c: RemoteConfig = serde_json::from_str(json).expect("unknown fields must not reject");
-        assert!(c.content.unknown.contains_key("future_knob"));
-        assert!(c.unknown.contains_key("brand_new_section_ignored_by_serde"));
-    }
-
-    #[test]
-    fn rejects_comments_strict_json_only() {
-        // spec cfg-13: the on-device parser is strict JSON.
-        let json = "{ /* nope */ \"version\": 1 }";
-        assert!(serde_json::from_str::<RemoteConfig>(json).is_err());
-    }
-
-    #[test]
-    fn exit_gesture_region_is_an_enum_not_a_free_string() {
-        // Spec §5.2 enumerates exactly five regions. A wrong value must be
-        // rejected at parse time, not passed through to the platform layer.
-        for region in [
-            "top-left",
-            "top-right",
-            "bottom-left",
-            "bottom-right",
-            "center",
-        ] {
-            let json = format!(
-                r#"{{"input":{{"exit_gesture":{{"taps":5,"region":"{region}","pin_hash":"$h"}}}}}}"#
-            );
-            serde_json::from_str::<RemoteConfig>(&json)
-                .unwrap_or_else(|e| panic!("{region} must parse: {e}"));
+        Logging {
+            level: "info".into(),
+            max_mb: 50,
+            url_detail: UrlDetail::Path,
+            health_sample_s: 60,
         }
-        let bad = r#"{"input":{"exit_gesture":{"taps":5,"region":"middle-left","pin_hash":"$h"}}}"#;
-        assert!(
-            serde_json::from_str::<RemoteConfig>(bad).is_err(),
-            "an unenumerated region must be rejected"
-        );
-        // Snake_case is NOT the wire form — the spec writes kebab-case.
-        let snake = r#"{"input":{"exit_gesture":{"taps":5,"region":"top_left","pin_hash":"$h"}}}"#;
-        assert!(serde_json::from_str::<RemoteConfig>(snake).is_err());
-    }
-
-    #[test]
-    fn bad_enum_value_is_a_parse_error() {
-        let json = r#"{ "logging": { "url_detail": "carrier_pigeon" } }"#;
-        assert!(serde_json::from_str::<RemoteConfig>(json).is_err());
     }
 }

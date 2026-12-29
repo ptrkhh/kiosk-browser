@@ -2,30 +2,15 @@
 //! `{device_id}` URL template value and as the Cloud Logging `device_id` label, so
 //! URL identity and log identity are identical by construction.
 
-use crate::error::{ConfigError, FieldError};
-
-/// Resolve the effective device id: `[kiosk] device_id` if non-empty, else the
-/// caller-supplied machine id. Errors when neither is available — a kiosk with no
-/// identity cannot be told apart in telemetry, so we refuse to guess.
-pub fn effective_device_id(
-    configured: Option<&str>,
-    machine_id: Option<&str>,
-) -> Result<String, ConfigError> {
-    let pick = configured
+/// The name in `kiosk.ini`, or the computer's own ID. `None` when there is neither: a kiosk without
+/// a name cannot be told apart in the logs, so the caller must not guess.
+pub fn effective_device_id(configured: Option<&str>, machine_id: Option<&str>) -> Option<String> {
+    [configured, machine_id]
+        .into_iter()
+        .flatten()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| machine_id.map(str::trim).filter(|s| !s.is_empty()));
-
-    match pick {
-        Some(id) => Ok(id.to_string()),
-        None => Err(ConfigError::Invalid {
-            errors: vec![FieldError::new(
-                "kiosk.device_id",
-                "empty and no machine id could be resolved",
-                "",
-            )],
-        }),
-    }
+        .find(|id| !id.is_empty())
+        .map(str::to_string)
 }
 
 /// Expand every `{device_id}` placeholder in a URL (spec cfg-09).
@@ -64,14 +49,8 @@ mod tests {
     }
 
     #[test]
-    fn errors_when_neither_source_yields_an_id() {
-        let err = effective_device_id(None, None).expect_err("must fail");
-        match err {
-            ConfigError::Invalid { errors } => {
-                assert_eq!(errors[0].field, "kiosk.device_id");
-            }
-            other => panic!("expected Invalid, got {other:?}"),
-        }
+    fn there_is_no_id_when_neither_source_has_one() {
+        assert_eq!(effective_device_id(None, Some(" ")), None);
     }
 
     #[test]

@@ -15,8 +15,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kiosk_core::config::bootstrap::BootstrapConfig;
-use kiosk_core::config::schema::Logging;
+use kiosk_core::config::schema::{Logging, Settings};
 use kiosk_core::logging::auth::{ServiceAccount, TokenSource};
 use kiosk_core::logging::client::GclClient;
 use kiosk_core::logging::entry::EntryContext;
@@ -49,7 +48,7 @@ const LAUNCHER_PARTITION: &str = "launcher";
 const MAIN_PARTITION: &str = "main";
 /// Where a dead main's partition is moved to before it is drained. Two names, because the
 /// next main can die too while the previous upload still runs; no more, because each folder
-/// can hold `spool_max_mb` and a device that keeps crashing offline must not fill its disk.
+/// can hold `log_max_mb` and a device that keeps crashing offline must not fill its disk.
 const ORPHAN_DIRS: [&str; 2] = ["spool.orphaned", "spool.orphaned.1"];
 
 /// Assembles the launcher's Logger stack. Mirrors kiosk-main's `telemetry::build`
@@ -59,13 +58,14 @@ const ORPHAN_DIRS: [&str; 2] = ["spool.orphaned", "spool.orphaned.1"];
 ///
 /// `Err` is not fatal to the launcher — see [`Supervisor::new`].
 fn build_telemetry(
-    bootstrap: &BootstrapConfig,
+    settings: &Settings,
     account: Option<ServiceAccount>,
     data_dir: &Path,
     machine_id: Option<&str>,
 ) -> Result<Telemetry, Box<dyn std::error::Error>> {
     let device_id =
-        kiosk_core::identity::effective_device_id(bootstrap.device_id.as_deref(), machine_id)?;
+        kiosk_core::identity::effective_device_id(settings.device.device_id.as_deref(), machine_id)
+            .ok_or("the device has no name")?;
 
     let clock = TrustedClock::new();
     // 3s, deliberately SHORTER than kiosk-main's 10s. `Supervisor::log`
@@ -88,24 +88,16 @@ fn build_telemetry(
     let drain_client = account.clone().map(client);
     let client = account.map(client);
 
-    // Spec defaults, single-sourced from kiosk-core's `Logging` exactly as
-    // kiosk-main does: the launcher does not read `kiosk-config.json`.
-    let logging = Logging::default();
     let spool = Spool::open(
         &data_dir.join("spool").join(LAUNCHER_PARTITION),
-        SpoolConfig::from_logging(&logging),
+        SpoolConfig::from_logging(&settings.logging),
     )?;
     let ctx = EntryContext {
-        project_id: bootstrap.project_id.clone().unwrap_or_default(),
+        project_id: settings.device.project_id.clone().unwrap_or_default(),
         device_id,
-        site: bootstrap.site.clone(),
-        region: bootstrap
-            .region
-            .clone()
-            .unwrap_or_else(|| bootstrap.site.clone()),
+        site: settings.device.site.clone(),
         app_version: kiosk_core::app_version().to_string(),
-        config_revision: None,
-        url_detail: logging.url_detail,
+        url_detail: settings.logging.url_detail,
     };
     let logger = Logger::new(
         ctx,
@@ -318,15 +310,21 @@ impl Supervisor {
         exe: PathBuf,
         config_dir: PathBuf,
         data_dir: PathBuf,
-        bootstrap: Option<&BootstrapConfig>,
+        settings: Option<&Settings>,
         job: Option<Job>,
     ) -> Supervisor {
         let machine_id = crate::machine_id::machine_id();
-        let telemetry = bootstrap.and_then(|b| {
+        let telemetry = settings.and_then(|settings| {
             let owner_only = credential_acl::credential_is_owner_only;
-            let account = ServiceAccount::load(b, &config_dir, owner_only);
+            let project_id = settings.device.project_id.as_deref();
+            let account = ServiceAccount::load(project_id, &config_dir, owner_only);
             let key_problem = account.as_ref().err().cloned();
-            match build_telemetry(b, account.unwrap_or(None), &data_dir, machine_id.as_deref()) {
+            match build_telemetry(
+                settings,
+                account.unwrap_or(None),
+                &data_dir,
+                machine_id.as_deref(),
+            ) {
                 Ok(t) => {
                     match key_problem {
                         Some(e) => breadcrumb(&data_dir, "telemetry", &e),
@@ -445,6 +443,7 @@ impl Supervisor {
 mod tests {
     use super::*;
     use kiosk_core::config::schema::UrlDetail;
+    use kiosk_core::logging::auth::KEY_FILE;
     use kiosk_core::logging::client::ENTRIES_WRITE_URL;
     use kiosk_core::logging::entry::LogEntry;
     use kiosk_core::logging::event::Event as LogEvent;
@@ -583,9 +582,7 @@ mod tests {
                 project_id: "proj".into(),
                 device_id: "lobby-01".into(),
                 site: "hq".into(),
-                region: "hq".into(),
                 app_version: "0.1.0".into(),
-                config_revision: None,
                 url_detail: UrlDetail::Path,
             },
             spool,
@@ -734,9 +731,7 @@ mod tests {
                 project_id: "proj".into(),
                 device_id: "x".into(),
                 site: "hq".into(),
-                region: "hq".into(),
                 app_version: "0.1.0".into(),
-                config_revision: None,
                 url_detail: UrlDetail::Path,
             };
             let clock = established_clock();
@@ -824,16 +819,15 @@ mod tests {
         );
     }
 
-    /// A launcher whose `kiosk.ini` has these `[kiosk]` lines, and its data folder.
-    fn supervisor_with(dir: &Path, kiosk: &str) -> (Supervisor, PathBuf) {
-        let ini =
-            format!("[kiosk]\ndevice_id = lobby-01\n{kiosk}\n[bootstrap]\nurl = https://a.test/\n");
+    /// A launcher and its data folder. Its Google key would be in `dir`.
+    fn supervisor_in(dir: &Path) -> (Supervisor, PathBuf) {
+        let settings = kiosk_core::config::parse("device_id = lobby-01").settings;
         let data = dir.join("data");
         let supervisor = Supervisor::new(
             PathBuf::from("kiosk-main"),
             dir.to_path_buf(),
             data.clone(),
-            Some(&BootstrapConfig::parse(&ini).unwrap()),
+            Some(&settings),
             None,
         );
         (supervisor, data)
@@ -842,7 +836,7 @@ mod tests {
     #[test]
     fn without_a_key_the_dead_apps_logs_stay_in_place() {
         let dir = tempfile::tempdir().unwrap();
-        let (supervisor, data) = supervisor_with(dir.path(), "");
+        let (supervisor, data) = supervisor_in(dir.path());
         spool_main_entries(&data, 3);
 
         supervisor.upload_dead_spool();
@@ -862,7 +856,7 @@ mod tests {
     #[test]
     fn without_a_key_a_restart_is_still_logged_on_the_device() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut supervisor, data) = supervisor_with(dir.path(), "");
+        let (mut supervisor, data) = supervisor_in(dir.path());
         supervisor.log(&WatchdogEvent::Hang);
         let spool = Spool::open(
             &data.join("spool").join(LAUNCHER_PARTITION),
@@ -875,21 +869,23 @@ mod tests {
     /// is not a problem; having one that cannot be used is.
     #[test]
     fn only_a_start_without_problems_removes_the_breadcrumb() {
-        for (kiosk, kept) in [("", false), ("credential = missing.json", true)] {
+        for broken_key in [false, true] {
             let dir = tempfile::tempdir().unwrap();
+            if broken_key {
+                std::fs::write(dir.path().join(KEY_FILE), "{}").unwrap();
+            }
             breadcrumb(&dir.path().join("data"), "config", "from an earlier start");
-            let (supervisor, data) = supervisor_with(dir.path(), kiosk);
+            let (supervisor, data) = supervisor_in(dir.path());
             assert!(supervisor.telemetry.is_some(), "it logs either way");
-            assert_eq!(data.join(DEGRADED_FILE).exists(), kept, "{kiosk:?}");
+            assert_eq!(data.join(DEGRADED_FILE).exists(), broken_key);
         }
     }
 
-    /// Both shipped sample configs leave `device_id` empty; the launcher must still log.
+    /// The shipped `kiosk.ini` has no `device_id`; the launcher must still log.
     #[test]
     fn an_empty_device_id_falls_back_to_the_machine_id() {
         let dir = tempfile::tempdir().unwrap();
-        let bootstrap = BootstrapConfig::parse("[bootstrap]\nurl = https://a.test/\n").unwrap();
-        let build = |id| build_telemetry(&bootstrap, None, dir.path(), id);
+        let build = |id| build_telemetry(&Settings::default(), None, dir.path(), id);
         assert!(build(None).is_err(), "premise: no id at all is refused");
         assert!(build(Some("machine-1")).is_ok());
     }

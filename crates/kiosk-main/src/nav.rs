@@ -556,7 +556,6 @@ mod tests {
     fn policy(allow: &[&str], home: &str) -> NavPolicy {
         NavPolicy::from_config(
             &Content {
-                url: Some(home.to_string()),
                 allowlist: allow.iter().map(|s| s.to_string()).collect(),
                 ..Content::default()
             },

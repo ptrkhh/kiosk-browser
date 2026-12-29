@@ -1,13 +1,11 @@
-//! The single error vocabulary for the config subsystem.
+use std::fmt;
 
-use serde::Serialize;
-
-/// One offending field in a rejected config. The `config.error` telemetry
-/// payload carries a list of these (spec §5.2).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// A setting with a problem, for whoever sets the kiosk up.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldError {
     pub field: String,
     pub reason: String,
+    /// Empty when there is none to show, or when it is secret.
     pub value: String,
 }
 
@@ -17,30 +15,25 @@ impl FieldError {
         reason: impl Into<String>,
         value: impl Into<String>,
     ) -> Self {
+        let mut value = value.into();
+        // Errors are on the screen and in the logs. Two lines can have become one.
+        if value.contains("$argon2") {
+            value.clear();
+        }
         FieldError {
             field: field.into(),
             reason: reason.into(),
-            value: value.into(),
+            value,
         }
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum ConfigError {
-    /// Whole-document rejection: the config is never applied partially (spec cfg-11).
-    #[error("{}", list(.errors))]
-    Invalid { errors: Vec<FieldError> },
-    #[error("unsupported_version: {0}")]
-    UnsupportedVersion(u32),
-    #[error("{0}")]
-    Parse(String),
-}
-
-/// The safe page shows this to whoever sets the kiosk up, so it names every field.
-fn list(errors: &[FieldError]) -> String {
-    let lines: Vec<String> = errors
-        .iter()
-        .map(|e| format!("{}: {} (got {:?})", e.field, e.reason, e.value))
-        .collect();
-    lines.join("; ")
+impl fmt::Display for FieldError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}: {}", self.field, self.reason)?;
+        if !self.value.is_empty() {
+            write!(f, " (got {:?})", self.value)?;
+        }
+        Ok(())
+    }
 }

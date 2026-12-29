@@ -1,12 +1,20 @@
 #!/bin/sh
 set -e
 
-if [ "$1" = configure ] && [ -z "${2:-}" ]; then
-    install -d -m 0750 -o root -g root /etc/kiosk /var/lib/kiosk
-fi
-
-if [ -e /etc/kiosk/kiosk-credential.json ]; then
-    chmod 0600 /etc/kiosk/kiosk-credential.json
+if [ "$1" = configure ]; then
+    # Not root: somebody who breaks into the browser must not own the PC, or change the settings.
+    # Not called "kiosk": people already have a log-in of that name.
+    adduser --quiet --system --group --home /var/lib/kiosk --no-create-home kiosk-browser
+    if [ "$(stat -c %U /var/lib/kiosk 2>/dev/null)" = root ]; then
+        # An older package: the kiosk ran as root.
+        chown -R kiosk-browser: /var/lib/kiosk
+        chgrp -R kiosk-browser /etc/kiosk
+        if [ -e /etc/kiosk/kiosk-credential.json ]; then
+            chown kiosk-browser: /etc/kiosk/kiosk-credential.json
+        fi
+    fi
+    install -d -m 0750 -o root -g kiosk-browser /etc/kiosk
+    install -d -m 0750 -o kiosk-browser -g kiosk-browser /var/lib/kiosk
 fi
 
 if [ "$1" = configure ]; then

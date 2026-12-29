@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use driver::{Driver, EffectSink};
 use effect::PageTarget;
 use kiosk_core::app::state::{Effect, Event as AppEvent, Machine};
-use kiosk_core::logging::auth::ServiceAccount;
+use kiosk_core::logging::auth::{ServiceAccount, KEY_FILE};
 use kiosk_core::logging::time::TrustedClock;
 use kiosk_core::net::prober::Prober;
 use kiosk_core::net::reach::resolve_probe_url;
@@ -537,14 +537,14 @@ async fn main() {
     });
 
     // The settings are read once, here: a change takes effect at the next start.
-    let bootstrap = booted.manager.bootstrap().clone();
+    let settings = booted.settings;
     let ready = selfwatch::Ready::default();
     selfwatch::spawn(
         ready.clone(),
-        Duration::from_secs(bootstrap.startup_grace_s),
+        Duration::from_secs(settings.device.startup_grace_s),
         args.safe,
     );
-    let device_id = booted.manager.device_id().to_string();
+    let device_id = booted.device_id;
     // Build once, before `device_id` moves into telemetry. Recovery uses this same
     // diagnostic URL, never the configured remote home, while safe mode is active.
     let safe_url = safe.then(|| {
@@ -562,29 +562,22 @@ async fn main() {
             url_encode(&error),
         )
     });
-    let revision = booted.manager.revision();
-    let home_url = safe_url
-        .clone()
-        .unwrap_or_else(|| booted.manager.home_url());
-    let network = booted.manager.current().network.clone();
-    let display = booted.manager.current().display.clone();
-    let content_zoom = booted.manager.current().content.zoom;
-    let idle_reset_seconds = booted.manager.current().content.idle_reset_seconds;
-    let allow_text_selection = booted.manager.current().input.allow_text_selection;
-    let nightly_reload = booted.manager.current().maintenance.nightly_reload.clone();
-    let restart_app = booted.manager.current().maintenance.restart_app.clone();
-    let maintenance_timezone = booted.manager.current().maintenance.timezone.clone();
-    let health_sample_s = booted.manager.current().logging.health_sample_s;
-    let max_webview_mem_mb = booted.manager.current().maintenance.max_webview_mem_mb;
-    // `input.exit_gesture` wins over `kiosk.ini`'s `[exit_gesture]` (cfg-12). Both trigger
-    // paths get the result: `shortcuts::install`'s chord and `gesture::install`'s taps.
-    let exit_gesture = gesture::effective_gesture(
-        booted.manager.current().input.exit_gesture.as_ref(),
-        bootstrap.exit_gesture.as_ref(),
-    );
+    let home_url = safe_url.clone().unwrap_or(booted.home_url);
+    let network = settings.network.clone();
+    let display = settings.display.clone();
+    let content_zoom = settings.content.zoom;
+    let idle_reset_seconds = settings.content.idle_reset_seconds;
+    let allow_text_selection = settings.input.allow_text_selection;
+    let nightly_reload = settings.maintenance.nightly_reload.clone();
+    let restart_app = settings.maintenance.restart_app.clone();
+    let maintenance_timezone = settings.maintenance.timezone.clone();
+    let health_sample_s = settings.logging.health_sample_s;
+    let max_webview_mem_mb = settings.maintenance.max_webview_mem_mb;
+    // For both ways to the PIN pad: `shortcuts::install`'s keys and `gesture::install`'s taps.
+    let exit_gesture = gesture::effective_gesture(&settings.input);
     let exit_pin = exit_gesture.as_ref().map(|g| g.pin_hash.clone());
     let account = ServiceAccount::load(
-        &bootstrap,
+        settings.device.project_id.as_deref(),
         &config_dir,
         credential_acl::credential_is_owner_only,
     );
@@ -597,7 +590,7 @@ async fn main() {
     let policy = if safe {
         NavPolicy::from_config(&kiosk_core::config::schema::Content::default(), &home_url)
     } else {
-        NavPolicy::from_config(&booted.manager.current().content, &home_url)
+        NavPolicy::from_config(&settings.content, &home_url)
     };
     let nav_policy: SharedNavPolicy = Arc::new(policy);
 
@@ -611,7 +604,8 @@ async fn main() {
     let prober = Prober::new(clock.clone());
     let key_problem = account.as_ref().err().cloned();
     let (telem, dropped_expired, _logger) = telemetry::spawn(
-        &booted.manager,
+        &settings,
+        &device_id,
         account.unwrap_or(None),
         clock,
         &data_dir,
@@ -620,12 +614,12 @@ async fn main() {
 
     install_panic_hook(telem.clone(), data_dir.clone());
     telem.app_start();
-    telem.config_applied(revision, &warnings);
+    telem.config_applied(&warnings);
     if let Some(error) = &config_error {
         telem.config_error(error);
     }
     if let Some(reason) = &key_problem {
-        telem.config_warn("kiosk.credential", reason);
+        telem.config_warn(KEY_FILE, reason);
     }
 
     // `--safe` must make no remote request: no prober and no site.
@@ -651,7 +645,7 @@ async fn main() {
         0 => 0,
         _ if !config_dir.join(SCREENSAVER_VIDEO).is_file() => {
             telem.config_warn(
-                "display.screensaver_seconds",
+                "screensaver_seconds",
                 &format!("no {SCREENSAVER_VIDEO} next to kiosk.ini; no screen saver"),
             );
             0
@@ -709,14 +703,13 @@ async fn main() {
         }
     }
 
-    // Linux defense-in-depth: the packaged image masks the sleep targets and
-    // keeps logind idle actions disabled, so this inhibitor is not the primary
-    // keep-awake control. It remains useful if an operator unmasks a target.
+    // Linux defense-in-depth: kiosk-setup masks the sleep targets and turns logind's
+    // idle action off. Only `idle`: an account without a log-in may not block `sleep`.
     #[cfg(target_os = "linux")]
     if display.keep_awake {
         match std::process::Command::new("systemd-inhibit")
             .args([
-                "--what=idle:sleep",
+                "--what=idle",
                 "--who=kiosk-browser",
                 "--why=kiosk display",
                 "--mode=block",
@@ -733,16 +726,13 @@ async fn main() {
                 std::thread::spawn(move || {
                     let _inhibit_pipe = inhibit_pipe;
                     let status = child.wait();
-                    telem_inhibit.config_warn(
-                        "display.keep_awake",
-                        &format!("inhibitor exited: {status:?}"),
-                    );
+                    telem_inhibit
+                        .config_warn("keep_awake", &format!("inhibitor exited: {status:?}"));
                 });
             }
-            Err(e) => telem.config_warn(
-                "display.keep_awake",
-                &format!("systemd-inhibit spawn failed: {e}"),
-            ),
+            Err(e) => {
+                telem.config_warn("keep_awake", &format!("systemd-inhibit spawn failed: {e}"))
+            }
         }
     }
 
@@ -901,7 +891,7 @@ async fn main() {
                     }
                     None => {
                         telem_setup.config_warn(
-                            "display.monitor",
+                            "monitor",
                             "index beyond available displays; using primary",
                         );
                         if let Ok(Some(primary)) = window.primary_monitor() {
@@ -1010,7 +1000,7 @@ async fn main() {
                     },
                     move || {
                         maint_telem.config_warn(
-                            "maintenance.nightly_reload",
+                            "nightly_reload",
                             "unparseable HH:MM or unknown timezone; nightly reload disabled",
                         )
                     },
@@ -1024,7 +1014,7 @@ async fn main() {
                     || selfwatch::end_process(0),
                     move || {
                         restart_telem.config_warn(
-                            "maintenance.restart_app",
+                            "restart_app",
                             "unparseable HH:MM or unknown timezone; scheduled restart disabled",
                         )
                     },

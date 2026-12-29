@@ -88,11 +88,9 @@ Set-Content "$site\home.html" '<!doctype html><title>home</title><h1>kiosk test 
 $serverLog = "$env:TEMP\kiosk-site.log"
 $server = Start-Process python -PassThru -WindowStyle Hidden -RedirectStandardError $serverLog `
     -ArgumentList "-u -m http.server 8099 --bind 127.0.0.1 --directory `"$site`""
-(Get-Content "$folder\kiosk.ini") -replace '^url = .*', 'url = http://127.0.0.1:8099/home.html' |
-    Set-Content "$folder\kiosk.ini"
-$config = Get-Content -Raw "$folder\kiosk-config.json"
+$ini = (Get-Content -Raw "$folder\kiosk.ini") -replace '(?m)^url = .*', 'url = http://127.0.0.1:8099/home.html'
 # Nobody has touched this machine since it started, so the screen saver would start at once.
-$config -replace '"screensaver_seconds": 300', '"screensaver_seconds": 0' | Set-Content "$folder\kiosk-config.json"
+$ini -replace 'screensaver_seconds = 300', 'screensaver_seconds = 0' | Set-Content "$folder\kiosk.ini"
 
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
 Check 'the kiosk opens the site' (Wait-For 90 { (Get-PageLoads) -ge 1 })
@@ -104,9 +102,9 @@ Check 'the launcher starts the kiosk again' (Wait-For 60 { (Get-PageLoads) -ge 2
 Stop-Process -Id $launcher.Id -Force
 Check 'without the launcher the kiosk ends too' (Wait-For 10 { -not (Get-Process kiosk-main -ErrorAction SilentlyContinue) })
 
-$config | Set-Content "$folder\kiosk-config.json"
+$ini | Set-Content "$folder\kiosk.ini"
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
-Start-Sleep 20 # nobody is there, so the screen saver can start even before the site has opened
+Start-Sleep 20 # no check of the site here: it can come from the cache, or the screen saver can be faster
 Save-Screen 'screensaver'
 $loads = Get-PageLoads
 Click-Screen
@@ -125,10 +123,10 @@ Stop-Process -Id $launcher.Id -Force
 $server = Start-Process python -PassThru -WindowStyle Hidden -RedirectStandardError "$serverLog.2" `
     -ArgumentList "-u -m http.server 8099 --bind 127.0.0.1 --directory `"$site`""
 
-Set-Content "$folder\kiosk-config.json" '{'
+$ini -replace 'screensaver_seconds = 300', 'screensaver_seconds = 1' | Set-Content "$folder\kiosk.ini"
 $loads = Get-PageLoads
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
-Check 'a broken kiosk-config.json is logged' (Wait-For 60 { (Get-Log) -match '"event":"config.error"' })
+Check 'a wrong setting is logged' (Wait-For 60 { (Get-Log) -match '"event":"config.error"' })
 Start-Sleep 5
 Save-Screen 'broken-settings'
 Check 'and the site is not opened' ((Get-PageLoads) -eq $loads)

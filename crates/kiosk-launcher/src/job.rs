@@ -17,7 +17,7 @@
 //! # Never block boot
 //! A device that refuses to start because a hardening feature failed is a black
 //! screen, which is strictly worse than a device running unhardened — the same
-//! trade `load_bootstrap` and `build_telemetry` already make. So every failure
+//! trade `load_settings` and `build_telemetry` already make. So every failure
 //! in this module is WARNING-and-continue, surfaced through the launcher's
 //! existing `startup-degraded.txt` breadcrumb. The ONE exception is "a peer
 //! already holds the mutex", which is a deliberate, successful `exit(0)` and
