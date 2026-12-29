@@ -350,6 +350,8 @@ def main():
         use(tablet, args)
     except BaseException:
         tablet.pixel(0.5, 0.5, "failed")
+        (args.screens / "kiosk.jsonl").write_text(shell(f"content read --uri {DOOR}/logs", check=False))
+        (args.screens / "logcat.txt").write_text(shell("logcat -d", check=False))
         print(shell("dumpsys power | grep -E 'mWakefulness=|mStayOn=|mScreenBrightnessOverride|SCREEN_BRIGHT|mUserActivitySummary';"
                     "dumpsys window | grep -E 'mCurrentFocus|KeyguardShowing|mAwake|mDreaming|screenState'; dumpsys activity top | grep -A60 'View Hierarchy' | cut -c1-160", check=False))
         print(tablet.front(), tablet.state(), sep="\n")
