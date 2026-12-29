@@ -44,19 +44,28 @@ impl ConfigStore {
     }
 
     /// As `load_last_good`, plus a warning when the file existed but could not be
-    /// parsed. In that case the file is QUARANTINED (renamed to
+    /// read or parsed. A file that does not parse is QUARANTINED (renamed to
     /// `config-lastgood.corrupt`, best-effort) so it cannot be silently re-read on
     /// every boot and so an operator can recover it. The caller MUST surface the
     /// warning: a vanished store zeroes the on-disk anti-rollback floor.
     pub fn load_last_good_checked(&self) -> (Option<StoredConfig>, Option<String>) {
         let path = self.path();
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return (None, None); // absent (or unreadable) — the normal first-boot case
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            // absent — the normal first-boot case
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (None, None),
+            // Its content may still be fine, so report it but do not move it.
+            Err(e) => {
+                let warning = format!("{} cannot be read: {e}", path.display());
+                return (None, Some(warning));
+            }
         };
-        let parsed = serde_json::from_str::<Value>(&text).ok().and_then(|raw| {
-            let revision = raw.get("revision").and_then(Value::as_i64)?;
-            Some(StoredConfig { raw, revision })
-        });
+        let parsed = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|raw| {
+                let revision = raw.get("revision").and_then(Value::as_i64)?;
+                Some(StoredConfig { raw, revision })
+            });
         match parsed {
             Some(stored) => (Some(stored), None),
             None => {
@@ -146,6 +155,27 @@ impl ConfigStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_that_is_not_valid_text_is_quarantined_with_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(LAST_GOOD_FILE), [0xff, 0xfe, b'{']).unwrap();
+        let (stored, warning) = ConfigStore::new(dir.path()).load_last_good_checked();
+        assert_eq!(stored, None);
+        assert!(warning.is_some_and(|w| w.contains("corrupt")));
+        assert!(dir.path().join(CORRUPT_FILE).exists());
+    }
+
+    /// The file may be perfectly good: warn, but leave it where it is.
+    #[test]
+    fn a_store_that_cannot_be_read_is_reported_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(LAST_GOOD_FILE)).unwrap(); // reading it fails
+        let (stored, warning) = ConfigStore::new(dir.path()).load_last_good_checked();
+        assert_eq!(stored, None);
+        assert!(warning.is_some_and(|w| w.contains("cannot be read")));
+        assert!(dir.path().join(LAST_GOOD_FILE).exists());
+    }
 
     fn doc(rev: i64) -> Value {
         serde_json::json!({ "revision": rev, "sig": "ed25519:AAAA", "content": { "url": "https://a/" } })

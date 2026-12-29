@@ -58,15 +58,10 @@ const LAUNCHER_PARTITION: &str = "launcher";
 /// kiosk-main's live partition. NEVER drained in place — it is renamed first, so
 /// each partition keeps exactly one writer and one drainer.
 const MAIN_PARTITION: &str = "main";
-/// Where a dead main's partition is moved to before it is drained. Several names, because the
-/// next main can die too before the previous upload is done; a fixed number, because a device
-/// that keeps crashing while offline must not fill its disk.
-const ORPHAN_DIRS: [&str; 4] = [
-    "spool.orphaned",
-    "spool.orphaned.1",
-    "spool.orphaned.2",
-    "spool.orphaned.3",
-];
+/// Where a dead main's partition is moved to before it is drained. Two names, because the
+/// next main can die too while the previous upload still runs; no more, because each folder
+/// can hold `spool_max_mb` and a device that keeps crashing offline must not fill its disk.
+const ORPHAN_DIRS: [&str; 2] = ["spool.orphaned", "spool.orphaned.1"];
 
 /// Assembles the launcher's Logger stack. Mirrors kiosk-main's `telemetry::build`
 /// (same P1-B primitives, same spec defaults) rather than extracting a shared

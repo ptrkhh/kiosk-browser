@@ -16,6 +16,12 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("content.inject_css", "P2"),
     ("content.inject_js", "P2"),
     ("content.pdf_view", "P1"),
+    ("content.frame_allowlist", "later"),
+    ("input.allow_context_menu", "later"),
+    ("input.touch_keyboard", "later"),
+    // The PIN pad has digits only and checks no length.
+    ("input.exit_gesture.min_len", "later"),
+    ("input.exit_gesture.alphanumeric", "later"),
 ];
 
 fn range_u64(value: u64, lo: u64, hi: u64, field: &str, errors: &mut Vec<FieldError>) {
@@ -176,6 +182,19 @@ pub fn validate(cfg: &RemoteConfig) -> Result<Vec<String>, ConfigError> {
             "content.inject_css" => cfg.content.inject_css != defaults.content.inject_css,
             "content.inject_js" => cfg.content.inject_js != defaults.content.inject_js,
             "content.pdf_view" => cfg.content.pdf_view != defaults.content.pdf_view,
+            "content.frame_allowlist" => cfg.content.frame_allowlist.is_some(),
+            "input.allow_context_menu" => cfg.input.allow_context_menu,
+            "input.touch_keyboard" => cfg.input.touch_keyboard != defaults.input.touch_keyboard,
+            "input.exit_gesture.min_len" => cfg
+                .input
+                .exit_gesture
+                .as_ref()
+                .is_some_and(|g| g.min_len.is_some()),
+            "input.exit_gesture.alphanumeric" => cfg
+                .input
+                .exit_gesture
+                .as_ref()
+                .is_some_and(|g| g.alphanumeric),
             _ => false,
         };
         if set {
@@ -335,6 +354,38 @@ mod tests {
             warnings.iter().any(|w| w.contains("content.inject_js")),
             "got {warnings:?}"
         );
+    }
+
+    /// An operator must not believe a protection is on when nothing reads the setting.
+    #[test]
+    fn every_setting_nothing_reads_warns_when_set() {
+        for (json, field) in [
+            (
+                r#"{"content":{"frame_allowlist":[]}}"#,
+                "content.frame_allowlist",
+            ),
+            (
+                r#"{"input":{"allow_context_menu":true}}"#,
+                "input.allow_context_menu",
+            ),
+            (
+                r#"{"input":{"touch_keyboard":"off"}}"#,
+                "input.touch_keyboard",
+            ),
+            (
+                r#"{"input":{"exit_gesture":{"taps":5,"region":"center","pin_hash":"h","min_len":6}}}"#,
+                "input.exit_gesture.min_len",
+            ),
+            (
+                r#"{"input":{"exit_gesture":{"taps":5,"region":"center","pin_hash":"h","alphanumeric":true}}}"#,
+                "input.exit_gesture.alphanumeric",
+            ),
+        ] {
+            let w = validate(&cfg(json)).expect("accepted");
+            assert!(w.iter().any(|m| m.contains(field)), "{field}: {w:?}");
+        }
+        let plain = r#"{"input":{"exit_gesture":{"taps":5,"region":"center","pin_hash":"h"}}}"#;
+        assert_eq!(validate(&cfg(plain)).unwrap(), Vec::<String>::new());
     }
 
     #[test]

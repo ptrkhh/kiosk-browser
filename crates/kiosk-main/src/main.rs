@@ -844,7 +844,8 @@ async fn main() {
     // re-reads config.
     let health_sample_s = booted.manager.current().logging.health_sample_s;
     let max_webview_mem_mb = booted.manager.current().maintenance.max_webview_mem_mb;
-    let logging_level = booted.manager.current().logging.level.clone();
+    let logging = booted.manager.current().logging.clone();
+    let logging_level = logging.level.clone();
     // P1-D2c Task 4: same "read once, next-restart to change" convention as the
     // three fields above — remote `input.exit_gesture` wins over bootstrap
     // `[exit_gesture]` (cfg-12), resolved once here via `gesture::effective_gesture`
@@ -988,6 +989,7 @@ async fn main() {
                 app_version,
                 revision,
                 &telemetry_data_dir,
+                &logging,
             ) {
                 Ok((telem, logger, log_rx)) => {
                     let _ = handle_tx.send(Some(telem));
