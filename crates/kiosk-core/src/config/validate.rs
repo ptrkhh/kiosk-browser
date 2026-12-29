@@ -407,4 +407,15 @@ mod tests {
             });
         }
     }
+
+    /// The error page is gone, but configs in the field still ask for it.
+    #[test]
+    fn a_config_that_asks_for_the_error_page_loads_and_warns() {
+        let json = r#"{"content":{"fallback":"error_page","error_max_retries":3}}"#;
+        let warnings = validate(&cfg(json)).expect("accepted");
+        for field in ["content.fallback", "content.error_max_retries"] {
+            let expected = format!("unknown field {field} — ignored");
+            assert!(warnings.contains(&expected), "{field}: {warnings:?}");
+        }
+    }
 }

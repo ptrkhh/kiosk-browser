@@ -14,9 +14,6 @@ fn d_zoom() -> f64 {
 fn d_version() -> u32 {
     1
 }
-fn d_error_max_retries() -> u32 {
-    5
-}
 fn d_idle_reset() -> u64 {
     180
 }
@@ -53,13 +50,6 @@ fn d_spool_reserve() -> u64 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Fallback {
-    Video,
-    ErrorPage,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum UrlDetail {
     Path,
     Host,
@@ -92,10 +82,6 @@ pub struct Content {
     pub allowlist: Vec<String>,
     #[serde(default)]
     pub scheme_allowlist: Vec<String>,
-    #[serde(default = "d_fallback")]
-    pub fallback: Fallback,
-    #[serde(default = "d_error_max_retries")]
-    pub error_max_retries: u32,
     #[serde(default = "d_zoom")]
     pub zoom: f64,
     #[serde(default = "d_idle_reset")]
@@ -106,10 +92,6 @@ pub struct Content {
     pub permissions: Permissions,
     #[serde(flatten)]
     pub unknown: Map<String, Value>,
-}
-
-fn d_fallback() -> Fallback {
-    Fallback::Video
 }
 
 impl Default for Content {
@@ -290,8 +272,6 @@ mod tests {
         assert_eq!(c.sig, None);
         assert_eq!(c.content.url, None);
         assert_eq!(c.content.allowlist, Vec::<String>::new());
-        assert_eq!(c.content.fallback, Fallback::Video);
-        assert_eq!(c.content.error_max_retries, 5);
         assert_eq!(c.content.zoom, 1.0);
         assert_eq!(c.content.idle_reset_seconds, 180);
         assert!(c.content.clear_data_on_reset);
@@ -326,7 +306,6 @@ mod tests {
           "content": {
             "url": "https://app.example.com/kiosk?device={device_id}",
             "allowlist": ["https://app.example.com/*"],
-            "fallback": "error_page",
             "zoom": 1.25,
             "idle_reset_seconds": 0
           },
@@ -340,7 +319,6 @@ mod tests {
             c.content.url.as_deref(),
             Some("https://app.example.com/kiosk?device={device_id}")
         );
-        assert_eq!(c.content.fallback, Fallback::ErrorPage);
         assert_eq!(c.content.zoom, 1.25);
         assert_eq!(c.content.idle_reset_seconds, 0);
         let g = c.input.exit_gesture.expect("gesture");
@@ -396,7 +374,7 @@ mod tests {
 
     #[test]
     fn bad_enum_value_is_a_parse_error() {
-        let json = r#"{ "content": { "fallback": "carrier_pigeon" } }"#;
+        let json = r#"{ "logging": { "url_detail": "carrier_pigeon" } }"#;
         assert!(serde_json::from_str::<RemoteConfig>(json).is_err());
     }
 }

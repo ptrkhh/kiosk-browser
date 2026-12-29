@@ -53,9 +53,6 @@
         <Component Id="SplashHtml" Guid="*">
           <File Id="SplashHtmlFile" Source="$(var.RepoRoot)\crates\kiosk-main\bundled\splash.html" KeyPath="yes" />
         </Component>
-        <Component Id="ErrorHtml" Guid="*">
-          <File Id="ErrorHtmlFile" Source="$(var.RepoRoot)\crates\kiosk-main\bundled\error.html" KeyPath="yes" />
-        </Component>
         <Component Id="PinpadHtml" Guid="*">
           <File Id="PinpadHtmlFile" Source="$(var.RepoRoot)\crates\kiosk-main\bundled\pinpad.html" KeyPath="yes" />
         </Component>
@@ -102,7 +99,6 @@
       <ComponentRef Id="KioskAccountRegistration" />
       <ComponentRef Id="OfflineHtml" />
       <ComponentRef Id="SplashHtml" />
-      <ComponentRef Id="ErrorHtml" />
       <ComponentRef Id="PinpadHtml" />
       <ComponentRef Id="SafeHtml" />
       <ComponentRef Id="OfflineVideo" />

@@ -13,7 +13,7 @@ mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/lib/kiosk" "$STAGE/usr/share/kiosk" \
 
 install -m 0755 "$ROOT/target/release/kiosk-main" "$STAGE/usr/lib/kiosk/kiosk-main"
 install -m 0755 "$ROOT/target/release/kiosk-launcher" "$STAGE/usr/lib/kiosk/kiosk-launcher"
-for page in error.html offline.html pinpad.html safe.html splash.html; do
+for page in offline.html pinpad.html safe.html splash.html; do
   install -m 0644 "$ROOT/crates/kiosk-main/bundled/$page" "$STAGE/usr/lib/kiosk/$page"
 done
 install -m 0644 "$ROOT/packaging/linux/kiosk.service" "$STAGE/lib/systemd/system/kiosk.service"

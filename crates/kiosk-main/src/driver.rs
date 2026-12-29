@@ -61,7 +61,7 @@ impl<S: EffectSink> EffectSink for SafeLatchedSink<S> {
     fn dispatch(&mut self, effect: Effect) {
         // Only navigating effects are gated: `effect::page_for` returns `Some` exactly
         // for the ones that can move the webview off `safe.html` (`Navigate`,
-        // `ShowVideo`, `ShowSplash`, `ShowErrorPage`). `RefetchConfig`/`ClearProfile`
+        // `ShowVideo`, `ShowSplash`). `RefetchConfig`/`ClearProfile`
         // never touch the page and must keep flowing even once latched -- in
         // particular `ClearProfile`, which drives the idle-clear privacy control
         // (`TauriSink` -> `clear::clear()` -> `AppEvent::ProfileCleared`) and has
@@ -118,13 +118,7 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiosk_core::app::state::{
-        Effect, Event as AppEvent, Machine, MachineConfig, DEFAULT_ERROR_RETRY_SECONDS,
-    };
-    // `Fallback` lives in `config::schema`; `app::state` only `use`s it privately (not
-    // re-exported), so `kiosk_core::app::state::Fallback` (as the brief's snippet has it)
-    // does not resolve outside the crate. Same type, its actual public home.
-    use kiosk_core::config::schema::Fallback;
+    use kiosk_core::app::state::{Effect, Event as AppEvent, Machine, MachineConfig};
 
     #[derive(Default)]
     struct RecordingSink {
@@ -148,12 +142,7 @@ mod tests {
     }
 
     fn cfg() -> MachineConfig {
-        MachineConfig {
-            fallback: Fallback::Video,
-            error_max_retries: 5,
-            idle_clear: true,
-            error_retry_seconds: DEFAULT_ERROR_RETRY_SECONDS,
-        }
+        MachineConfig { idle_clear: true }
     }
 
     #[test]

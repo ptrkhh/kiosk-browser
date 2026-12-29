@@ -229,6 +229,10 @@ telemetry across all three platforms (arch-06). Min SDK: API 26.
 
 ### 3.3 State machine
 
+> **Changed 2026-12-29:** there is no error page any more, so no `content.fallback`, no
+> `content.error_max_retries` and no retry countdown. A failed load shows the offline video,
+> and every config check (`config_poll_s`) tries the site again.
+
 ```
 Boot ──▶ ConfigLoad ──▶ Online(url) ◀──▶ Offline(video)
               │              │

@@ -10,11 +10,8 @@
 //! `on_page_load` cannot. But `NavigationCompleted`'s args carry only a `NavigationId`,
 //! never the URL — and the FSM must hear outcomes ONLY for genuine remote/content
 //! navigations, never for the bundled app-origin pages `TauriSink` itself navigates to
-//! (splash/offline/error.html at `http://tauri.localhost`, the mp4 at
-//! `http://kioskasset.localhost`). Feeding the FSM the error page's own successful load
-//! would wedge the error-page retry sub-machine (C1): kiosk-core `app/state.rs:259`
-//! reads `(ErrorPage, NavigationCommitted)` as "the retry committed" and drops to
-//! `Online` with no re-navigation, so the countdown retry never runs.
+//! (splash/offline.html at `http://tauri.localhost`, the mp4 at
+//! `http://kioskasset.localhost`): one of those failing says nothing about the site.
 //!
 //! So we also subscribe to `NavigationStarting` (whose args DO carry `Uri` + the same
 //! `NavigationId`) and correlate: a small `navId -> uri` map, populated on start,
@@ -59,7 +56,7 @@ pub(crate) const ENFORCE_ALL_FRAMES: bool = true;
 /// guard's job — or when the URL is an app-origin bundled page (`feeds_fsm`'s own
 /// `is_remote_origin` gate: `Allowlist::allows` has no special case for
 /// `tauri.localhost`/`kioskasset.localhost`, so `TauriSink`'s own navigation to
-/// splash/offline/error/the mp4 would otherwise be judged against the operator's
+/// splash/offline/the mp4 would otherwise be judged against the operator's
 /// remote-content allowlist and could self-block) — or when
 /// [`NavPolicy::decision_for`] allows it; `Some(reason)` otherwise. Never reimplements
 /// the matcher: every verdict is `decide`'s, reached only through `decision_for`.
@@ -89,7 +86,7 @@ enum OnScreen {
     ErrorPage,
 }
 
-/// What a load that ended with WebView2's "aborted" code means for the state machine. A tap
+/// Whether a load that ended with WebView2's "aborted" code is a site failure. A tap
 /// on another link, a redirect mid-load and `window.stop()` all end that way, and so does a
 /// connection that really broke; only what reached the screen tells them apart.
 ///
@@ -101,15 +98,11 @@ enum OnScreen {
 /// own attempt to open the site. It was cancelled before it showed anything (a redirect to a
 /// blocked address, a download), nothing else will report, and the site is not up.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn cancelled_load_outcome(
-    on_screen: Option<OnScreen>,
-    is_latest: bool,
-    own_page_up: bool,
-) -> Option<AppEvent> {
+fn cancelled_load_failed(on_screen: Option<OnScreen>, is_latest: bool, own_page_up: bool) -> bool {
     match on_screen {
-        None => (is_latest && own_page_up).then_some(AppEvent::NavigationFailed),
-        Some(OnScreen::Page) => is_latest.then_some(AppEvent::NavigationCommitted),
-        Some(OnScreen::ErrorPage) => Some(AppEvent::NavigationFailed),
+        None => is_latest && own_page_up,
+        Some(OnScreen::Page) => false,
+        Some(OnScreen::ErrorPage) => true,
     }
 }
 
@@ -312,7 +305,7 @@ mod windows_impl {
                     }
 
                     // C1: only genuine remote/content navigations reach the FSM. An
-                    // app-origin bundled page (the error page's own commit!) or an
+                    // app-origin bundled page or an
                     // uncorrelated navId (e.g. the very first boot splash, whose
                     // NavigationStarting fired before this handler was live) is
                     // suppressed — the FSM must never see it.
@@ -320,47 +313,42 @@ mod windows_impl {
                         return Ok(());
                     };
 
-                    let event = if is_success.as_bool() {
-                        AppEvent::NavigationCommitted
-                    } else {
-                        let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
-                        args.WebErrorStatus(&mut status)?;
-                        // Every cancelled load measured on WebView2 159 reported
-                        // CONNECTION_ABORTED; the docs name OPERATION_CANCELED for it.
-                        let event = if matches!(
-                            status,
-                            COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
-                                | COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
-                        ) {
-                            let own_page_up = match &sender {
-                                Some(webview2) => {
-                                    let mut source = windows::core::PWSTR::null();
-                                    webview2.Source(&mut source)?;
-                                    !super::feeds_fsm(&webview2_com::take_pwstr(source))
-                                }
-                                None => false,
-                            };
-                            super::cancelled_load_outcome(
-                                load.on_screen,
-                                nav_id == latest_nav_id.get(),
-                                own_page_up,
-                            )
-                        } else {
-                            Some(AppEvent::NavigationFailed)
+                    if is_success.as_bool() {
+                        return Ok(());
+                    }
+                    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                    args.WebErrorStatus(&mut status)?;
+                    // Every cancelled load measured on WebView2 159 reported
+                    // CONNECTION_ABORTED; the docs name OPERATION_CANCELED for it.
+                    if matches!(
+                        status,
+                        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                            | COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+                    ) {
+                        let own_page_up = match &sender {
+                            Some(webview2) => {
+                                let mut source = windows::core::PWSTR::null();
+                                webview2.Source(&mut source)?;
+                                !super::feeds_fsm(&webview2_com::take_pwstr(source))
+                            }
+                            None => false,
                         };
-                        let Some(event) = event else { return Ok(()) };
-                        if event == AppEvent::NavigationFailed {
-                            // The numeric code maps to the `COREWEBVIEW2_WEB_ERROR_STATUS_*`
-                            // constants in webview2-com-sys::bindings; good enough for an
-                            // operator grepping Cloud Logging, not worth a friendly-name table.
-                            telem.nav_error(&format!("{status:?}"));
+                        if !super::cancelled_load_failed(
+                            load.on_screen,
+                            nav_id == latest_nav_id.get(),
+                            own_page_up,
+                        ) {
+                            return Ok(());
                         }
-                        event
-                    };
+                    }
+                    // The numeric code maps to the `COREWEBVIEW2_WEB_ERROR_STATUS_*`
+                    // constants in webview2-com-sys::bindings; good enough for an
+                    // operator grepping Cloud Logging, not worth a friendly-name table.
+                    telem.nav_error(&format!("{status:?}"));
                     // `try_send`, never a blocking/async send: this closure runs on
                     // WebView2's own COM callback thread, not a tokio worker — the
                     // driver's queue backing up must never stall the webview.
-                    let _ = tx.try_send(event);
+                    let _ = tx.try_send(AppEvent::NavigationFailed);
                     Ok(())
                 },
             ));
@@ -448,33 +436,18 @@ mod linux_impl {
             let failed = Rc::new(Cell::new(false));
 
             let failed_changed = failed.clone();
-            let tx_changed = tx.clone();
-            webview.connect_load_changed(move |wv, event| {
+            webview.connect_load_changed(move |_wv, event| {
                 match event {
-                    // The only per-load boundary WebKit gives us. Clearing here rather
-                    // than on the suppressed FINISHED is load-bearing: a load-failed with
-                    // no following FINISHED must not arm the latch across navigations,
-                    // which would swallow the next successful load's commit and park the
-                    // kiosk on the offline video with a healthy network.
+                    // The only per-load boundary WebKit gives us: a load-failed with no
+                    // following FINISHED must not hide the next page that loads fine.
                     LoadEvent::Started => failed_changed.set(false),
                     LoadEvent::Finished => {
-                        if failed_changed.get() {
-                            return;
-                        }
                         // Any page counts, also the bundled offline page: the self-check
                         // asks "is the app alive and rendering", not "is the site
-                        // reachable". Must run BEFORE the feeds_fsm filter.
-                        let _ = ready.set(ready_window.clone());
-                        // `uri()` is read at signal time and is post-redirect (the Windows
-                        // navId→uri map is pre-redirect); both classify identically for
-                        // `is_remote_origin`, since a redirect cannot cross into our own
-                        // registered schemes. `None` classifies as not-remote — never
-                        // unwrap in a signal handler.
-                        let Some(uri) = wv.uri() else { return };
-                        if !super::feeds_fsm(uri.as_str()) {
-                            return;
+                        // reachable".
+                        if !failed_changed.get() {
+                            let _ = ready.set(ready_window.clone());
                         }
-                        let _ = tx_changed.try_send(AppEvent::NavigationCommitted);
                     }
                     _ => {}
                 }
@@ -487,15 +460,15 @@ mod linux_impl {
                 // During a load `uri()` is still the page on screen.
                 let own_page_up = !wv.uri().is_some_and(|u| super::feeds_fsm(&u));
                 if is_policy_cancellation(err) && own_page_up && super::feeds_fsm(failing_uri) {
-                    // Same case as `own_page_up` in `cancelled_load_outcome`: home redirects
+                    // Same case as `own_page_up` in `cancelled_load_failed`: home redirects
                     // to a blocked address or is a download, and nothing else will report.
                     telem_load.nav_error(&err.to_string());
                     let _ = tx_load.try_send(AppEvent::NavigationFailed);
                     return true;
                 }
                 if is_policy_cancellation(err) || is_cancelled_load(err) {
-                    // No AppEvent, no telemetry, no latch change: with the latch untouched, a
-                    // page that is already up still reports its commit on FINISHED.
+                    // No AppEvent, no telemetry, no latch change: the page that is already up
+                    // is fine.
                     return true;
                 }
                 failed_load.set(true);
@@ -565,9 +538,8 @@ mod linux_impl {
 
 #[cfg(test)]
 mod tests {
-    use super::{cancelled_load_outcome, feeds_fsm, should_block, OnScreen, ENFORCE_ALL_FRAMES};
+    use super::{cancelled_load_failed, feeds_fsm, should_block, OnScreen, ENFORCE_ALL_FRAMES};
     use crate::nav_policy::NavPolicy;
-    use kiosk_core::app::state::Event as AppEvent;
     use kiosk_core::config::schema::Content;
     use kiosk_core::nav::BlockReason;
 
@@ -587,35 +559,27 @@ mod tests {
     #[test]
     fn a_cancelled_load_is_a_failure_only_when_the_browsers_error_page_is_up() {
         for is_latest in [true, false] {
-            assert_eq!(cancelled_load_outcome(None, is_latest, false), None);
-            assert_eq!(
-                cancelled_load_outcome(Some(OnScreen::ErrorPage), is_latest, false),
-                Some(AppEvent::NavigationFailed)
-            );
+            assert!(!cancelled_load_failed(None, is_latest, false));
+            assert!(!cancelled_load_failed(
+                Some(OnScreen::Page),
+                is_latest,
+                false
+            ));
+            assert!(cancelled_load_failed(
+                Some(OnScreen::ErrorPage),
+                is_latest,
+                false
+            ));
         }
-        assert_eq!(
-            cancelled_load_outcome(Some(OnScreen::Page), true, false),
-            Some(AppEvent::NavigationCommitted),
-            "window.stop() on a page that is up: the site is on screen"
-        );
-        assert_eq!(
-            cancelled_load_outcome(Some(OnScreen::Page), false, false),
-            None,
-            "a newer load is replacing it and reports for itself"
-        );
     }
 
     /// Home redirects to a blocked address, or is a download: without an event the kiosk
-    /// would believe the site is up and stay on its video, error page or splash for good.
+    /// would believe the site is up and stay on its video or splash for good.
     #[test]
     fn a_home_load_that_ends_with_our_own_page_still_up_is_a_failure() {
-        assert_eq!(
-            cancelled_load_outcome(None, true, true),
-            Some(AppEvent::NavigationFailed)
-        );
-        assert_eq!(
-            cancelled_load_outcome(None, false, true),
-            None,
+        assert!(cancelled_load_failed(None, true, true));
+        assert!(
+            !cancelled_load_failed(None, false, true),
             "a newer load reports for itself"
         );
     }
@@ -677,7 +641,6 @@ mod tests {
 
     #[test]
     fn app_origin_bundled_pages_do_not_feed_the_fsm() {
-        assert!(!feeds_fsm("http://tauri.localhost/error.html"));
         assert!(!feeds_fsm("http://tauri.localhost/offline.html"));
         assert!(!feeds_fsm("http://tauri.localhost/splash.html"));
         assert!(!feeds_fsm("http://tauri.localhost")); // bare origin, no path
