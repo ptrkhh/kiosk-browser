@@ -10,7 +10,7 @@
 //! timer).
 //!
 //! `initialization_script` may be called only ONCE per webview (a second call
-//! clobbers the first — see `nav_policy::csp_policy`'s doc comment) and is set at
+//! clobbers the first) and is set at
 //! BUILD time from the just-booted config. **A later config change to
 //! `display.cursor_autohide_seconds` or `input.allow_text_selection` does NOT take
 //! effect until the next process restart** (the nightly reload, spec §7) — there is

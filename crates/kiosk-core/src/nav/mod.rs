@@ -18,8 +18,8 @@
 //! The navigation allowlist governs **top-level (main-frame) navigations**. It does not
 //! stop an already-loaded page from *sending* data off-device: script on an allowlisted
 //! origin can still `fetch()`, set an `img.src`, or smuggle bytes out through CSS, none of
-//! which is a navigation. Egress containment is a **separate** boundary — the subresource
-//! host-allowlist plus an injected CSP (spec §7, P1-D). Do not mistake one for the other,
+//! which is a navigation. Egress containment is a **separate** boundary — the
+//! subresource host-allowlist (spec §7, P1-D). Do not mistake one for the other,
 //! and do not "harden" this module in the belief that it closes an exfiltration hole; by
 //! construction it cannot.
 //!

@@ -10,8 +10,8 @@
 //!    dialogs). Best-effort like every other guard in this crate: a failed cast or
 //!    setter logs and moves on rather than blocking boot.
 //! 2. **Script dialogs** (`ScriptDialogOpening`, spec M3): `beforeunload` is always
-//!    auto-accepted (never surfaced); `alert`/`confirm`/`prompt` are rate-limited by a
-//!    coarse per-window counter. **This is defense-in-depth, not a security
+//!    auto-accepted (never surfaced); `alert`/`confirm`/`prompt` are auto-dismissed.
+//!    **This is defense-in-depth, not a security
 //!    boundary** — a compromised page cannot exfiltrate anything through a script
 //!    dialog; the goal is only to stop a hostile/broken page from wedging the kiosk
 //!    behind an unbounded stack of native dialogs.
@@ -101,20 +101,10 @@ fn classify_user_media(audio: bool, video: bool) -> Verdict {
 
 #[cfg(windows)]
 mod windows_impl {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
     use windows::core::Interface;
 
     use crate::nav_policy::{permission_allowed, SharedNavPolicy};
     use crate::telemetry::Telemetry;
-
-    /// Coarse per-window budget for `alert`/`confirm`/`prompt` before this module starts
-    /// auto-dismissing them instead of letting WebView2's (already-disabled, see the
-    /// module doc) default chrome resolve them. Not a security control (spec M3 is
-    /// belt-and-suspenders here, not a boundary) — just a backstop against a
-    /// broken/hostile page trying to wedge the kiosk behind an unbounded dialog stack.
-    const SCRIPT_DIALOG_BUDGET: u32 = 20;
 
     pub fn apply(
         window: &tauri::WebviewWindow,
@@ -241,30 +231,6 @@ mod windows_impl {
             }
 
             // ---- Step 3: script dialogs (M3) --------------------------------------
-            //
-            // Counts `alert`/`confirm`/`prompt` for THIS webview only; reset on every
-            // `NavigationStarting` (a fresh top-level navigation is a fresh JS
-            // execution context, so it gets a fresh budget). No wall clock — see the
-            // ponytail note below on the ceiling this simplification accepts.
-            let dialog_count: Rc<Cell<u32>> = Rc::new(Cell::new(0));
-            let dialog_count_reset = dialog_count.clone();
-            // Reused from `nav.rs`'s own `NavigationStarting` idiom: WebView2 allows
-            // multiple independent subscribers to the same event, so adding a second,
-            // narrowly-scoped one here (reset the counter only) does not interfere
-            // with `nav::install`'s own cancel-capable subscription.
-            let reset_handler = webview2_com::NavigationStartingEventHandler::create(Box::new(
-                move |_sender, _args| -> windows::core::Result<()> {
-                    dialog_count_reset.set(0);
-                    Ok(())
-                },
-            ));
-            let mut reset_token: i64 = 0;
-            if let Err(e) = webview2.add_NavigationStarting(&reset_handler, &mut reset_token) {
-                eprintln!(
-                    "hardening: add_NavigationStarting (dialog-budget reset) failed, budget will never reset: {e}"
-                );
-            }
-
             let dialog_handler = ScriptDialogOpeningEventHandler::create(Box::new(
                 move |_sender, args: Option<ICoreWebView2ScriptDialogOpeningEventArgs>| -> windows::core::Result<()> {
                     let Some(args) = args else { return Ok(()) };
@@ -294,27 +260,13 @@ mod windows_impl {
                     //     no leniency to grant when nothing is shown. `args.Uri()` is
                     //     therefore deliberately not read.
                     // See the hardware validation checklist for the remaining floor work.
-                    //
-                    // ponytail: this counter is a NO-OP today (both branches dismiss
-                    // identically; it has no JS-observable effect). Kept — not deleted —
-                    // as the one piece of forward-compat wiring for a possible future
-                    // "default dialogs re-enabled" mode, where the over-budget branch
-                    // would auto-dismiss to stop an unbounded native-dialog stack. It's
-                    // a coarse budget (per-webview, reset on `NavigationStarting`, no
-                    // wall clock); if that mode ever ships, upgrade to a wall-clock
-                    // sliding window and add the actual dismiss/allow calls then.
-                    let count = dialog_count.get() + 1;
-                    dialog_count.set(count);
-                    // `_over_budget` is where the future re-enabled-dialogs mode would
-                    // force-dismiss; today both paths dismiss alike, so it stays unread.
-                    let _over_budget = count > SCRIPT_DIALOG_BUDGET;
                     Ok(())
                 },
             ));
             let mut dialog_token: i64 = 0;
             if let Err(e) = webview2.add_ScriptDialogOpening(&dialog_handler, &mut dialog_token) {
                 eprintln!(
-                    "hardening: add_ScriptDialogOpening failed, script dialogs will never be throttled: {e}"
+                    "hardening: add_ScriptDialogOpening failed, script dialogs will never be dismissed: {e}"
                 );
             }
 

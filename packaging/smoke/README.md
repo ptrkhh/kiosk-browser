@@ -71,7 +71,7 @@ asserting the black fallback.
 | 5 | Iframe main-frame-scope pin: an off-allowlist iframe is blocked with no leak into the top-level FSM | `fixtures/iframe-host.html`, loaded directly as `content.url` via `fixtures/config-iframe.json` |
 | 6 | Profile clear completion: the privacy gate receives exactly one completion event | `kiosk-main --example clear_probe` uses the production `clear::clear` callback |
 | 7 | Malformed bootstrap enters the safe renderer without a remote fetch | `fixtures/kiosk-malformed.ini`; device id is sourced from `/etc/machine-id` |
-| 8 | Native egress filter plus CSP degraded path | `hardening.html` drives off-list image/CSS/fetch/beacon/service-worker requests; the regular-file filter variant must emit `config.error` |
+| 8 | Native egress filter and the filter-degrade path | `hardening.html` drives off-list image/CSS/fetch/beacon/service-worker requests; the regular-file filter variant must emit `config.error` |
 | 9 | Attachment downloads are cancelled before persistence | `download.html` reaches the attachment response, while the spool records `nav.blocked{reason:download}` and `/var/lib/kiosk` stays clear |
 | 10 | Dialog/chrome suppression, bundled keyboard, print and beforeunload | `controls.html` plus real XTest right-click on the Xwayland floor |
 | 11 | Permission default-deny and signed camera capability | `permissions.html` records geolocation/camera outcomes in denied and capability-enabled boots |
@@ -309,20 +309,13 @@ produces no telemetry.** Zero `nav.blocked{egress}` is the healthy reading, not
 evidence that nothing was blocked. Scenario 8 therefore asserts enforcement from
 outside the process (see below) and asserts the observer only in the degraded arm.
 
-**2. The CSP belt does not block off-list egress.** The design's degrade path
-states that with the native filter unavailable "an off-list `fetch()` is still
-blocked by the belt". It is not. Scenario 8's degraded arm now loads an off-list
-subresource from a *served* host and the fixture httpd records the GET — the
-request goes out. The belt injects its policy as a `<meta http-equiv>` element
-from a document-start user script, and a meta CSP only governs resources fetched
-after that element is inserted; the page's own subresources are already in flight
-by then, and re-assigning `.content` on an existing meta element has no effect.
-
-Consequence: when `config.error{egress.filter_absent}` fires, Linux has **no**
-subresource egress enforcement — not a weaker one. Scenario 8's last check is
-deliberately left RED rather than downgraded, because closing this needs a real
-mechanism (a response-header rewrite from a web-process extension), which is
-design work rather than a patch.
+**2. The native content filter is the only egress block on Linux.** A CSP belt
+used to be injected here too, and was removed: it ran as a document-start user
+script before `<head>` existed, so its `<meta http-equiv>` policy never took
+effect. Consequence for operators: `egress.filter_absent` in the log means
+nothing is blocked at all — not a weaker block, none — so alert on it. And the
+first page load can start before the filter is ready (residual 3 below), so a
+boot-time subresource may leak once.
 
 **3. The filter install races the first page load.** The content filter is
 compiled and added asynchronously (`webkit_user_content_filter_store_save` and its

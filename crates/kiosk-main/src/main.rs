@@ -55,12 +55,6 @@ const APP_ORIGIN: &str = if cfg!(windows) {
     "tauri://localhost"
 };
 
-const ASSET_ORIGIN: &str = if cfg!(windows) {
-    "http://kioskasset.localhost"
-} else {
-    "kioskasset://localhost"
-};
-
 /// Generous relative to the event rate (one per probe flip / config poll / navigation);
 /// sized so a burst never makes `try_send` the reason an `AppEvent` is dropped.
 const EVENT_CHANNEL_CAPACITY: usize = 64;
@@ -1217,10 +1211,8 @@ async fn main() {
                 builder.decorations(false).always_on_top(true).focused(true)
             };
             // P1-D2b Task 6: the ONE `initialization_script` call for this webview
-            // (a second call elsewhere would clobber this one — see
-            // `nav_policy::csp_policy`'s doc comment on why CSP is NOT injected here,
-            // and `inject`'s module doc on why this is build-time-only, next-restart
-            // to change).
+            // (a second call elsewhere would clobber this one — see `inject`'s module
+            // doc on why this is build-time-only, next-restart to change).
             builder = builder.initialization_script(inject::build_injection(
                 display.cursor_autohide_seconds,
                 allow_text_selection,
@@ -1351,8 +1343,6 @@ async fn main() {
                 nav_policy_setup.clone(),
                 policy_updates_rx_setup,
                 data_dir_setup,
-                APP_ORIGIN,
-                ASSET_ORIGIN,
             );
             hardening::apply(
                 &window,

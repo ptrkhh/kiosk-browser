@@ -1,12 +1,11 @@
-//! External-scheme, download, and PDF blocking (P1-D2b Task 3, spec §3.6 H2 / §7 / M4).
+//! External-scheme and download blocking (P1-D2b Task 3, spec §3.6 H2 / §7).
 //!
 //! `NavigationStarting` (guarded by `crate::nav`) never fires for external URI
 //! schemes (`mailto:`, `tel:`, `ms-settings:`, ...) — WebView2 raises
 //! `LaunchingExternalUriScheme` instead, a wholly separate event on a wholly separate
-//! args type with its own `Cancel`. Downloads and (best-effort) PDF main-frame
-//! responses are the other two P1 block classes that live outside the
-//! `NavigationStarting` guard's reach, so they are handled here rather than bolted
-//! onto `nav.rs`, which is already large.
+//! args type with its own `Cancel`. Downloads are the other P1 block class that lives
+//! outside the `NavigationStarting` guard's reach, so they are handled here rather than
+//! bolted onto `nav.rs`, which is already large.
 //!
 //! Every pure decision below is a LOCAL policy helper (membership / a bool), never a
 //! reimplementation of `kiosk_core::nav::decide` — that matcher owns main-frame
@@ -24,31 +23,11 @@ pub fn scheme_allowed(scheme: &str, allow: &[String]) -> bool {
     allow.iter().any(|entry| entry.eq_ignore_ascii_case(scheme))
 }
 
-/// Should a main-frame response with this `Content-Type` be blocked as a PDF (spec
-/// M4)? Matches case-insensitively and tolerates a `; charset=...`-style parameter
-/// suffix — only the media type before the first `;` is compared. `pdf_view=false`
-/// (P1's default) blocks; `pdf_view=true` allows (the bundled pdf.js viewer is a
-/// later phase — `true` here only means "don't block", it does not build the
-/// viewer route).
-///
-/// ponytail: not called from any COM callsite yet — see the module doc comment's
-/// PDF section for why. Host-tested below regardless, per task brief.
-#[allow(dead_code)]
-pub fn pdf_decision(content_type: &str, pdf_view: bool) -> bool {
-    let media_type = content_type.split(';').next().unwrap_or("").trim();
-    media_type.eq_ignore_ascii_case("application/pdf") && !pdf_view
-}
-
-/// Stable, greppable `nav.blocked` reason labels for the two block classes this
-/// module owns that have no `kiosk_core::nav::BlockReason` variant (out of scope to
-/// add one — see task brief). `scheme_not_allowed` (the external-scheme block) DOES
+/// Stable, greppable `nav.blocked` reason label for the block class this module
+/// owns that has no `kiosk_core::nav::BlockReason` variant (out of scope to add one
+/// — see task brief). `scheme_not_allowed` (the external-scheme block) DOES
 /// have a variant (`BlockReason::SchemeNotAllowed`) and is reused directly instead.
 pub(crate) const REASON_DOWNLOAD: &str = "download";
-// ponytail: not read from any COM callsite yet — see the module doc comment's PDF
-// section. Pinned by a test below so a future wiring can't drift from the plan's
-// `"pdf"` literal.
-#[allow(dead_code)]
-const REASON_PDF: &str = "pdf";
 
 #[cfg(windows)]
 pub fn install(window: &tauri::WebviewWindow, telem: Telemetry, nav_policy: SharedNavPolicy) {
@@ -187,22 +166,6 @@ mod windows_impl {
                     "scheme_guard: CoreWebView2 does not implement ICoreWebView2_4, downloads will never be blocked: {e}"
                 ),
             }
-
-            // PDF (M4): NOT wired. webview2-com-sys 0.38.2 exposes no pre-render,
-            // cancel-capable, main-frame content-type signal to hang this on:
-            // `ContentLoading`'s args (`ICoreWebView2ContentLoadingEventArgs`) carry only
-            // `IsErrorPage`/`NavigationId` — no content-type, no `Cancel`/`SetCancel`.
-            // `WebResourceResponseReceived`'s args (`ICoreWebView2WebResourceResponse-
-            // ReceivedEventArgs`) DO expose the response (`Response()` ->
-            // `ICoreWebView2WebResourceResponseView`, which has `Headers()`), but the
-            // args type has no `Cancel`/`SetCancel` member either — by the time this
-            // event fires, WebView2 has already committed to rendering the response, so
-            // there is nothing to cancel. Neither event can drive `pdf_decision` without
-            // guessing an API this crate version doesn't generate. `pdf_decision` itself
-            // is implemented and host-tested below; wiring it up needs either a newer
-            // webview2-com-sys with a cancel-capable signal, or a `WebResourceRequested`
-            // filter-and-substitute approach (a materially bigger change than this task's
-            // scope) — left for a follow-up once one of those is confirmed available.
         });
         if let Err(e) = result {
             eprintln!("scheme_guard: with_webview failed, external schemes/downloads will never be blocked: {e}");
@@ -212,7 +175,7 @@ mod windows_impl {
 
 #[cfg(test)]
 mod tests {
-    use super::{navigation_block_reason, pdf_decision, scheme_allowed};
+    use super::{navigation_block_reason, scheme_allowed};
     use kiosk_core::nav::BlockReason;
 
     #[test]
@@ -253,39 +216,5 @@ mod tests {
             navigation_block_reason("tel:+12025550123", &["tel".to_string()]),
             None
         );
-    }
-
-    #[test]
-    fn pdf_content_type_blocks_when_pdf_view_is_off() {
-        assert!(pdf_decision("application/pdf", false));
-    }
-
-    #[test]
-    fn pdf_content_type_does_not_block_when_pdf_view_is_on() {
-        assert!(!pdf_decision("application/pdf", true));
-    }
-
-    #[test]
-    fn non_pdf_content_type_never_blocks() {
-        assert!(!pdf_decision("text/html", false));
-    }
-
-    #[test]
-    fn pdf_content_type_with_parameters_still_blocks() {
-        assert!(pdf_decision("application/pdf; charset=binary", false));
-    }
-
-    #[test]
-    fn pdf_content_type_match_is_ascii_case_insensitive() {
-        assert!(pdf_decision("Application/PDF", false));
-    }
-
-    /// `REASON_PDF` is not wired to any COM callsite yet (see the module-level doc
-    /// comment: no cancel-capable pre-render content-type signal exists in
-    /// webview2-com-sys 0.38.2) but its stable label is pinned here now so a future
-    /// wiring can't silently drift from the plan's `"pdf"` literal.
-    #[test]
-    fn the_stable_pdf_block_reason_label_is_pinned() {
-        assert_eq!(super::REASON_PDF, "pdf");
     }
 }

@@ -76,8 +76,8 @@ impl NavPolicy {
     ///
     /// ponytail: not called from any COM callsite yet — P1-D2b Task 3 found no
     /// cancel-capable pre-render content-type signal in webview2-com-sys 0.38.2 to
-    /// hang PDF enforcement on (see `scheme_guard`'s module doc). Kept (not deleted)
-    /// so the live-config plumbing is ready the moment such a signal exists.
+    /// hang PDF enforcement on. Kept (not deleted) so the live-config plumbing is
+    /// ready the moment such a signal exists.
     #[allow(dead_code)]
     pub fn pdf_view(&self) -> bool {
         self.pdf_view
@@ -93,13 +93,6 @@ impl NavPolicy {
     /// Compile the Linux WebKit content filter from this exact policy snapshot.
     pub fn egress_filter(&self) -> kiosk_core::nav::filter::FilterOutput {
         compile_filter(&self.allowlist)
-    }
-
-    /// Derive the optional CSP belt for this exact policy snapshot. `None` is a
-    /// deliberate belt decision; the native content filter remains authoritative
-    /// when a URLPattern cannot be expressed safely as CSP.
-    pub fn csp_policy(&self, app_origin: &str, asset_origin: &str) -> Option<String> {
-        derive_csp(&self.allowlist, app_origin, asset_origin)
     }
 
     /// The single per-navigation verdict, routed through `kiosk_core::nav::decide` —
@@ -147,97 +140,6 @@ impl NavPolicy {
         }
         self.allowlist.allows(url).is_allowed()
     }
-}
-
-/// A restrictive Content-Security-Policy value for the injected document-start bundle
-/// (P1-D2b Task 4, spec SEC-10 / §7) — belt-and-suspenders alongside the native
-/// `WebResourceRequested` filter (`crate::egress`), which is the primary enforcement
-/// point. `content_origin` is the active remote content's origin (scheme+host+port,
-/// e.g. `https://home.test`); bundled assets always load from `http://tauri.localhost`
-/// so that origin is always admitted too.
-///
-/// Pure and host-tested here; **not injected by this function**. `initialization_script`
-/// may only be called once per webview (a second caller clobbers the first), and P1-D2b
-/// Task 6 owns the single document-start bundle — that task must consume
-/// `csp_policy(active_origin)` inside its `build_injection`, not call
-/// `initialization_script` a second time.
-///
-/// # Residual gaps (document per spec)
-///
-/// A CSP is a renderer-enforced, same-document policy. It does not close everything
-/// `WebResourceRequested` does:
-/// - **Service workers** registered before this CSP was in force (or from a
-///   previously-cached response) keep their own fetch/cache policy; a CSP header on a
-///   later navigation does not retroactively constrain an already-installed worker.
-/// - **Preload/prefetch paths** (`<link rel=preload>`/browser speculative loads) are
-///   sometimes issued before the CSP meta tag is parsed, depending on injection timing.
-/// - It says nothing about **main-frame navigation** — that boundary is `nav.rs`/
-///   `NavPolicy::decision_for`, wholly separate.
-///
-/// The native `WebResourceRequested` filter in `crate::egress` is not subject to any of
-/// these gaps (it inspects every request before the renderer ever sees a response,
-/// regardless of service workers or preload timing), which is why it is the primary
-/// control and this CSP is the secondary one.
-///
-/// ponytail: not called from any COM callsite yet. T6 (the document-start injection
-/// bundle) considered wiring this in and explicitly DECIDED NOT TO for P1: this
-/// function's source list is `content_origin` + `tauri.localhost` only, while the
-/// real egress boundary (`crate::egress`'s `WebResourceRequested` filter) admits
-/// every operator-ALLOWLISTED remote host (e.g. a CDN). Injecting this as-is would
-/// make a legitimately-allowlisted subresource pass the native filter and then get
-/// silently blocked by this CSP — a real deployment breaking with no clear signal.
-/// Deriving CSP source origins from `content.allowlist` patterns to reconcile the two
-/// would be a lossy pattern→origin conversion (allowlist patterns are globs over
-/// scheme+host+path; CSP sources are origins) done under time pressure, and shipping
-/// a CSP that can silently break allowlisted content is worse than shipping no CSP
-/// when the native filter already fully enforces egress. So: native filter is the
-/// sole egress boundary for P1; this stays unused (host-tested regardless, same
-/// convention as `scheme_guard::pdf_decision`) as future belt-and-suspenders work,
-/// with the allowlist-derivation left for whoever picks it up to do carefully rather
-/// than guessed here.
-#[allow(dead_code)]
-pub fn csp_policy(content_origin: &str) -> String {
-    format!(
-        "default-src {content_origin} http://tauri.localhost; \
-         img-src {content_origin} http://tauri.localhost data:; \
-         style-src {content_origin} http://tauri.localhost 'unsafe-inline'; \
-         font-src {content_origin} http://tauri.localhost data:; \
-         connect-src {content_origin} http://tauri.localhost; \
-         media-src {content_origin} http://tauri.localhost; \
-         object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
-    )
-}
-
-/// Derive the CSP belt from the same accepted allowlist entries used by the Linux native
-/// content filter. The conversion is all-or-nothing: a pattern that cannot be represented
-/// at origin granularity disables the belt rather than silently tightening the policy.
-pub fn derive_csp(allow: &Allowlist, app_origin: &str, asset_origin: &str) -> Option<String> {
-    if !compile_filter(allow).refused.is_empty() {
-        return None;
-    }
-
-    let mut sources = allow.origins();
-    sources.extend([
-        app_origin.to_string(),
-        asset_origin.to_string(),
-        "data:".to_string(),
-        "blob:".to_string(),
-    ]);
-    sources.sort();
-    sources.dedup();
-    let sources = sources.join(" ");
-
-    Some(format!(
-        "default-src {sources} 'unsafe-inline' 'unsafe-eval'; \
-         img-src {sources}; \
-         style-src {sources}; \
-         script-src {sources}; \
-         font-src {sources}; \
-         connect-src {sources}; \
-         media-src {sources}; \
-         frame-src {sources}; \
-         object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
-    ))
 }
 
 /// A LOCAL mirror of the WebView2 `COREWEBVIEW2_PERMISSION_KIND` values `hardening`'s
@@ -491,50 +393,6 @@ mod tests {
             "https://home.test/app",
         );
         assert!(p.resource_allowed("wss://home.test/socket"));
-    }
-
-    // ---- csp_policy (P1-D2b Task 4) ---------------------------------------------------
-
-    #[test]
-    fn csp_policy_scopes_default_src_to_the_content_origin_and_tauri_localhost() {
-        let csp = csp_policy("https://home.test");
-        assert!(csp.contains("default-src"));
-        assert!(csp.contains("https://home.test"));
-        assert!(csp.contains("http://tauri.localhost"));
-    }
-
-    #[test]
-    fn an_inexpressible_pattern_skips_the_whole_belt() {
-        for pattern in [
-            "https://api-*.example.com/*",
-            "*://example.com/*",
-            "https://:sub.example.com/*",
-        ] {
-            let allow = Allowlist::new(&[pattern.to_string()], "https://home.test/app");
-            assert_eq!(
-                derive_csp(&allow, "tauri://localhost", "kioskasset://localhost"),
-                None,
-                "{pattern}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_derived_belt_contains_hostless_sources_and_declared_restrictions() {
-        let allow = Allowlist::new(
-            &["https://cdn.example.com/assets/*".to_string()],
-            "https://home.test/app",
-        );
-        let csp = derive_csp(&allow, "tauri://localhost", "kioskasset://localhost")
-            .expect("expressible allowlist");
-        assert!(csp.contains("data:"));
-        assert!(csp.contains("blob:"));
-        assert!(csp.contains("'unsafe-inline'"));
-        assert!(csp.contains("'unsafe-eval'"));
-        assert!(csp.contains("object-src 'none'"));
-        assert!(csp.contains("base-uri 'none'"));
-        assert!(csp.contains("frame-ancestors 'none'"));
-        assert!(!csp.contains("/assets"));
     }
 
     // ---- permission_allowed (P1-D2b Task 5, spec M9 default-deny) --------------------
