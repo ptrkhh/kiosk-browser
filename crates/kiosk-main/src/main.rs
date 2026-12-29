@@ -1245,8 +1245,12 @@ async fn main() {
                 // explicitly rather than relying on wry not connecting `connect_create`.
                 let popup_handle = app.handle().clone();
                 builder = builder.on_new_window(move |url, _features| {
-                    if let Some(w) = popup_handle.get_webview_window(WINDOW_LABEL) {
-                        let _ = w.navigate(url);
+                    // Not our own pages: WebKit keeps the site out of them, but this load would
+                    // count as the app's, and offline.html opens any file it is given.
+                    if url.scheme() != "tauri" {
+                        if let Some(w) = popup_handle.get_webview_window(WINDOW_LABEL) {
+                            let _ = w.navigate(url);
+                        }
                     }
                     tauri::webview::NewWindowResponse::Deny
                 });

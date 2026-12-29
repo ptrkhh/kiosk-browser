@@ -277,7 +277,8 @@ ErrorPage(retry countdown)
 
 Rendered in the same webview: bundled `offline.html` with
 `<video loop autoplay muted playsinline>` pointing at the local `kiosk-offline.mp4` via
-the Tauri asset protocol. **One HTML rendering path on all platforms (no native media
+the app's own `kioskasset` scheme (on Linux by its `file://` address: WebKitGTK's player
+cannot read a custom scheme). **One HTML rendering path on all platforms (no native media
 decoding/UI); each engine's autoplay policy is satisfied via its own configuration:**
 WebView2/Chromium and WebKitGTK permit muted autoplay; Android System WebView
 additionally requires the plugin to set `WebSettings.setMediaPlaybackRequiresUserGesture(false)`

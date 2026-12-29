@@ -535,15 +535,9 @@ config_rev_at_least() { [ "$(config_applied_rev_count "$1")" -ge "$2" ]; }
 
 # --- offline-page oracle -------------------------------------------------------
 # The one externally observable proof that the bundled offline page actually
-# rendered. offline.html's <video> src is computed page-locally from
-# `location.protocol`; on Linux that resolves to
-# `kioskasset://localhost/kiosk-offline.mp4`, which kiosk-main's OWN custom-scheme
-# handler serves by `std::fs::read`ing exactly this file (main.rs
-# register_uri_scheme_protocol("kioskasset")). So an open() of it proves BOTH that
-# the FSM navigated to the bundled offline page AND that the page's script picked
-# the Linux origin -- if it had picked the Windows spelling
-# (`http://kioskasset.localhost/...`) WebKit would treat it as an ordinary HTTP
-# host and the handler would never run.
+# rendered. On Linux offline.html opens the video by the `file://` address the app
+# passes in `?video=` (main.rs offline_url). So an open() of it proves BOTH that the
+# FSM navigated to the bundled offline page AND that WebKit let that page open the file.
 #
 # This is not belt-and-braces: scenario 3 passed with `PageTarget::Offline => {}`
 # (offline page never shown at all) until this check existed -- nav.error,
@@ -915,7 +909,7 @@ scenario_3_offline_window() {
   log "  fixture httpd stopped; waiting for the page's self-reload to hit a closed port"
   wait_until 12 event_at_least nav.error 1    # reload fires at T+2s after load; localhost connection-refused is fast
   wait_until 90 event_at_least net.offline 1  # 2 consecutive failed probes at the (default) 30s online-interval
-  wait_until 15 offline_asset_opened          # the offline page's own kioskasset:// video request
+  wait_until 15 offline_asset_opened          # the offline page opening its video
   RELOAD_GETS_BEFORE_RECOVERY="$(httpd_get_count '/home.html?probe=reload')"
 }
 
