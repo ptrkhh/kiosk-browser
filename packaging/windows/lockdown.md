@@ -446,7 +446,7 @@ Production target is a token proxy: each device authenticates with a per-device 
 
 **The app sends no login when it downloads `config_url`.** The service account is used only to write logs. Do not put an IAM condition or any other login on the config object yet: the server would refuse the download, the device would keep its last good settings, and the log would show `config server answered HTTP 401` or `403`. Until login is built, anyone who knows the URL can read the file, so use an unguessable URL, limit it by network where you can, and keep secrets out of the file (the `pin_hash` in it can be guessed offline; see SEC-05 below). The signature still stops anyone from changing the settings.
 
-Current MSI/application contract uses the ACL-protected JSON file below. It implements only SEC-09's installer-time owner-only ACL portion; it does not implement runtime fail-closed DACL validation and is not an OS keystore. Do not describe it as equivalent to the parent spec's DPAPI/Credential Manager requirement. Token-proxy/keystore migration remains an explicit production hardening gap until implemented or formally waived.
+Current MSI/application contract uses the ACL-protected JSON file below. The installer sets the owner-only ACL. The app's own check of that ACL is switched off in the shipped `kiosk.ini` (see the release blocker below), and the file is not an OS keystore. Do not describe it as equivalent to the parent spec's DPAPI/Credential Manager requirement. Token-proxy/keystore migration remains an explicit production hardening gap until implemented or formally waived.
 
 The MSI installs an obviously fake placeholder at `C:\Program Files\kiosk\kiosk-credential.json` and gives only the local kiosk SID read access plus `SYSTEM` full access. Provision the real file from protected removable/management staging by overwriting the existing file, not deleting and recreating it:
 
@@ -482,7 +482,7 @@ icacls "$env:ProgramData\kiosk"
 
 Expected directory ACL: only `SYSTEM` and local `kiosk`, inheritable to children; no world-readable/writeable ACE. This protects the disk-derived `config-lastgood.json` anti-rollback floor, but does not eliminate its known reboot-reset limitation. SEC-08 boot controls prevent offline ACL bypass; a TPM monotonic counter is outside v1.
 
-**UNMET SEC-09 release blocker:** current `kiosk-main` `boot::load` only reads and parses the credential; it does not inspect its Windows DACL. No current reload path proves the required DACL check either. Therefore a permissive credential ACL is not rejected at boot or every reload, and no `config.error`/safe-mode claim may be made. The MSI ACL and mandatory operator `icacls` checks above still reduce exposure, but they do not satisfy the parent spec's runtime fail-closed requirement. A secure-image gate cannot pass until code implements and tests the boot/reload DACL check, or the owner formally waives/changes SEC-09. The separately noted flat-file-versus-DPAPI/Credential Manager gap also remains open.
+**Open SEC-09 release blocker:** `kiosk-main` can check this ACL at boot and before every settings download, and `kiosk-launcher` checks it before it uses the key for logging. A key file that anyone but its owner and `SYSTEM` can read is then refused, and the app shows the safe page. But the shipped `kiosk.ini` switches the check off with `allow_insecure_credential_permissions = true`, so today nothing notices a readable key file. Do not just remove that line: from reading the code, a normal MSI install fails the check, because the `kiosk` account can read the file but does not own it. Until the installer and the check agree, rely on the MSI ACL and the `icacls` checks above. A secure-image gate cannot pass until the check is on and tested on a device, or the owner formally waives/changes SEC-09. The separate gap, a flat file instead of DPAPI/Credential Manager, also remains open.
 
 Rotation procedure:
 
@@ -528,7 +528,7 @@ Get-WinEvent -LogName 'Microsoft-Windows-TaskScheduler/Operational' -MaxEvents 5
   Select-Object TimeCreated, Id, LevelDisplayName, Message
 ```
 
-Do not print credential JSON into logs or tickets. Validate `kiosk.ini` against the shipped template and check that its `credential` names the file beside it. Re-provision the per-device credential by the procedure above. If using Shell Launcher, query `WESL_UserSetting` instead of expecting the task to be enabled. A healthy current build should show `safe.html` for credential read/parse errors. It does **not** currently detect a permissive DACL; black output remains an escalation signal, not proof that config or ACL is valid.
+Do not print credential JSON into logs or tickets. Validate `kiosk.ini` against the shipped template and check that its `credential` names the file beside it. Re-provision the per-device credential by the procedure above. If using Shell Launcher, query `WESL_UserSetting` instead of expecting the task to be enabled. A healthy current build should show `safe.html` for credential read/parse errors. It does **not** detect a permissive DACL while `allow_insecure_credential_permissions = true` is set; black output remains an escalation signal, not proof that config or ACL is valid.
 
 ## 10. Final deployment gate
 
@@ -546,7 +546,7 @@ Run after provisioning, after every base-image/feature-update change, and after 
 - [ ] UEFI supervisor password is escrowed; Secure Boot on; USB and PXE boot disabled and physically tested.
 - [ ] Per-device credential scope is documented; no shared production key or bucket-wide viewer exists.
 - [ ] Credential and `%ProgramData%\kiosk` ACLs contain only local `kiosk` and `SYSTEM` by operator verification.
-- [ ] **RELEASE BLOCKER:** app DACL validation at boot and every reload is implemented and tested, or SEC-09 has a recorded owner waiver/spec change. Current code cannot check this box.
+- [ ] **RELEASE BLOCKER:** `kiosk.ini` has no `allow_insecure_credential_permissions = true` and the app starts normally with the installed credential, or SEC-09 has a recorded owner waiver/spec change. The current MSI cannot check this box.
 - [ ] **RELEASE BLOCKER:** credential is protected by the required OS keystore, or the flat-file exception has a recorded owner waiver/spec change. Current MSI JSON cannot check this box.
 - [ ] Fresh-install black-screen diagnostics and recovery administrator path are tested.
 
@@ -565,7 +565,7 @@ Run after provisioning, after every base-image/feature-update change, and after 
 | SEC-08 full-disk encryption, UEFI password, Secure Boot, USB/PXE disabled | §6; Windows, firmware, procurement ownership separated |
 | SEC-03 per-device interim identity, token-proxy target, revoke/re-provision rotation | §7 |
 | SEC-04 per-object scope/no bucket-wide viewer | §7 |
-| SEC-09 owner-only credential/data ACL | §7 MSI/operator check; runtime boot/reload validation explicitly **unmet** |
+| SEC-09 owner-only credential/data ACL | §7 MSI/operator check; the app's own check exists but is **switched off** in the shipped `kiosk.ini` |
 | SEC-11 disk-floor residual and physical mitigation | §7 |
 | SEC-11 signed config, device binding, anti-rollback, pinned key | §8 release evidence |
 | SEC-01 authenticated injection and bounded egress | §8 release evidence |

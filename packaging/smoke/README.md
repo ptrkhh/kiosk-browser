@@ -78,7 +78,7 @@ asserting the black fallback.
 | 12 | Bus-less keep-awake degradation is non-fatal | `systemd-inhibit` child failure becomes `config.warn{field:display.keep_awake}` |
 | 13 | cage → launcher → main chain and child restart | the real release launcher runs under cage; killing its main child must produce a fresh home load |
 | 14 | Technician exit through the real cage chain | Xwayland chord and pin pad drive exit status 86 through cage |
-| 15 | Heartbeat hang recovery and orphan reap | SIGSTOP of the supervised main child must be detected, restarted and durably logged |
+| 15 | Page hang recovery and orphan reap | SIGSTOP of the page's `WebKitWebProcess` must make `kiosk-main` end itself, be restarted and be durably logged |
 | 16 | Idle expiry clears profile data once | `idle.html` sets a cookie, then observes it absent after the real clear completion |
 | 17 | Gesture/chord activity backstop | the Xwayland floor driver exercises corner taps, technician chord, ordinary input and idle suppression |
 
