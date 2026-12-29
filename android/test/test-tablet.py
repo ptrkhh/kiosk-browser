@@ -297,15 +297,19 @@ def use(tablet, args):
     wait("after 30 s the screen saver plays", lambda: not tablet.shows_site("11-screensaver"), 40)
     time.sleep(2)
     expect("it is a picture, not black", max(tablet.pixel(0.1, 0.1, "11-screensaver")) > 20)
+    before = len(hits)
     found = opens(tablet, "after a touch on the screen saver", lambda: tablet.touch(0.4, 0.52), "12-touched")
     expect(f"without the last visitor's data: {found}", found in clean)
+    wait("the page's box is gone; it would close the keyboard", lambda: "/no-box" in hits[before:], 10)
     before = len(hits)
     tablet.touch(0.5, 0.22)
     wait("the keyboard opens again", lambda: "mInputShown=true" in shell("dumpsys input_method"), 20)
     for _ in range(6):
         tablet.type()
         time.sleep(3)
-    expect("typing on the tablet's keyboard reaches the site", any(hit.startswith("/typed?") for hit in hits[before:]))
+    tablet.pixel(0.1, 0.35, "12-typed")
+    expect(f"typing on the tablet's keyboard reaches the site: {hits[before:]}",
+           any(hit.startswith("/typed?") for hit in hits[before:]))
     expect("and counts as using it", "/stored" not in hits[before:])
     if full:  # with the weak lock Android's lock screen comes up
         before = len(hits)
