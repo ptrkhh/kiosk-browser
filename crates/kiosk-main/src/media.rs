@@ -7,9 +7,8 @@ use tauri::http::{header, Response, StatusCode};
 
 use crate::telemetry::Telemetry;
 
-/// Most bytes one range request gets back. WebView2 asks again for the rest; WebKit takes
-/// the end of a short answer for the end of the video, so there it gets all it asked for.
-const PART_BYTES: u64 = if cfg!(windows) { 1024 * 1024 } else { u64::MAX };
+/// Most bytes one range request gets back. WebView2 asks again for the rest.
+const PART_BYTES: u64 = 1024 * 1024;
 
 /// Answers one request for the offline video. `range` is the request's `Range` header; the
 /// whole file is only read for a player that sends none (or one we do not understand).

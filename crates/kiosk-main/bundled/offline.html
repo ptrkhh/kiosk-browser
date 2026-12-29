@@ -22,8 +22,8 @@
   </head>
   <body>
     <!-- kiosk-offline.mp4 is a runtime deployment asset placed next to kiosk.ini (spec
-         §3.4), served by kiosk-main's `kioskasset` custom URI scheme (NOT embedded in
-         this bundle). Windows origin form: http://<scheme>.localhost/<path>. -->
+         §3.4), NOT embedded in this bundle. On Windows kiosk-main's `kioskasset` custom
+         URI scheme serves it (http://<scheme>.localhost/<path>). -->
     <video
       id="offline-video"
       preload="auto"
@@ -86,14 +86,11 @@
         }
 
         watch(front);
-        // The asset origin differs per platform (`http://kioskasset.localhost` on
-        // Windows, `kioskasset://localhost` on Linux/WebKitGTK). Chosen page-locally
-        // from the origin this page itself was served from — no serve-time templating.
-        var source =
-          location.protocol === "tauri:"
-            ? "kioskasset://localhost/kiosk-offline.mp4"
-            : "http://kioskasset.localhost/kiosk-offline.mp4";
-        front.src = source;
+        // On Linux the app passes the file's own address: WebKitGTK's player cannot read
+        // a custom scheme, and it stops after a while when it gets a blob.
+        front.src =
+          new URLSearchParams(location.search).get("video") ||
+          "http://kioskasset.localhost/kiosk-offline.mp4";
 
         // Autoplay policy is satisfied by muted+playsinline, but honor the rejection.
         var p = front.play();

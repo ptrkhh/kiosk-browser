@@ -183,8 +183,7 @@ ConfigApplied` arm) rather than a second, colliding navigate.
   assertion reads the on-disk spool, which `Logger::log` populates
   synchronously and independently of upload success).
 - `fixtures/kiosk-offline.mp4` — a placeholder byte blob, not a real decodable
-  video. Sufficient to exercise the wiring (the `kioskasset://` custom-protocol
-  handler serving real bytes instead of 404) — playback quality is explicitly
+  video. Sufficient to exercise the wiring (the page opening the real file) — playback quality is explicitly
   P2-E's scope, not P2-A's (design spec, Scope/defer).
 
 ## Compositor floor
@@ -272,17 +271,13 @@ so the scenario would have passed on a device that black-screens on network
 loss. The check that closes it:
 
 ```
-check "offline page rendered (its kioskasset:// video request reached the handler)"
+check "offline page rendered (it opened its video file)"
 ```
 
-`offline.html` computes its `<video>` src page-locally from `location.protocol`,
-which on Linux resolves to `kioskasset://localhost/kiosk-offline.mp4`, served by
-kiosk-main's own custom-scheme handler via `std::fs::read` of that exact file.
-An inotify watch on the file is therefore external proof of **both** facts at
-once: the FSM really navigated to the bundled offline page, and that page picked
-the Linux origin — had it picked the Windows spelling
-(`http://kioskasset.localhost/...`) WebKit would have treated it as an ordinary
-HTTP host and the handler would never have run.
+On Linux `offline.html` opens the video by its `file://` address, which the app
+passes in `?video=`. An inotify watch on the file is therefore external proof that
+the FSM really navigated to the bundled offline page and that WebKit let the page
+open the file. It does not prove that the video plays: the fixture is not a real one.
 
 This check needs `inotify-tools`. Without it the scenario records the sub-check
 as BLOCKED rather than passing silently — which matters, because without it

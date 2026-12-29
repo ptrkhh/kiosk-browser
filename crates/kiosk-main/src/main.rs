@@ -43,6 +43,7 @@ use tokio::sync::{mpsc, watch, Notify};
 use tokio_util::sync::CancellationToken;
 
 const WINDOW_LABEL: &str = "kiosk";
+const OFFLINE_VIDEO: &str = "kiosk-offline.mp4";
 
 /// The app origin for bundled pages. Windows/`wry` cannot navigate the top-level frame
 /// to a custom scheme, so Tauri serves bundled assets at an `http://` host there; on
@@ -86,6 +87,19 @@ mod event_channel_tests {
 
 fn bundled_url(page: &str) -> String {
     format!("{APP_ORIGIN}/{page}")
+}
+
+/// `offline.html`. On Linux it gets the video's `file://` address: WebKitGTK's player cannot
+/// read a custom scheme. `hardening::apply` lets the bundled pages, and only them, open files.
+fn offline_url(config_dir: &Path) -> String {
+    let page = bundled_url("offline.html");
+    if cfg!(windows) {
+        return page;
+    }
+    match std::path::absolute(config_dir.join(OFFLINE_VIDEO)).map(tauri::Url::from_file_path) {
+        Ok(Ok(video)) => format!("{page}?video={}", url_encode(video.as_str())),
+        _ => page, // no video: the page stays black
+    }
 }
 
 /// Minimal query-string percent-encoding (P1-F1 Task 2: `safe.html`'s `?device=&err=`
@@ -140,6 +154,16 @@ mod url_encode_tests {
 #[cfg(test)]
 mod offline_page_tests {
     const OFFLINE_HTML: &str = include_str!("../bundled/offline.html");
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_offline_page_gets_the_video_as_a_file_address() {
+        assert_eq!(
+            super::offline_url(std::path::Path::new("/etc/my kiosk")),
+            "tauri://localhost/offline.html\
+             ?video=file%3A%2F%2F%2Fetc%2Fmy%2520kiosk%2Fkiosk-offline.mp4"
+        );
+    }
 
     #[test]
     fn startup_empty_media_state_is_not_a_fatal_failure() {
@@ -662,6 +686,7 @@ struct TauriSink {
     telem: telemetry::Telemetry,
     /// Whether the splash is the page on screen, from the webview's page-load events.
     splash_on_screen: watch::Receiver<bool>,
+    offline_url: String,
 }
 
 impl TauriSink {
@@ -686,7 +711,7 @@ impl EffectSink for TauriSink {
         if let Some(target) = effect::page_for(&effect) {
             match target {
                 PageTarget::Remote(url) => self.navigate(&url),
-                PageTarget::Offline => self.navigate(&bundled_url("offline.html")),
+                PageTarget::Offline => self.navigate(&self.offline_url),
                 PageTarget::Splash => self.navigate(&bundled_url("splash.html")),
             }
             return;
@@ -1103,6 +1128,7 @@ async fn main() {
     let windowed = args.windowed;
     let tx_setup = tx.clone();
     let refetch_setup = refetch.clone();
+    let offline_url = offline_url(&config_dir);
     let telem_setup = telem.clone();
     let cancel_setup = cancel.clone();
     let fetch_probe_cancel_setup = fetch_probe_cancel.clone();
@@ -1132,14 +1158,12 @@ async fn main() {
         // latter's `scope` is static config and cannot cleanly cover a runtime install
         // dir. Windows origin form is `http://<scheme>.localhost/<path>` (tauri
         // 2.11.5 `Builder::register_uri_scheme_protocol` doc + `AppManager`'s own
-        // `tauri.localhost` derivation) → `http://kioskasset.localhost/kiosk-offline.mp4`;
-        // Linux/WebKitGTK serves the same scheme at its literal custom-scheme origin →
-        // `kioskasset://localhost/kiosk-offline.mp4`. `offline.html` picks the mp4 URL by
-        // `location.protocol` (page-local JS, no serve-time templating).
+        // `tauri.localhost` derivation) → `http://kioskasset.localhost/kiosk-offline.mp4`.
+        // Linux does not use this: see `offline_url`.
         .register_uri_scheme_protocol("kioskasset", move |_ctx, req| {
             let range = req.headers().get(tauri::http::header::RANGE);
             media::offline_video(
-                &config_dir.join("kiosk-offline.mp4"),
+                &config_dir.join(OFFLINE_VIDEO),
                 range.and_then(|r| r.to_str().ok()),
             )
         })
@@ -1221,8 +1245,12 @@ async fn main() {
                 // explicitly rather than relying on wry not connecting `connect_create`.
                 let popup_handle = app.handle().clone();
                 builder = builder.on_new_window(move |url, _features| {
-                    if let Some(w) = popup_handle.get_webview_window(WINDOW_LABEL) {
-                        let _ = w.navigate(url);
+                    // Not our own pages: WebKit keeps the site out of them, but this load would
+                    // count as the app's, and offline.html opens any file it is given.
+                    if url.scheme() != "tauri" {
+                        if let Some(w) = popup_handle.get_webview_window(WINDOW_LABEL) {
+                            let _ = w.navigate(url);
+                        }
                     }
                     tauri::webview::NewWindowResponse::Deny
                 });
@@ -1325,6 +1353,7 @@ async fn main() {
                 refetch: refetch_setup.clone(),
                 telem: telem_setup.clone(),
                 splash_on_screen,
+                offline_url,
             };
             // SEC-09 Critical 2 fix: the ONE `EffectSink` `driver::run` ever dispatches
             // through — see `latch_handle()`'s use below at the credential-violation
