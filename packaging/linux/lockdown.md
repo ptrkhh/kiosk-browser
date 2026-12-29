@@ -70,7 +70,7 @@ start can load before the limit is ready.
 Every pull request installs the package on both Ubuntu versions in a virtual PC, with
 `kiosk-setup`, and tries the start, the keyboard, an update and the staff exit
 ([`test-vm.py`](test-vm.py)). It cannot try your screen, touch device or graphics card: use the
-[hardware checklist](../../docs/testing/linux-hardening-checklist.md) for those.
+[checklist](../../docs/testing/real-device-checklist.md) for those.
 
 ## Remove
 
