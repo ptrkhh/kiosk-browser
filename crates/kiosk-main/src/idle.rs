@@ -61,6 +61,9 @@ pub async fn run(
     tx: tokio::sync::mpsc::Sender<AppEvent>,
     cancel: tokio_util::sync::CancellationToken,
 ) {
+    // Idle time counts from app start: after a restart the profile still holds the last
+    // visitor's session, and nobody may ever touch the screen.
+    note_activity();
     let mut already_fired = false;
     loop {
         tokio::select! {
@@ -77,36 +80,22 @@ pub async fn run(
     }
 }
 
-/// Linux input observation clock. The GTK main thread stores it and the Tokio
-/// worker reads it; no ordering is carried by this timestamp.
+/// Linux input observation clock, written by the GTK main thread and read by the Tokio
+/// worker. `Instant`, so a change to the date cannot fire or stall the reset.
 #[cfg(not(windows))]
-static LAST_INPUT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_INPUT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 #[cfg(not(windows))]
 pub fn note_activity() {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(0);
-    // Keep the zero value reserved for "no observation source".
-    LAST_INPUT_MS.store(now.max(1), std::sync::atomic::Ordering::Relaxed);
+    *LAST_INPUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
 }
 
 #[cfg(not(windows))]
 fn idle_secs() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let last = LAST_INPUT_MS.load(std::sync::atomic::Ordering::Relaxed);
-    if last == 0 {
-        return 0;
-    }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or(last);
-    now.saturating_sub(last) / 1000
+    LAST_INPUT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .map_or(0, |last| last.elapsed().as_secs())
 }
 
 #[cfg(windows)]
@@ -160,33 +149,18 @@ mod windows_impl {
 mod tests {
     use super::{idle_secs_from_ticks, should_fire};
 
+    /// Nobody may ever touch the kiosk after a restart, and the previous visitor's session is
+    /// still in the profile: the timer has to run from app start, not from the first input.
     #[cfg(not(windows))]
-    mod linux_clock {
-        use super::super::*;
+    #[tokio::test]
+    async fn the_idle_reset_fires_without_any_input_since_start() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let cancel = tokio_util::sync::CancellationToken::new();
+        tokio::spawn(super::run(1, tx, cancel.clone()));
 
-        fn reset_clock_for_test() {
-            LAST_INPUT_MS.store(0, std::sync::atomic::Ordering::Relaxed);
-        }
-
-        #[test]
-        fn no_observation_source_reads_as_not_idle() {
-            reset_clock_for_test();
-            assert_eq!(idle_secs(), 0);
-        }
-
-        #[test]
-        fn a_stamp_at_epoch_zero_still_beats_the_sentinel() {
-            reset_clock_for_test();
-            note_activity();
-            assert_ne!(LAST_INPUT_MS.load(std::sync::atomic::Ordering::Relaxed), 0);
-        }
-
-        #[test]
-        fn a_fresh_stamp_reads_as_zero_idle_seconds() {
-            reset_clock_for_test();
-            note_activity();
-            assert_eq!(idle_secs(), 0);
-        }
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await;
+        cancel.cancel();
+        assert_eq!(event, Ok(Some(super::AppEvent::IdleExpired)));
     }
 
     #[test]

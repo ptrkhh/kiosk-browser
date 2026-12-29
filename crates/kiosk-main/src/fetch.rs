@@ -172,8 +172,7 @@ mod tests {
 
     /// The only ini fixture that `BootstrapConfig::parse` actually accepts: the four
     /// `[kiosk]` fields it requires (`config_url`, `site`, `project_id`, `credential`) plus
-    /// `[bootstrap] url`, plus an explicit `device_id` (no platform machine-id reader exists
-    /// yet — see `boot.rs`). The brief's own fixture (`[bootstrap]\nconfig_url=...\n
+    /// `[bootstrap] url`, plus an explicit `device_id`. The brief's own fixture (`[bootstrap]\nconfig_url=...\n
     /// bootstrap_url=...`) does not parse; this is Task 2's verified-working one.
     const VALID_INI: &str = "[kiosk]\n\
         config_url = https://cfg.test/c.json\n\
@@ -186,7 +185,7 @@ mod tests {
         url = https://site.test/\n";
 
     fn manager() -> ConfigManager {
-        crate::boot::boot(VALID_INI, tempfile::tempdir().unwrap().path())
+        crate::boot::boot(VALID_INI, tempfile::tempdir().unwrap().path(), None)
             .unwrap()
             .manager
     }
@@ -203,7 +202,7 @@ mod tests {
             "credential = cred.json\n",
             "credential = cred.json\nallow_insecure_credential_permissions = true\n",
         );
-        let bypassed = crate::boot::boot(&ini, tempfile::tempdir().unwrap().path())
+        let bypassed = crate::boot::boot(&ini, tempfile::tempdir().unwrap().path(), None)
             .unwrap()
             .manager;
         assert!(!reload_gate_violated(bypassed.bootstrap(), missing));
@@ -302,11 +301,11 @@ mod tests {
         )
         .unwrap();
         let ini = format!("{VALID_INI}\n[exit_gesture]\npin_hash = ini-hash\n");
-        let with_remote = crate::boot::boot(&ini, dir.path()).unwrap().manager;
+        let with_remote = crate::boot::boot(&ini, dir.path(), None).unwrap().manager;
         assert_eq!(live_pin(&with_remote).as_deref(), Some("new-hash"));
 
         let empty = tempfile::tempdir().unwrap();
-        let ini_only = crate::boot::boot(&ini, empty.path()).unwrap().manager;
+        let ini_only = crate::boot::boot(&ini, empty.path(), None).unwrap().manager;
         assert_eq!(live_pin(&ini_only).as_deref(), Some("ini-hash"));
     }
 }
