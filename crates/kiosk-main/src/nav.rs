@@ -242,6 +242,7 @@ mod windows_impl {
             }
 
             let loads_content = loads.clone();
+            let tx_content = tx.clone();
             let content_handler = ContentLoadingEventHandler::create(Box::new(
                 move |_sender, args: Option<ICoreWebView2ContentLoadingEventArgs>| -> windows::core::Result<()> {
                     let Some(args) = args else { return Ok(()) };
@@ -255,6 +256,9 @@ mod windows_impl {
                         } else {
                             OnScreen::Page
                         });
+                        if !is_error_page.as_bool() && super::feeds_fsm(&load.uri) {
+                            let _ = tx_content.try_send(AppEvent::SiteShown);
+                        }
                     }
                     Ok(())
                 },
@@ -436,11 +440,17 @@ mod linux_impl {
             let failed = Rc::new(Cell::new(false));
 
             let failed_changed = failed.clone();
-            webview.connect_load_changed(move |_wv, event| {
+            let tx_changed = tx.clone();
+            webview.connect_load_changed(move |wv, event| {
                 match event {
                     // The only per-load boundary WebKit gives us: a load-failed with no
                     // following FINISHED must not hide the next page that loads fine.
                     LoadEvent::Started => failed_changed.set(false),
+                    LoadEvent::Committed => {
+                        if wv.uri().is_some_and(|u| super::feeds_fsm(&u)) {
+                            let _ = tx_changed.try_send(AppEvent::SiteShown);
+                        }
+                    }
                     LoadEvent::Finished => {
                         // Any page counts, also the bundled offline page: the self-check
                         // asks "is the app alive and rendering", not "is the site

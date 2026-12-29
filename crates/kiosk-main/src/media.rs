@@ -1,4 +1,4 @@
-//! The bundled offline page's video: serving the file, and bounded failure telemetry.
+//! The offline video and the screen saver: serving the files, and bounded failure telemetry.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -10,9 +10,9 @@ use crate::telemetry::Telemetry;
 /// Most bytes one range request gets back. WebView2 asks again for the rest.
 const PART_BYTES: u64 = 1024 * 1024;
 
-/// Answers one request for the offline video. `range` is the request's `Range` header; the
+/// Answers one request for a video. `range` is the request's `Range` header; the
 /// whole file is only read for a player that sends none (or one we do not understand).
-pub fn offline_video(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
+pub fn video(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
     // Absent/unreadable -> 404; offline.html then falls back to its black background.
     read_part(path, range, PART_BYTES).unwrap_or_else(|_| empty(StatusCode::NOT_FOUND))
 }
@@ -126,7 +126,7 @@ mod tests {
         let path = dir.path().join("v.mp4");
         std::fs::write(&path, b"0123456789").unwrap();
         for range in [None, Some("bytes=-3"), Some("bytes=7-2"), Some("lines=1-2")] {
-            let r = offline_video(&path, range);
+            let r = video(&path, range);
             assert_eq!(r.status(), 200, "{range:?}");
             assert_eq!(r.body(), b"0123456789");
             assert_eq!(header(&r, "accept-ranges"), "bytes");
@@ -137,9 +137,9 @@ mod tests {
     fn a_range_past_the_end_and_a_missing_file_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("v.mp4");
-        assert_eq!(offline_video(&path, None).status(), 404);
+        assert_eq!(video(&path, None).status(), 404);
         std::fs::write(&path, b"0123456789").unwrap();
-        assert_eq!(offline_video(&path, Some("bytes=10-")).status(), 416);
+        assert_eq!(video(&path, Some("bytes=10-")).status(), 416);
     }
 
     #[test]

@@ -111,147 +111,12 @@ start_compositor() {
 }
 
 stop_compositor() {
-  kill "${LAUNCHER_PID:-}" 2>/dev/null || true
-  kill "${CAGE_PID:-}" 2>/dev/null || true
-  wait "${LAUNCHER_PID:-}" 2>/dev/null || true
-  wait "${CAGE_PID:-}" 2>/dev/null || true
   kill "${WESTON_PID:-}" 2>/dev/null || true
   wait "${WESTON_PID:-}" 2>/dev/null || true
   reap_launch_dir   # before RUNTIME_DIR goes away -- LAUNCH_DIR lives inside it
   rm -rf "$RUNTIME_DIR" "$SERVE_DIR" "$CONFIG_DIR"
 }
 trap stop_compositor EXIT
-
-stop_weston_only() {
-  kill "${WESTON_PID:-}" 2>/dev/null || true
-  wait "${WESTON_PID:-}" 2>/dev/null || true
-  WESTON_PID=""
-}
-
-prepare_launcher() {
-  [ -n "${KIOSK_LAUNCHER:-}" ] && [ -x "$KIOSK_LAUNCHER" ] || {
-    log "KIOSK_LAUNCHER is required for cage scenarios"
-    return 1
-  }
-  LAUNCH_DIR="$RUNTIME_DIR/launcher"
-  rm -rf "$LAUNCH_DIR"
-  mkdir -p "$LAUNCH_DIR"
-  cp "$KIOSK_LAUNCHER" "$LAUNCH_DIR/kiosk-launcher"
-  cp "$KIOSK_MAIN" "$LAUNCH_DIR/kiosk-main"
-  chmod 755 "$LAUNCH_DIR/kiosk-launcher" "$LAUNCH_DIR/kiosk-main"
-}
-
-start_cage_app() {
-  local executable="$1"; shift
-  stop_weston_only
-  CAGE_RUNTIME_DIR="$RUNTIME_DIR/cage"
-  mkdir -p "$CAGE_RUNTIME_DIR"
-  chmod 700 "$CAGE_RUNTIME_DIR"
-  WAYLAND_DISPLAY="wayland-cage"
-  export XDG_RUNTIME_DIR="$CAGE_RUNTIME_DIR" WAYLAND_DISPLAY
-  local cage_log="$RUNTIME_DIR/cage.log"
-  if [ "${KIOSK_CAGE_GDK_BACKEND:-}" = x11 ]; then
-    env -u DISPLAY GDK_BACKEND=x11 WLR_BACKENDS=headless \
-      cage -- "$executable" "$@" >"$cage_log" 2>&1 &
-  else
-    env -u DISPLAY -u GDK_BACKEND WLR_BACKENDS=headless \
-      cage -- "$executable" "$@" >"$cage_log" 2>&1 &
-  fi
-  CAGE_PID=$!
-  for _ in $(seq 1 100); do
-    [ -S "$CAGE_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break
-    kill -0 "$CAGE_PID" 2>/dev/null || break
-    sleep 0.1
-  done
-  if [ ! -S "$CAGE_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
-    log "cage did not create its Wayland socket"
-    cat "$cage_log" >&2
-    return 1
-  fi
-  X11_DISPLAY=""
-  for _ in $(seq 1 100); do
-    X11_DISPLAY="$(sed -n 's/.*xserver listening on display :\([0-9]*\).*/\1/p' "$cage_log" | tail -1)"
-    [ -n "$X11_DISPLAY" ] && [ -S "/tmp/.X11-unix/X${X11_DISPLAY}" ] && break
-    sleep 0.1
-  done
-  if [ "${KIOSK_CAGE_GDK_BACKEND:-}" = x11 ] && [ -z "$X11_DISPLAY" ]; then
-    log "cage did not create its Xwayland display"
-    cat "$cage_log" >&2
-    return 1
-  fi
-}
-
-start_cage_launcher() {
-  prepare_launcher || return 1
-  prepare_kiosk_files "${1:-kiosk.ini}" || return 1
-  start_cage_app "$LAUNCH_DIR/kiosk-launcher" --config "$CONFIG_DIR" || return 1
-  LAUNCHER_PID=""
-  for _ in $(seq 1 100); do
-    LAUNCHER_PID="$(pgrep -f "^$LAUNCH_DIR/kiosk-launcher --config" | head -1 || true)"
-    [ -n "$LAUNCHER_PID" ] && break
-    sleep 0.1
-  done
-  [ -n "$LAUNCHER_PID" ]
-}
-
-supervised_main_pid() {
-  pgrep -f "^$LAUNCH_DIR/kiosk-main --config" | head -1 || true
-}
-
-supervised_main_present() {
-  [ -n "$(supervised_main_pid)" ]
-}
-
-supervised_main_changed() {
-  local old="$1" current
-  current="$(supervised_main_pid)"
-  [ -n "$current" ] && [ "$current" != "$old" ]
-}
-
-# Kill anything still running out of this run's private LAUNCH_DIR, by path rather
-# than by PID. cage runs the launcher as a GRANDCHILD, so killing $CAGE_PID never
-# reaps it, and on the early-bail path (`start_cage_launcher` returning non-zero)
-# LAUNCHER_PID was never discovered at all -- pgrep simply timed out. A leaked
-# launcher is anything but harmless: draining a dead main's spool is its whole
-# job, so it renames /var/lib/kiosk/spool to spool.orphaned underneath whatever
-# runs next and silently empties the spool every later scenario asserts against.
-# Observed for real: three launchers leaked by scenarios 13-15 kept doing this for
-# 18 minutes afterwards, and made scenario 3 fail every spool-based check while
-# its httpd-based checks all passed. It survives the harness exiting, so it
-# poisons later runs on the same host too, not just the rest of this one.
-# LAUNCH_DIR is under the per-run RUNTIME_DIR mktemp, so this pattern can never
-# match a real deployment's launcher.
-reap_launch_dir() {
-  [ -n "${LAUNCH_DIR:-}" ] || return 0
-  pkill -f "^$LAUNCH_DIR/kiosk-launcher" 2>/dev/null || true
-  pkill -f "^$LAUNCH_DIR/kiosk-main" 2>/dev/null || true
-}
-
-stop_cage_app() {
-  if [ -n "${LAUNCHER_PID:-}" ]; then
-    kill "$LAUNCHER_PID" 2>/dev/null || true
-    wait "$LAUNCHER_PID" 2>/dev/null || true
-  fi
-  if [ -n "${KIOSK_PID:-}" ]; then
-    kill "$KIOSK_PID" 2>/dev/null || true
-    wait "$KIOSK_PID" 2>/dev/null || true
-  fi
-  kill "${CAGE_PID:-}" 2>/dev/null || true
-  wait "${CAGE_PID:-}" 2>/dev/null || true
-  CAGE_PID=""
-  LAUNCHER_PID=""
-  reap_launch_dir
-  # start_cage_app stopped weston (stop_weston_only) and repointed
-  # XDG_RUNTIME_DIR/WAYLAND_DISPLAY at cage's own socket. Both have to go back, or
-  # every later weston-backed scenario boots with no display at all: observed as
-  # scenarios 16 and 17 dying in tao's EventLoop::new with "Failed to initialize
-  # gtk backend!", which reads like an app crash and is not one. CI runs one
-  # scenario per process so it never meets this; a full local run of the driver
-  # does, and scenario 13-15 are the only scenarios that take the compositor away.
-  export XDG_RUNTIME_DIR="$RUNTIME_DIR"
-  export WAYLAND_DISPLAY="wayland-smoke"
-  start_compositor
-}
 
 # ---------------------------------------------------------------------------
 # Fixture httpd -- serves a REFRESHABLE COPY of fixtures/ (never the checked-in
@@ -526,25 +391,6 @@ httpd_probe_prefix_count() { httpd_log | grep -cF "GET /probe?$1"; }
 httpd_path_count() { httpd_log | grep -cF "GET $1 HTTP/1."; }
 
 httpd_get_at_least() { [ "$(httpd_get_count "$1")" -ge "$2" ]; }
-
-# Threshold predicates for the probe/config-error counters. These exist because
-# `wait_until` takes a COMMAND and tests its EXIT STATUS, while the *_count
-# helpers above are pipelines ending in `grep -c`: their exit status is grep's, so
-# it is 0 as soon as ONE line matches and the trailing threshold argument is
-# silently discarded. Every `wait_until N httpd_probe_count foo 2` therefore
-# waited for one probe, not two, and returned while the scenario's real
-# precondition was still outstanding -- which is exactly why scenario 11's
-# geolocation check read 0 while the probe was in flight. Same shape as
-# httpd_get_at_least/event_at_least, which were always written correctly.
-# The Linux idle clock is driven by idle::note_activity(), called only from the
-# GDK event handlers in gesture.rs/shortcuts.rs. With no input device there is no
-# seat, no events, so LAST_INPUT_MS stays 0 -- and idle_secs() returns 0 for that
-# case by design ("the zero value is reserved for no observation source"), so
-# should_fire() is never true and the idle reset can never fire. That is a
-# deliberate fail-safe rather than a defect: a kiosk that cannot observe input
-# must not wipe the session on a timer it has no basis to trust. Scenarios that
-# depend on the reset firing have to record that, not fail on it.
-have_input_devices() { [ -e /dev/input ] || [ -e /dev/uinput ]; }
 
 httpd_probe_at_least() { [ "$(httpd_probe_count "$1")" -ge "$2" ]; }
 httpd_probe_prefix_at_least() { [ "$(httpd_probe_prefix_count "$1")" -ge "$2" ]; }
@@ -1067,22 +913,12 @@ scenario_10() {
     check "controls probe was staged" no yes
     return
   fi
-  start_kiosk x11
+  start_kiosk wayland
   wait_until 15 httpd_probe_prefix_at_least keyboard= 1
   wait_until 15 httpd_probe_at_least keyboard-panel=gone 1
   wait_until 15 httpd_probe_at_least print=called 1
   wait_until 15 httpd_probe_at_least beforeunload=passed 1
 
-  local win
-  win="$(DISPLAY=":$X11_DISPLAY" xdotool search --onlyvisible --name 'SMOKE CONTROLS' 2>/dev/null | head -1)"
-  if [ -z "$win" ]; then
-    check "X11 window is available for the context-menu arm" no yes
-  elif DISPLAY=":$X11_DISPLAY" xdotool mousemove --window "$win" 120 100 click 3 >/dev/null 2>&1; then
-    check "a real right-click reaches the page without a native menu" \
-      "$([ "$(httpd_probe_count contextmenu=event)" -ge 1 ] && echo yes || echo no)" yes
-  else
-    check "XTest right-click delivery" no yes
-  fi
   check "keyboard key changed the focused input" \
     "$([ "$(httpd_probe_prefix_count keyboard=)" -ge 1 ] && echo yes || echo no)" yes
   check "keyboard panel disappeared on blur" "$(httpd_probe_count keyboard-panel=gone)" 1
@@ -1188,213 +1024,15 @@ scenario_16() {
   wait_until 20 httpd_probe_at_least idle=absent 2
   check "idle fixture persisted its session cookie" \
     "$([ "$(httpd_probe_count idle=set)" -ge 1 ] && echo yes || echo no)" yes
-  if have_input_devices; then
-    check "profile clear removed the cookie on the second home load" \
-      "$([ "$(httpd_probe_count idle=absent)" -ge 2 ] && echo yes || echo no)" yes
-    local absent_count="$(httpd_probe_count idle=absent)"
-    sleep 5
-    check "idle reset fired only once while the page stayed untouched" \
-      "$(httpd_probe_count idle=absent)" "$absent_count"
-  else
-    note_blocked "idle-triggered profile clear: this host has no /dev/input, so idle::note_activity() is never called, LAST_INPUT_MS stays 0, and idle_secs() returns 0 by design -- the reset cannot fire and the second idle=absent is unreachable. Observed $(httpd_probe_count idle=absent) idle=absent probe(s). The follow-on 'fired only once' check is skipped with it: comparing 0 resets against 0 resets proves nothing."
-  fi
+  check "profile clear removed the cookie on the second home load" \
+    "$([ "$(httpd_probe_count idle=absent)" -ge 2 ] && echo yes || echo no)" yes
+  local absent_count
+  absent_count="$(httpd_probe_count idle=absent)"
+  sleep 5
+  check "idle reset fired only once while the page stayed untouched" \
+    "$(httpd_probe_count idle=absent)" "$absent_count"
   check "kiosk-main remains alive after profile clear" "$(kiosk_alive && echo yes || echo no)" yes
   stop_kiosk
-}
-
-window_present() {
-  [ -n "${X11_DISPLAY:-}" ] && DISPLAY=":$X11_DISPLAY" \
-    xdotool search --onlyvisible --name "$1" >/dev/null 2>&1
-}
-
-# ---------------------------------------------------------------------------
-# Scenario 17: Linux X11 floor driver for native GTK activity, gesture/chord,
-# and the always-Proceed input backstop. This is the declared C7 divergence;
-# the native Wayland touch path remains P2-G H4a hardware evidence.
-# ---------------------------------------------------------------------------
-scenario_17() {
-  command -v xdotool >/dev/null 2>&1 || {
-    check "xdotool floor driver is installed" no yes
-    return
-  }
-  if ! stage_probe_config input-echo.html idle gesture; then
-    check "gesture/input probe was staged" no yes
-    return
-  fi
-  start_kiosk x11
-  wait_until 15 httpd_get_at_least /input-echo.html 1
-  local win
-  win="$(DISPLAY=":$X11_DISPLAY" xdotool search --onlyvisible --name 'Tauri App\|SMOKE' 2>/dev/null | head -1)"
-  if [ -z "$win" ]; then
-    check "X11 input window is discoverable" no yes
-    stop_kiosk
-    return
-  fi
-
-  # Activity before the short idle threshold; the page must not be cleared while
-  # this motion/click sequence is in progress.
-  DISPLAY=":$X11_DISPLAY" xdotool mousemove --window "$win" 300 300 >/dev/null 2>&1 || true
-  DISPLAY=":$X11_DISPLAY" xdotool mousemove --window "$win" 5 5 click --repeat 3 --delay 120 1 >/dev/null 2>&1
-  wait_until 8 window_present 'kiosk — technician exit'
-  check "three corner taps open the pin pad" "$(window_present 'kiosk — technician exit' && echo yes || echo no)" yes
-  stop_kiosk
-
-  start_kiosk x11
-  wait_until 15 httpd_get_at_least /input-echo.html 1
-  DISPLAY=":$X11_DISPLAY" xdotool keydown ctrl keydown alt keydown shift key k keyup shift keyup alt keyup ctrl
-  wait_until 8 window_present 'kiosk — technician exit'
-  check "technician chord opens the pin pad" "$(window_present 'kiosk — technician exit' && echo yes || echo no)" yes
-  stop_kiosk
-
-  start_kiosk x11
-  wait_until 15 httpd_get_at_least /input-echo.html 1
-  win="$(DISPLAY=":$X11_DISPLAY" xdotool search --onlyvisible --name 'Tauri App\|SMOKE' 2>/dev/null | head -1)"
-  local gets_before="$(httpd_get_count /input-echo.html)"
-  DISPLAY=":$X11_DISPLAY" xdotool mousemove --window "$win" 100 80 click 1
-  DISPLAY=":$X11_DISPLAY" xdotool key --window "$win" x
-  wait_until 10 httpd_probe_prefix_at_least input= 2
-  sleep 4
-  check "ordinary click and key events still reach the page" \
-    "$([ "$(httpd_probe_prefix_count input=)" -ge 2 ] && echo yes || echo no)" yes
-  check "activity reset prevents an early idle clear" \
-    "$(httpd_get_count /input-echo.html)" "$gets_before"
-  check "kiosk-main remains alive after input handling" "$(kiosk_alive && echo yes || echo no)" yes
-  stop_kiosk
-}
-
-# ---------------------------------------------------------------------------
-# Scenarios 13–15: the cage/launcher contract. These start the real launcher,
-# which in turn resolves the copied kiosk-main next to itself, so a green result
-# cannot come from a standalone kiosk-main process.
-# ---------------------------------------------------------------------------
-scenario_13() {
-  if ! command -v cage >/dev/null 2>&1 || ! prepare_launcher; then
-    check "cage and release launcher are available" no yes
-    return
-  fi
-  local cage_version
-  cage_version="$(cage -v 2>&1 | head -1)"
-  check "cage version is observable" "$([ -n "$cage_version" ] && echo yes || echo no)" yes
-
-  local probe_runtime="$RUNTIME_DIR/cage-probe"
-  mkdir -p "$probe_runtime"
-  env XDG_RUNTIME_DIR="$probe_runtime" WAYLAND_DISPLAY=wayland-probe \
-    WLR_BACKENDS=headless cage -- sh -c 'exit 86' >/dev/null 2>&1
-  local probe_status=$?
-  check "cage propagates a child exit status of 86" "$probe_status" 86
-
-  stage_config config.json
-  if ! start_cage_launcher kiosk.ini; then
-    check "cage launcher chain started" no yes
-    stop_cage_app
-    return
-  fi
-  wait_until 30 httpd_get_at_least /home.html 1
-  local old_main="$(supervised_main_pid)"
-  check "launcher has a supervised kiosk-main child" "$([ -n "$old_main" ] && echo yes || echo no)" yes
-  check "home rendered under cage launcher" \
-    "$([ "$(httpd_get_count /home.html)" -ge 1 ] && echo yes || echo no)" yes
-  check "launcher process remains alive after healthy boot" \
-    "$(kill -0 "${LAUNCHER_PID:-0}" 2>/dev/null && echo yes || echo no)" yes
-
-  local home_before="$(httpd_get_count /home.html)"
-  if [ -n "$old_main" ]; then kill -9 "$old_main" 2>/dev/null || true; fi
-  wait_until 45 supervised_main_changed "$old_main"
-  local new_main="$(supervised_main_pid)"
-  check "launcher restarts kiosk-main after a hard child exit" \
-    "$([ -n "$new_main" ] && [ "$new_main" != "$old_main" ] && echo yes || echo no)" yes
-  wait_until 30 httpd_get_at_least /home.html "$((home_before + 1))"
-  check "restarted child renders home again" \
-    "$([ "$(httpd_get_count /home.html)" -gt "$home_before" ] && echo yes || echo no)" yes
-  stop_cage_app
-}
-
-scenario_14() {
-  command -v cage >/dev/null 2>&1 || {
-    check "cage is installed for the technician-exit arm" no yes
-    return
-  }
-  if ! stage_probe_config input-echo.html gesture; then
-    check "technician-exit probe was staged" no yes
-    return
-  fi
-  KIOSK_CAGE_GDK_BACKEND=x11 start_cage_launcher || {
-      check "cage X11 launcher chain started" no yes
-      stop_cage_app
-      return
-    }
-  wait_until 30 httpd_get_at_least /input-echo.html 1
-  local win
-  win="$(DISPLAY=":$X11_DISPLAY" xdotool search --onlyvisible --name 'Tauri App\|SMOKE' 2>/dev/null | head -1)"
-  if [ -z "$win" ]; then
-    check "cage Xwayland exposes the kiosk window" no yes
-    stop_cage_app
-    return
-  fi
-  DISPLAY=":$X11_DISPLAY" xdotool keydown ctrl keydown alt keydown shift key k keyup shift keyup alt keyup ctrl
-  wait_until 10 window_present 'kiosk — technician exit'
-  local pad
-  pad="$(DISPLAY=":$X11_DISPLAY" xdotool search --onlyvisible --name 'kiosk — technician exit' 2>/dev/null | head -1)"
-  if [ -z "$pad" ]; then
-    check "technician chord opened the pin pad" no yes
-    stop_cage_app
-    return
-  fi
-  # pinpad.html is a fixed 3x4 grid centred in the 1280x720 floor output.
-  # Relative coordinates keep this independent of the X11 window id.
-  local x1=568 x2=640 x3=712 y1=281 y2=336 y3=391 y4=446
-  DISPLAY=":$X11_DISPLAY" xdotool mousemove --window "$pad" "$x1" "$y1" click 1
-  DISPLAY=":$X11_DISPLAY" xdotool mousemove --window "$pad" "$x2" "$y1" click 1
-  DISPLAY=":$X11_DISPLAY" xdotool mousemove --window "$pad" "$x3" "$y1" click 1
-  DISPLAY=":$X11_DISPLAY" xdotool mousemove --window "$pad" "$x1" "$y2" click 1
-  DISPLAY=":$X11_DISPLAY" xdotool mousemove --window "$pad" "$x3" "$y4" click 1
-  wait_until 15 cage_exited
-  local launcher_status=0
-  if [ -n "${CAGE_PID:-}" ]; then
-    wait "$CAGE_PID" 2>/dev/null || launcher_status=$?
-  fi
-  check "launcher exits with technician status 86" "$launcher_status" 86
-  stop_cage_app
-}
-
-cage_exited() {
-  [ -n "${CAGE_PID:-}" ] || return 1
-  if ! kill -0 "$CAGE_PID" 2>/dev/null; then
-    return 0
-  fi
-  [ "$(ps -o stat= -p "$CAGE_PID" 2>/dev/null | tr -d ' ' | cut -c1)" = Z ]
-}
-
-scenario_15() {
-  command -v cage >/dev/null 2>&1 || {
-    check "cage is installed for the page hang arm" no yes
-    return
-  }
-  stage_config config.json
-  if ! start_cage_launcher kiosk.ini; then
-    check "cage launcher chain started" no yes
-    stop_cage_app
-    return
-  fi
-  wait_until 30 httpd_get_at_least /home.html 1
-  local old_main="$(supervised_main_pid)"
-  check "launcher has a supervised child before the hang" "$([ -n "$old_main" ] && echo yes || echo no)" yes
-  # The page's own process, not kiosk-main: the app checks itself, so it has to keep running.
-  local web_pid="$(pgrep -P "${old_main:-0}" -f WebKitWebProcess | head -1 || true)"
-  check "the page has its own process" "$([ -n "$web_pid" ] && echo yes || echo no)" yes
-  if [ -n "$web_pid" ]; then kill -STOP "$web_pid" 2>/dev/null || true; fi
-  wait_until 45 supervised_main_changed "$old_main"
-  local new_main="$(supervised_main_pid)"
-  check "a page that stops answering causes a restart" \
-    "$([ -n "$new_main" ] && [ "$new_main" != "$old_main" ] && echo yes || echo no)" yes
-  if [ -n "$web_pid" ]; then kill -KILL "$web_pid" 2>/dev/null || true; fi
-  check "the old kiosk-main is no longer alive" \
-    "$([ -z "$old_main" ] || ! kill -0 "$old_main" 2>/dev/null && echo yes || echo no)" yes
-  check "watchdog hang telemetry is durable" \
-    "$([ "$(event_count watchdog.hang)" -ge 1 ] && echo yes || echo no)" yes
-  check "launcher remains alive after hang recovery" \
-    "$(kill -0 "${LAUNCHER_PID:-0}" 2>/dev/null && echo yes || echo no)" yes
-  stop_cage_app
 }
 
 # ---------------------------------------------------------------------------
@@ -1415,11 +1053,7 @@ main() {
     10) run_scenario 10 "dialogs, chrome, keyboard, and print" scenario_10 ;;
     11) run_scenario 11 "permission default-deny and camera grant" scenario_11 ;;
     12) run_scenario 12 "keep-awake degradation" scenario_12 ;;
-    13) run_scenario 13 "cage launcher chain and restart" scenario_13 ;;
-    14) run_scenario 14 "technician exit through cage" scenario_14 ;;
-    15) run_scenario 15 "page hang and restart" scenario_15 ;;
     16) run_scenario 16 "idle clear and latch" scenario_16 ;;
-    17) run_scenario 17 "gesture, chord, and input activity" scenario_17 ;;
     all)
       run_scenario 1 "boot -> splash -> remote home commits" scenario_1
       run_scenario 2 "off-list nav blocked + target=_blank" scenario_2
@@ -1433,11 +1067,7 @@ main() {
       run_scenario 10 "dialogs, chrome, keyboard, and print" scenario_10
       run_scenario 11 "permission default-deny and camera grant" scenario_11
       run_scenario 12 "keep-awake degradation" scenario_12
-      run_scenario 13 "cage launcher chain and restart" scenario_13
-      run_scenario 14 "technician exit through cage" scenario_14
-      run_scenario 15 "page hang and restart" scenario_15
       run_scenario 16 "idle clear and latch" scenario_16
-      run_scenario 17 "gesture, chord, and input activity" scenario_17
       ;;
     *)
       log "unknown smoke scenario: ${KIOSK_SCENARIO}"

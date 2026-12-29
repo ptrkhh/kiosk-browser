@@ -36,23 +36,18 @@ pub fn idle_secs_from_ticks(now_tick_ms32: u32, last_input_tick_ms32: u32) -> u6
     (now_tick_ms32.wrapping_sub(last_input_tick_ms32) / 1000) as u64
 }
 
-#[cfg(windows)]
+/// `reset`: `content.idle_reset_seconds`. `screensaver`: `display.screensaver_seconds`, which has
+/// no latch: the state machine ignores a screen saver that is already on, and needs the repeat
+/// to start it again after a lost connection. Zero turns either off.
 pub async fn run(
-    threshold: u64,
-    tx: tokio::sync::mpsc::Sender<AppEvent>,
-    cancel: tokio_util::sync::CancellationToken,
-) {
-    windows_impl::run(threshold, tx, cancel).await;
-}
-
-#[cfg(not(windows))]
-pub async fn run(
-    threshold: u64,
+    reset: u64,
+    screensaver: u64,
     tx: tokio::sync::mpsc::Sender<AppEvent>,
     cancel: tokio_util::sync::CancellationToken,
 ) {
     // Idle time counts from app start: after a restart the profile still holds the last
     // visitor's session, and nobody may ever touch the screen.
+    #[cfg(not(windows))]
     note_activity();
     let mut already_fired = false;
     loop {
@@ -61,11 +56,14 @@ pub async fn run(
             _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
         }
         let secs = idle_secs();
-        if should_fire(secs, threshold, already_fired) {
+        if should_fire(secs, reset, already_fired) {
             let _ = tx.try_send(AppEvent::IdleExpired);
             already_fired = true;
-        } else if secs < threshold {
+        } else if secs < reset {
             already_fired = false;
+        }
+        if should_fire(secs, screensaver, false) {
+            let _ = tx.try_send(AppEvent::ScreensaverDue);
         }
     }
 }
@@ -88,50 +86,24 @@ fn idle_secs() -> u64 {
         .map_or(0, |last| last.elapsed().as_secs())
 }
 
+/// Seconds since the last system-wide keyboard/mouse input, via `GetLastInputInfo`
+/// (`dwTime` = 32-bit tick count at last input) and `GetTickCount` (32-bit current
+/// tick count) — same-width so [`idle_secs_from_ticks`]'s wrapping subtraction is
+/// correct across the ~49.7-day `DWORD` wraparound. Falls back to "not idle" (0) if
+/// the Win32 call fails, rather than risking a false idle-fire off garbage data.
 #[cfg(windows)]
-mod windows_impl {
-    use tokio::sync::mpsc;
-    use tokio_util::sync::CancellationToken;
+fn idle_secs() -> u64 {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
-    use super::{idle_secs_from_ticks, should_fire, AppEvent};
-
-    /// Seconds since the last system-wide keyboard/mouse input, via `GetLastInputInfo`
-    /// (`dwTime` = 32-bit tick count at last input) and `GetTickCount` (32-bit current
-    /// tick count) — same-width so [`idle_secs_from_ticks`]'s wrapping subtraction is
-    /// correct across the ~49.7-day `DWORD` wraparound. Falls back to "not idle" (0) if
-    /// the Win32 call fails, rather than risking a false idle-fire off garbage data.
-    fn idle_secs() -> u64 {
-        let mut info = LASTINPUTINFO {
-            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
-            dwTime: 0,
-        };
-        if unsafe { GetLastInputInfo(&mut info) }.as_bool() {
-            idle_secs_from_ticks(unsafe { GetTickCount() }, info.dwTime)
-        } else {
-            0
-        }
-    }
-
-    /// Polls once a second; on a fresh crossing sends `IdleExpired` and latches, and
-    /// clears the latch once activity brings idle time back under `threshold` — cancel-
-    /// aware so it never outlives shutdown.
-    pub async fn run(threshold: u64, tx: mpsc::Sender<AppEvent>, cancel: CancellationToken) {
-        let mut already_fired = false;
-        loop {
-            tokio::select! {
-                _ = cancel.cancelled() => break,
-                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
-            }
-            let secs = idle_secs();
-            if should_fire(secs, threshold, already_fired) {
-                let _ = tx.try_send(AppEvent::IdleExpired);
-                already_fired = true;
-            } else if secs < threshold {
-                already_fired = false;
-            }
-        }
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    if unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+        idle_secs_from_ticks(unsafe { GetTickCount() }, info.dwTime)
+    } else {
+        0
     }
 }
 
@@ -146,11 +118,17 @@ mod tests {
     async fn the_idle_reset_fires_without_any_input_since_start() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let cancel = tokio_util::sync::CancellationToken::new();
-        tokio::spawn(super::run(1, tx, cancel.clone()));
+        tokio::spawn(super::run(1, 2, tx, cancel.clone()));
 
-        let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await;
+        let mut next = async || {
+            let wait = std::time::Duration::from_secs(5);
+            tokio::time::timeout(wait, rx.recv()).await.unwrap()
+        };
+        assert_eq!(next().await, Some(super::AppEvent::IdleExpired));
+        // The screen saver repeats; the reset does not.
+        assert_eq!(next().await, Some(super::AppEvent::ScreensaverDue));
+        assert_eq!(next().await, Some(super::AppEvent::ScreensaverDue));
         cancel.cancel();
-        assert_eq!(event, Ok(Some(super::AppEvent::IdleExpired)));
     }
 
     #[test]

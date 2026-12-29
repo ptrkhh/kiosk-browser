@@ -44,6 +44,7 @@ use tokio_util::sync::CancellationToken;
 
 const WINDOW_LABEL: &str = "kiosk";
 const OFFLINE_VIDEO: &str = "kiosk-offline.mp4";
+const SCREENSAVER_VIDEO: &str = "kiosk-screensaver.mp4";
 
 /// The app origin for bundled pages. Windows/`wry` cannot navigate the top-level frame
 /// to a custom scheme, so Tauri serves bundled assets at an `http://` host there; on
@@ -69,6 +70,21 @@ fn event_channel(first: AppEvent) -> (mpsc::Sender<AppEvent>, mpsc::Receiver<App
 }
 
 #[cfg(test)]
+mod command_tests {
+    /// Tauri refuses a command that is missing in either list, and only the page notices.
+    #[test]
+    fn the_bundled_pages_may_use_every_command() {
+        for command in ["verify_pin", "media_error", "wake"] {
+            let build = include_str!("../build.rs");
+            assert!(build.contains(&format!("\"{command}\"")), "{command}");
+            let allowed = include_str!("../capabilities/default.json");
+            let permission = format!("\"allow-{}\"", command.replace('_', "-"));
+            assert!(allowed.contains(&permission), "{permission}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod event_channel_tests {
     use super::*;
 
@@ -88,17 +104,33 @@ fn bundled_url(page: &str) -> String {
     format!("{APP_ORIGIN}/{page}")
 }
 
-/// `offline.html`. On Linux it gets the video's `file://` address: WebKitGTK's player cannot
-/// read a custom scheme. `hardening::apply` lets the bundled pages, and only them, open files.
-fn offline_url(config_dir: &Path) -> String {
+/// `offline.html` with one of the two videos. On Linux it gets the video's `file://` address:
+/// WebKitGTK's player cannot read a custom scheme. `hardening::apply` lets the bundled pages,
+/// and only them, open files.
+fn video_url(config_dir: &Path, video: &str) -> String {
     let page = bundled_url("offline.html");
-    if cfg!(windows) {
-        return page;
-    }
-    match std::path::absolute(config_dir.join(OFFLINE_VIDEO)).map(tauri::Url::from_file_path) {
-        Ok(Ok(video)) => format!("{page}?video={}", url_encode(video.as_str())),
-        _ => page, // no video: the page stays black
-    }
+    let address = if cfg!(windows) {
+        format!("http://kioskasset.localhost/{video}")
+    } else {
+        match std::path::absolute(config_dir.join(video)).map(tauri::Url::from_file_path) {
+            Ok(Ok(file)) => file.into(),
+            _ => return page, // no video: the page stays black
+        }
+    };
+    // The screen saver ends at the first touch.
+    let wake = if video == SCREENSAVER_VIDEO {
+        "&wake"
+    } else {
+        ""
+    };
+    format!("{page}?video={}{wake}", url_encode(&address))
+}
+
+/// The page tells that somebody touched the screen saver. The touch itself never reaches the
+/// site, which opens afterwards.
+#[tauri::command]
+fn wake(tx: tauri::State<mpsc::Sender<AppEvent>>) {
+    let _ = tx.try_send(AppEvent::Touched);
 }
 
 /// Minimal query-string percent-encoding (P1-F1 Task 2: `safe.html`'s `?device=&err=`
@@ -158,9 +190,14 @@ mod offline_page_tests {
     #[test]
     fn the_offline_page_gets_the_video_as_a_file_address() {
         assert_eq!(
-            super::offline_url(std::path::Path::new("/etc/my kiosk")),
+            super::video_url(std::path::Path::new("/etc/my kiosk"), super::OFFLINE_VIDEO),
             "tauri://localhost/offline.html\
              ?video=file%3A%2F%2F%2Fetc%2Fmy%2520kiosk%2Fkiosk-offline.mp4"
+        );
+        assert_eq!(
+            super::video_url(std::path::Path::new("/k"), super::SCREENSAVER_VIDEO),
+            "tauri://localhost/offline.html\
+             ?video=file%3A%2F%2F%2Fk%2Fkiosk-screensaver.mp4&wake"
         );
     }
 
@@ -414,6 +451,7 @@ struct TauriSink {
     /// Whether the splash is the page on screen, from the webview's page-load events.
     splash_on_screen: watch::Receiver<bool>,
     offline_url: String,
+    screensaver_url: String,
 }
 
 impl TauriSink {
@@ -439,6 +477,7 @@ impl EffectSink for TauriSink {
             match target {
                 PageTarget::Remote(url) => self.navigate(&url),
                 PageTarget::Offline => self.navigate(&self.offline_url),
+                PageTarget::Screensaver => self.navigate(&self.screensaver_url),
                 PageTarget::Splash => self.navigate(&bundled_url("splash.html")),
             }
             return;
@@ -667,7 +706,23 @@ async fn main() {
     }
     // P1-D2c Task 3: emits `IdleExpired` UNCONDITIONALLY — the FSM (rule 9) already
     // no-ops it outside `Online`, so no state check belongs here too.
-    tokio::spawn(idle::run(idle_reset_seconds, tx.clone(), cancel.clone()));
+    let screensaver_seconds = match display.screensaver_seconds {
+        0 => 0,
+        _ if !config_dir.join(SCREENSAVER_VIDEO).is_file() => {
+            telem.config_warn(
+                "display.screensaver_seconds",
+                &format!("no {SCREENSAVER_VIDEO} next to kiosk.ini; no screen saver"),
+            );
+            0
+        }
+        seconds => seconds,
+    };
+    tokio::spawn(idle::run(
+        idle_reset_seconds,
+        screensaver_seconds,
+        tx.clone(),
+        cancel.clone(),
+    ));
 
     // P1-D2e Task 2: periodic `health.sample`. `resolve_data_dir()` is a pure
     // function of `%ProgramData%`, cheap to call again here — the `data_dir` bound
@@ -746,7 +801,8 @@ async fn main() {
 
     let windowed = args.windowed;
     let tx_setup = tx.clone();
-    let offline_url = offline_url(&config_dir);
+    let offline_url = video_url(&config_dir, OFFLINE_VIDEO);
+    let screensaver_url = video_url(&config_dir, SCREENSAVER_VIDEO);
     let telem_setup = telem.clone();
     let cancel_setup = cancel.clone();
     let nav_policy_setup = nav_policy.clone();
@@ -764,24 +820,23 @@ async fn main() {
     tauri::Builder::default()
         .manage(pinpad_state)
         .manage(telem.clone())
+        .manage(tx.clone())
         .invoke_handler(tauri::generate_handler![
             pinpad::verify_pin,
-            media::media_error
+            media::media_error,
+            wake
         ])
-        // Serve the runtime, user-replaceable `kiosk-offline.mp4` (spec §3.4: sits next
-        // to the binaries, NOT build-embedded) to the bundled offline.html at a fixed
-        // origin. A custom scheme rather than the built-in asset protocol because the
-        // latter's `scope` is static config and cannot cleanly cover a runtime install
-        // dir. Windows origin form is `http://<scheme>.localhost/<path>` (tauri
-        // 2.11.5 `Builder::register_uri_scheme_protocol` doc + `AppManager`'s own
-        // `tauri.localhost` derivation) → `http://kioskasset.localhost/kiosk-offline.mp4`.
-        // Linux does not use this: see `offline_url`.
+        // Serve the two videos (spec §3.4: they sit next to `kiosk.ini` and can be replaced) to
+        // the bundled offline.html at a fixed origin. A custom scheme rather than the built-in
+        // asset protocol because the latter's `scope` is static config and cannot cleanly cover
+        // a runtime install dir. Linux does not use this: see `video_url`.
         .register_uri_scheme_protocol("kioskasset", move |_ctx, req| {
+            let video = match req.uri().path().trim_start_matches('/') {
+                SCREENSAVER_VIDEO => SCREENSAVER_VIDEO,
+                _ => OFFLINE_VIDEO,
+            };
             let range = req.headers().get(tauri::http::header::RANGE);
-            media::offline_video(
-                &config_dir.join(OFFLINE_VIDEO),
-                range.and_then(|r| r.to_str().ok()),
-            )
+            media::video(&config_dir.join(video), range.and_then(|r| r.to_str().ok()))
         })
         .setup(move |app| {
             let mut builder = tauri::WebviewWindowBuilder::new(
@@ -949,7 +1004,12 @@ async fn main() {
             );
             shortcuts::install(&window, app.handle().clone(), exit_gesture_setup.clone());
             gesture::install(&window, app.handle().clone(), exit_gesture_setup.clone());
-            recovery::install(&window, telem_setup.clone(), nav_policy_setup.clone());
+            recovery::install(
+                &window,
+                tx_setup.clone(),
+                telem_setup.clone(),
+                nav_policy_setup.clone(),
+            );
 
             // focus.lost (spec §7): best-effort, not a security boundary — a kiosk
             // that gets alt-tabbed away logs it (spec taxonomy `focus.lost`, WARNING)
@@ -974,6 +1034,7 @@ async fn main() {
                 telem: telem_setup.clone(),
                 splash_on_screen,
                 offline_url,
+                screensaver_url,
             };
             // P1-F1 Task 2: `--safe` never drives the FSM (`AppState::Safe` has no
             // `Event` transitions in) or spawns the remote-content driver — it just

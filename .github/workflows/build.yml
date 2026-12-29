@@ -69,24 +69,11 @@ jobs:
         with:
           name: kiosk-deb-${{ github.sha }}
       - name: Install the package in a virtual PC and use it
-        env:
-          IMAGE: ${{ matrix.image }}
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -yq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils
-          sudo chmod 666 /dev/kvm
-          curl -fsSL -o ubuntu.img \
-            "https://cloud-images.ubuntu.com/releases/$IMAGE-server-cloudimg-amd64.img"
-          python3 packaging/linux/test-vm.py --image ubuntu.img --deb kiosk_*_amd64.deb --screens screens
-      - id: name
-        if: always()
-        run: echo "version=${IMAGE##*-}" >> "$GITHUB_OUTPUT"
-        env:
-          IMAGE: ${{ matrix.image }}
+        run: packaging/linux/test-vm.sh ${{ matrix.image }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: linux-pc-${{ steps.name.outputs.version }}-${{ github.sha }}
+          name: linux-pc-${{ strategy.job-index }}-${{ github.sha }}
           path: screens
 
   windows:

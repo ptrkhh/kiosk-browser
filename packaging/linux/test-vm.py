@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Install the package in a virtual Ubuntu PC and use the kiosk as a visitor and as staff would.
+With --soak it plays the offline video for that many minutes instead.
 
 Needs /dev/kvm, qemu-system-x86 and cloud-image-utils. Screenshots go to --screens.
 """
@@ -28,6 +29,7 @@ PAGE = """<!doctype html><meta name=viewport content="width=device-width">
 fetch('/loaded');
 field.oninput = () => fetch('/typed?' + encodeURIComponent(field.value));
 let told = false;
+setInterval(() => fetch('/hang').then(r => r.text()).then(now => { while (now); }), 1000);
 setInterval(() => {
   const key = [...document.querySelectorAll('#kiosk-osk button')].find(b => b.textContent === 'a');
   if (!key || told) return;
@@ -38,12 +40,18 @@ setInterval(() => {
 </script>"""
 
 hits = []
+hang = threading.Event()  # the page stops working at its next question
 
 
 class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        hits.append(urllib.parse.unquote(self.path))
         body = PAGE.encode() if self.path == "/" else b""
+        if self.path == "/hang":
+            if hang.is_set():
+                hang.clear()
+                body = b"1"
+        else:
+            hits.append(urllib.parse.unquote(self.path))
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
@@ -52,6 +60,12 @@ class Site(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def start_site():
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", SITE_PORT), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    return site
 
 
 def wait(what, check, seconds=120):
@@ -89,7 +103,7 @@ class Pc:
                 "-drive", f"file={work}/seed.img,if=virtio,format=raw",
                 "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22",
                 "-device", f"virtio-vga,xres={WIDTH},yres={HEIGHT}",
-                "-device", "virtio-multitouch-pci", "-device", "virtio-keyboard-pci",
+                "-device", "virtio-multitouch-pci", "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci",
                 "-display", "none", "-serial", f"file:{screens}/console.txt",
                 "-qmp", f"unix:{work}/qmp,server=on,wait=off",
             ]
@@ -160,6 +174,17 @@ class Pc:
         self.qmp("input-send-event", events=[contact("end", tracking=-1), pressed(False)])
         time.sleep(0.15)
 
+    def right_click(self, x, y):
+        button = lambda down: {"type": "btn", "data": {"button": "right", "down": down}}
+        position = {"x": x * 32767 // WIDTH, "y": y * 32767 // HEIGHT}
+        self.qmp("input-send-event", events=[
+            {"type": "abs", "data": {"axis": a, "value": v}} for a, v in position.items()])
+        self.qmp("input-send-event", events=[button(True)])
+        self.qmp("input-send-event", events=[button(False)])
+
+    def keys(self, *names):
+        self.qmp("send-key", keys=[{"type": "qcode", "data": name} for name in names])
+
     def screen(self, name):
         """Save the screen and return a function that gives the colour of a point."""
         picture = self.work / "screen.ppm"
@@ -181,6 +206,23 @@ def is_green(colour):
     return all(abs(a - b) < 12 for a, b in zip(colour, GREEN))
 
 
+def average(pc, name):
+    """The average colour of the screen."""
+    at = pc.screen(name)
+    points = [at(x, y) for x in range(20, WIDTH, 60) for y in range(20, HEIGHT, 60)]
+    return [sum(channel) / len(points) for channel in zip(*points)]
+
+
+def is_screensaver(colour):  # purple
+    red, green, blue = colour
+    return red > green + 3 and blue > green + 3
+
+
+def is_offline_video(colour):  # blue
+    red, green, blue = colour
+    return blue > green + 3 > red + 6
+
+
 def opens(pc, what, action, screen):
     """`action` must make the kiosk open the site and show it."""
     hits.clear()
@@ -195,15 +237,18 @@ def main():
     parser.add_argument("--image", type=pathlib.Path, required=True)
     parser.add_argument("--deb", type=pathlib.Path, required=True)
     parser.add_argument("--screens", type=pathlib.Path, required=True)
+    parser.add_argument("--soak", type=int, metavar="MINUTES")
     args = parser.parse_args()
     args.screens.mkdir(parents=True, exist_ok=True)
-    site = http.server.ThreadingHTTPServer(("127.0.0.1", SITE_PORT), Site)
-    threading.Thread(target=site.serve_forever, daemon=True).start()
 
     with tempfile.TemporaryDirectory() as work:
         pc = Pc(pathlib.Path(work), args.image, args.screens)
         try:
-            use(pc, args.deb)
+            install(pc, args.deb)
+            if args.soak:
+                soak(pc, args.soak)
+            else:
+                use(pc, args.deb)
         except BaseException:
             pc.screen("failed")
             subprocess.run(["ssh", "-i", pc.work / "key", "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no",
@@ -217,7 +262,7 @@ def main():
     print("PASSED")
 
 
-def use(pc, deb):
+def install(pc, deb):
     wait("Ubuntu started", lambda: pc.run("cloud-init status --wait || true", check=False), 300)
     print(pc.run(". /etc/os-release; echo $PRETTY_NAME; uname -r"), flush=True)
     pc.copy(deb, HERE / "container-assertions.sh")
@@ -237,6 +282,39 @@ def use(pc, deb):
     pc.run(guide("1. Settings", 1).replace("4291", "1234"))
     pc.run(guide("2. Sleep and updates"))
     pc.run(guide("4. Screen and log-in"))
+
+
+def soak(pc, minutes):
+    """No site, so the offline video plays all the time."""
+    pc.restart()
+    wait("the offline video plays", lambda: is_offline_video(average(pc, "start")), 300)
+    # The program and its web processes, in MB.
+    memory = "ps -eo rss=,comm= | awk '/kiosk-main|WebKit/ {sum += $1} END {print int(sum / 1024)}'"
+    pid = pc.run("pgrep -x kiosk-main")
+    used = []
+    for minute in range(minutes):
+        time.sleep(56)
+        before = average(pc, "now")
+        if not is_offline_video(before):
+            # Every 5 minutes the kiosk tries the site. Then the video starts again, after a moment of black.
+            time.sleep(3)
+            before = average(pc, "now")
+        assert is_offline_video(before), f"something else plays after {minute} minutes"
+        time.sleep(2)
+        assert average(pc, "now") != before, f"the video stands still after {minute} minutes"
+        assert pc.run("pgrep -x kiosk-main") == pid, f"the app restarted after {minute} minutes"
+        used.append(int(pc.run(memory)))
+        (pc.screens / "memory.txt").write_text("\n".join(map(str, used)))
+    errors = pc.run("grep -rh media.error /var/lib/kiosk/spool || true")
+    assert not errors, errors
+    quarter = len(used) // 4
+    first, last = (sorted(part)[len(part) // 2] for part in (used[quarter : 2 * quarter], used[-quarter:]))
+    print(f"memory: {first} MB in the second quarter, {last} MB in the last", flush=True)
+    assert last < first * 1.1 + 20, "the memory grows"
+
+
+def use(pc, deb):
+    site = start_site()
     opens(pc, "after a restart of the PC", pc.restart, "1-start")
     assert pc.run("systemctl is-active gdm3 || true") == "inactive", "Ubuntu Desktop's log-in screen runs"
 
@@ -247,18 +325,66 @@ def use(pc, deb):
     pc.touch(int(x), int(y))
     wait("the keyboard types into the page", lambda: "/typed?a" in hits, 15)
 
+    pc.right_click(640, 420)  # above the keyboard
+    time.sleep(1)
+    at = pc.screen("2-right-click")
+    assert all(is_green(at(640 + x, 420 + y)) for x in (-60, 60) for y in (-40, 40)), "a menu opened"
+    print("ok: a right click opens no menu", flush=True)
+
     opens(pc, "after the app is killed", lambda: pc.run("pkill -9 -x kiosk-main"), "3-killed")
+    opens(pc, "after the page hangs", hang.set, "3-hung")
+    wait("nothing is left of the hung page", lambda: pc.run("pgrep -c WebKitWebProces || true") == "1", 30)
+
+    pc.keys("ctrl", "alt", "shift", "k")
+    wait("the staff shortcut opens the PIN pad", lambda: not is_green(pc.screen("3-shortcut")(640, 600)), 15)
+    pc.touch(60, 760)
+    wait("Back returns to the site", lambda: is_green(pc.screen("3-back")(640, 600)), 15)
+
+    config = "/etc/kiosk/kiosk-config.json"
+    pc.run(f"sed -i 's/\"screensaver_seconds\": 300/\"screensaver_seconds\": 15/' {config}")
+    opens(pc, "with a short time to the screen saver", lambda: pc.run("systemctl restart kiosk"), "4-restarted")
+    wait("the screen saver starts", lambda: is_screensaver(average(pc, "5-screensaver")), 60)
+    first = average(pc, "5-screensaver")
+    time.sleep(3)
+    assert average(pc, "5-screensaver") != first, "the screen saver does not move"
+    opens(pc, "after touching the screen saver", lambda: pc.touch(640, 230), "6-touched")
+    assert not [h for h in hits if h.startswith("/key?")], "the touch reached the site"
+
+    wait("the screen saver starts again", lambda: is_screensaver(average(pc, "6-again")), 60)
+    hits.clear()
+    pc.run("pkill -9 WebKitWebProces")
+    wait("after a crash during the screen saver the kiosk opens the site", lambda: "/loaded" in hits, 60)
+    wait("and the screen saver comes back", lambda: is_screensaver(average(pc, "6-crashed")), 60)
+    for _ in range(7):
+        pc.touch(20, 20)
+    time.sleep(3)
+    pad = average(pc, "6-corner")
+    assert not (is_green(pad) or is_screensaver(pad)), "no PIN pad"
+    print("ok: seven taps on the screen saver open the PIN pad", flush=True)
+
+    site.shutdown()
+    site.server_close()
+    wait("without a connection the offline video plays", lambda: is_offline_video(average(pc, "7-offline")), 300)
+    first = average(pc, "7-offline")
+    time.sleep(3)
+    assert average(pc, "7-offline") != first, "the offline video does not move"
+    hits.clear()
+    start_site()
+    wait("when the connection is back the kiosk opens the site", lambda: "/loaded" in hits, 120)
+    wait("nobody is there, so the screen saver starts", lambda: is_screensaver(average(pc, "8-back")), 30)
+    opens(pc, "after touching it", lambda: pc.touch(640, 230), "8-touched")
+    pc.run(f"sed -i 's/\"screensaver_seconds\": 15/\"screensaver_seconds\": 300/' {config}")
 
     settings = "sha256sum /etc/kiosk/*"
     before = pc.run(settings)
     opens(pc, "after an update",
           lambda: pc.run(f"DEBIAN_FRONTEND=noninteractive apt-get install -yq --reinstall ./{deb.name}"),
-          "4-updated")
+          "9-updated")
     assert pc.run(settings) == before, "the update changed the settings"
 
     for _ in range(7):
         pc.touch(20, 20)
-    wait("seven taps open the PIN pad", lambda: not is_green(pc.screen("5-pin")(640, 600)), 15)
+    wait("seven taps open the PIN pad", lambda: not is_green(pc.screen("10-pin")(640, 600)), 15)
     time.sleep(1)
     for x, y in [(568, 320), (640, 320), (712, 320), (568, 379), (712, 497)]:  # 1 2 3 4 OK
         pc.touch(x, y)
@@ -268,12 +394,12 @@ def use(pc, deb):
     print("ok: the kiosk stays closed", flush=True)
     assert not pc.run("grep -rl egress.filter_absent /var/lib/kiosk/spool || true"), "nothing was blocked"
 
-    opens(pc, "started again", lambda: pc.run("systemctl start kiosk"), "6-started")
+    opens(pc, "started again", lambda: pc.run("systemctl start kiosk"), "11-started")
     pc.run("export DEBIAN_FRONTEND=noninteractive\n" + guide("3. An account of its own"))
     assert not pc.run("find /var/lib/kiosk ! -user kiosk"), "the account cannot change all of its files"
-    opens(pc, "with an account of its own", lambda: pc.run("systemctl start kiosk"), "6-own-account")
+    opens(pc, "with an account of its own", lambda: pc.run("systemctl start kiosk"), "11-own-account")
     assert pc.run("ps -o user= -C kiosk-main | sort -u") == "kiosk"
-    opens(pc, "after another restart", pc.restart, "7-own-account")
+    opens(pc, "after another restart", pc.restart, "12-own-account")
 
     pc.run("export DEBIAN_FRONTEND=noninteractive\n" + guide("6. Remove the kiosk"))
     assert not pc.run("systemctl cat kiosk", check=False), "the service is still there"

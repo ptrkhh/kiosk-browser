@@ -10,6 +10,8 @@
         height: 100%;
         background: #000;
         overflow: hidden;
+        cursor: none;
+        touch-action: none; /* a swipe ends the screen saver too */
       }
       video {
         position: absolute;
@@ -21,9 +23,8 @@
     </style>
   </head>
   <body>
-    <!-- kiosk-offline.mp4 is a runtime deployment asset placed next to kiosk.ini (spec
-         §3.4), NOT embedded in this bundle. On Windows kiosk-main's `kioskasset` custom
-         URI scheme serves it (http://<scheme>.localhost/<path>). -->
+    <!-- Plays kiosk-offline.mp4 or kiosk-screensaver.mp4, whichever file the app names in the
+         address. Both are next to kiosk.ini (spec §3.4), not in this bundle. -->
     <video
       id="offline-video"
       preload="auto"
@@ -86,11 +87,29 @@
         }
 
         watch(front);
-        // On Linux the app passes the file's own address: WebKitGTK's player cannot read
-        // a custom scheme, and it stops after a while when it gets a blob.
-        front.src =
-          new URLSearchParams(location.search).get("video") ||
-          "http://kioskasset.localhost/kiosk-offline.mp4";
+        // On Linux this is the file's own address: WebKitGTK's player cannot read a custom
+        // scheme, and it stops after a while when it gets a blob.
+        var params = new URLSearchParams(location.search);
+        front.src = params.get("video") || "";
+
+        // Screen saver: any touch, click or key ends it. At its end, not its start, so that
+        // nothing of it is left for the site that opens next.
+        if (params.has("wake")) {
+          // Once: every further one would start to load the site again. The site can lead back here.
+          var woken = false;
+          addEventListener("pageshow", function () {
+            woken = false;
+          });
+          ["pointerup", "keyup"].forEach(function (type) {
+            addEventListener(type, function (e) {
+              // Not for the staff's shortcut: home would replace the PIN pad.
+              var modifier = /^(Control|Alt|Shift|Meta)$/.test(e.key);
+              if (woken || modifier || e.ctrlKey || e.altKey) return;
+              woken = true;
+              window.__TAURI_INTERNALS__.invoke("wake");
+            });
+          });
+        }
 
         // Autoplay policy is satisfied by muted+playsinline, but honor the rejection.
         var p = front.play();

@@ -42,6 +42,8 @@ pub enum AppState {
     /// A profile clear is in flight after an idle reset; the site stays hidden until
     /// [`Event::ProfileCleared`] arrives (spec §3.5).
     Clearing,
+    /// Showing the screen saver: nobody has used the kiosk for a while.
+    Screensaver,
     /// Entered only out-of-band via `kiosk-main --safe`; **no** `Event` transitions into it.
     Safe,
 }
@@ -60,6 +62,15 @@ pub enum Event {
     IdleExpired,
     /// The async profile clear finished (Task 3, spec §3.5).
     ProfileCleared,
+    /// Nobody has used the kiosk for `display.screensaver_seconds`. Repeats until somebody does,
+    /// so the screen saver also comes back after a lost connection.
+    ScreensaverDue,
+    /// Somebody touched the screen saver.
+    Touched,
+    /// A page of the site is on the screen.
+    SiteShown,
+    /// The page's process ended, and the app opened the site again by itself.
+    PageDied,
 }
 
 /// A side effect for `kiosk-main` to execute. The FSM never acts (spec §4) — it only
@@ -70,6 +81,8 @@ pub enum Effect {
     Navigate(String),
     /// Display the offline video loop.
     ShowVideo,
+    /// Display the screen saver's video.
+    ShowScreensaver,
     /// Display the bundled boot splash.
     ShowSplash,
     /// Clear cookies/storage (and autofill/login stores if `full`).
@@ -95,6 +108,12 @@ pub struct Machine {
     /// An idle reset fired while the site was off screen, so its profile clear has not run.
     /// Every path back to `home` runs it first.
     clear_owed: bool,
+    /// The screen saver, not home, follows the profile clear that is running.
+    saver_next: bool,
+    /// The site is on the screen. While `Online` it may still be loading, or about to fail.
+    site_shown: bool,
+    /// What the prober said last.
+    link: Link,
 }
 
 impl Machine {
@@ -106,6 +125,9 @@ impl Machine {
             cfg,
             home: None,
             clear_owed: false,
+            saver_next: false,
+            site_shown: false,
+            link: Link::Online,
         }
     }
 
@@ -122,6 +144,9 @@ impl Machine {
         use AppState::*;
         use Event::*;
 
+        if let LinkChanged(link) = event {
+            self.link = link;
+        }
         match (&self.state, event) {
             // Rule 1 (+ its natural extensions): config resolved while we are NOT already
             // showing the site → navigate there. `Boot`/`ConfigLoad` are the first-config
@@ -166,7 +191,7 @@ impl Machine {
 
             // Rule 9 (idle reset while the site is off screen): keep the video up, but owe
             // the clear. Dropping it would bring home back with the old login.
-            (Offline, IdleExpired) => {
+            (Offline, IdleExpired | ScreensaverDue) => {
                 self.clear_owed = self.cfg.idle_clear;
                 Vec::new()
             }
@@ -177,6 +202,36 @@ impl Machine {
                 Some(url) => self.go_online(url),
                 None => Vec::new(),
             },
+
+            (Online { .. }, SiteShown) => {
+                self.site_shown = true;
+                Vec::new()
+            }
+
+            // A site that does not load must end in the offline video, not in "touch to start".
+            (Online { .. }, ScreensaverDue) if !self.site_shown => Vec::new(),
+            // Screen saver: the visitor's data goes first, as in rule 9.
+            (Online { .. }, ScreensaverDue) if self.cfg.idle_clear => {
+                self.saver_next = true;
+                self.clear_first()
+            }
+            (Online { .. }, ScreensaverDue) => self.show_screensaver(),
+            (Clearing, ScreensaverDue) => {
+                self.saver_next = true;
+                Vec::new()
+            }
+            (Clearing, ProfileCleared) if self.saver_next && self.link == Link::Offline => {
+                self.saver_next = false;
+                self.go_offline()
+            }
+            (Clearing, ProfileCleared) if self.saver_next => self.show_screensaver(),
+            // `Online`: somebody went back from the site to the screen saver's page.
+            (Screensaver, Touched | PageDied) | (Online { .. }, Touched) => match self.home.clone()
+            {
+                Some(url) => self.go_online(url),
+                None => Vec::new(),
+            },
+            (Screensaver, LinkChanged(Link::Offline)) => self.go_offline(),
 
             // Rule 9 (clear completed): show home NOW, over the freshly cleared profile. `home`
             // is always `Some` (it was on screen or about to be), but the machine stays total.
@@ -201,6 +256,7 @@ impl Machine {
         if self.clear_owed {
             return self.clear_first();
         }
+        self.site_shown = false;
         self.state = AppState::Online { url: url.clone() };
         vec![Effect::Navigate(url)]
     }
@@ -211,6 +267,12 @@ impl Machine {
         self.clear_owed = false;
         self.state = AppState::Clearing;
         vec![Effect::ShowSplash, Effect::ClearProfile { full: true }]
+    }
+
+    fn show_screensaver(&mut self) -> Vec<Effect> {
+        self.saver_next = false;
+        self.state = AppState::Screensaver;
+        vec![Effect::ShowScreensaver]
     }
 
     /// Transition to [`AppState::Offline`], emitting the offline-video effect. `home` is
@@ -688,5 +750,124 @@ mod tests {
             m.on(Event::LinkChanged(Link::Online)),
             vec![Effect::Navigate(HOME.to_string())]
         );
+    }
+
+    // ---- screen saver ---------------------------------------------------------------
+
+    fn online_with(cfg: MachineConfig) -> Machine {
+        let mut m = Machine::new(cfg);
+        m.on(Event::ConfigApplied { url: HOME.into() });
+        m.on(Event::SiteShown);
+        m
+    }
+
+    fn home() -> Vec<Effect> {
+        vec![Effect::Navigate(HOME.into())]
+    }
+
+    #[test]
+    fn the_screensaver_starts_after_the_data_is_deleted_and_a_touch_opens_home() {
+        let mut m = online_with(cfg());
+        assert_eq!(m.on(Event::ScreensaverDue), CLEAR);
+        assert_eq!(m.on(Event::ProfileCleared), [Effect::ShowScreensaver]);
+        assert_eq!(*m.state(), AppState::Screensaver);
+        assert_eq!(m.on(Event::Touched), home());
+    }
+
+    #[test]
+    fn without_clearing_the_screensaver_starts_at_once() {
+        let mut m = online_with(MachineConfig { idle_clear: false });
+        assert_eq!(m.on(Event::ScreensaverDue), [Effect::ShowScreensaver]);
+        assert_eq!(m.on(Event::Touched), home());
+    }
+
+    /// Both timers can be set to the same time.
+    #[test]
+    fn a_screensaver_due_during_an_idle_reset_follows_the_clear() {
+        let mut m = online_with(cfg());
+        m.on(Event::IdleExpired);
+        assert!(m.on(Event::ScreensaverDue).is_empty());
+        assert_eq!(m.on(Event::ProfileCleared), [Effect::ShowScreensaver]);
+    }
+
+    /// The timer reports every second, and the settings are applied again every few minutes.
+    #[test]
+    fn a_running_screensaver_is_left_alone() {
+        let mut m = online_with(MachineConfig { idle_clear: false });
+        m.on(Event::ScreensaverDue);
+        for event in [
+            Event::ScreensaverDue,
+            Event::IdleExpired,
+            Event::ConfigApplied { url: HOME.into() },
+            Event::LinkChanged(Link::Online),
+            Event::NavigationFailed,
+        ] {
+            assert!(m.on(event.clone()).is_empty(), "{event:?}");
+        }
+        assert_eq!(*m.state(), AppState::Screensaver);
+    }
+
+    #[test]
+    fn without_a_connection_the_offline_video_plays_instead() {
+        let mut m = online_with(MachineConfig { idle_clear: false });
+        m.on(Event::ScreensaverDue);
+        assert_eq!(m.on(Event::LinkChanged(Link::Offline)), [Effect::ShowVideo]);
+        assert!(m.on(Event::ScreensaverDue).is_empty());
+        assert_eq!(m.on(Event::LinkChanged(Link::Online)), home());
+        m.on(Event::SiteShown);
+        assert_eq!(m.on(Event::ScreensaverDue), [Effect::ShowScreensaver]);
+    }
+
+    /// The network is fine but the site is not: every retry is `Online` until it fails.
+    #[test]
+    fn the_screensaver_never_covers_a_site_that_does_not_load() {
+        let mut m = online_with(MachineConfig { idle_clear: false });
+        m.on(Event::NavigationFailed);
+        assert_eq!(m.on(home_applied()), home());
+        assert!(m.on(Event::ScreensaverDue).is_empty());
+        assert_eq!(m.on(Event::NavigationFailed), [Effect::ShowVideo]);
+    }
+
+    #[test]
+    fn a_connection_lost_while_clearing_leads_to_the_offline_video() {
+        let mut m = online_with(cfg());
+        m.on(Event::ScreensaverDue);
+        m.on(Event::LinkChanged(Link::Offline));
+        m.on(Event::ScreensaverDue);
+        assert_eq!(m.on(Event::ProfileCleared), [Effect::ShowVideo]);
+        assert_eq!(m.on(Event::LinkChanged(Link::Online)), home());
+    }
+
+    #[test]
+    fn a_screensaver_missed_while_offline_clears_before_home_returns() {
+        let mut m = online_with(cfg());
+        m.on(Event::LinkChanged(Link::Offline));
+        m.on(Event::ScreensaverDue);
+        assert_eq!(m.on(Event::LinkChanged(Link::Online)), CLEAR);
+        assert_eq!(m.on(Event::ProfileCleared), home());
+    }
+
+    /// The app has opened the site by itself already, and must know that.
+    #[test]
+    fn a_crash_ends_the_screensaver_and_nothing_else() {
+        let mut m = online_with(MachineConfig { idle_clear: false });
+        assert!(m.on(Event::PageDied).is_empty());
+        m.on(Event::ScreensaverDue);
+        assert_eq!(m.on(Event::PageDied), home());
+    }
+
+    /// Going back from the site shows the screen saver's page again.
+    #[test]
+    fn a_touch_on_a_screensaver_that_came_back_opens_home() {
+        let mut m = online_with(cfg());
+        assert_eq!(m.on(Event::Touched), home());
+    }
+
+    #[test]
+    fn a_touch_while_clearing_does_nothing() {
+        let mut m = online_with(cfg());
+        m.on(Event::ScreensaverDue);
+        assert!(m.on(Event::Touched).is_empty());
+        assert_eq!(*m.state(), AppState::Clearing);
     }
 }

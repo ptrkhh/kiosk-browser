@@ -6,10 +6,9 @@ supervised process's descendant working sets. When
 over the cap exit with code 80; the surviving launcher records the restart and
 restarts the app. A sample at or below the cap resets the consecutive run.
 
-After upgrading to an E4 build, use the fleet's one-week `webview_rss_mb` p99
-to choose a cap near twice that value within `[256, 8192]`, or set `0` to
-disable it. The Windows 18-W2 floor is a release gate. The tag workflow
-downloads the fresh successful endurance run's `windows-w2-*` artifact and
-runs `packaging/soak/check-w2-floor.sh`; a missing/malformed artifact or a
-floor at least 750 MB blocks the release. No W2 floor artifact is present in
-this workspace yet, so the current tree is not release-ready for E5.
+The default is 1500 MB. To choose your own, look at `webview_rss_mb` in the logs of a normal week and
+take about twice the highest value, from 256 to 8192; `0` turns the limit off.
+
+[`test-memory.ps1`](../../packaging/windows/test-memory.ps1) runs every night on Windows: a plain page
+must stay below half of the default, a page that keeps using more memory must cause a restart with
+code 80, and the nightly reload must free the memory without a restart.

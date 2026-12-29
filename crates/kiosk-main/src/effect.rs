@@ -14,6 +14,8 @@ pub enum PageTarget {
     Remote(String),
     /// The bundled offline-video page.
     Offline,
+    /// The same page with the screen saver's video.
+    Screensaver,
     /// The bundled boot splash.
     Splash,
 }
@@ -24,6 +26,7 @@ pub fn page_for(effect: &Effect) -> Option<PageTarget> {
     match effect {
         Effect::Navigate(u) => Some(PageTarget::Remote(u.clone())),
         Effect::ShowVideo => Some(PageTarget::Offline),
+        Effect::ShowScreensaver => Some(PageTarget::Screensaver),
         Effect::ShowSplash => Some(PageTarget::Splash),
         Effect::ClearProfile { .. } => None,
     }
@@ -44,6 +47,14 @@ mod tests {
     #[test]
     fn show_video_maps_to_offline() {
         assert_eq!(page_for(&Effect::ShowVideo), Some(PageTarget::Offline));
+    }
+
+    #[test]
+    fn show_screensaver_maps_to_the_screensaver() {
+        assert_eq!(
+            page_for(&Effect::ShowScreensaver),
+            Some(PageTarget::Screensaver)
+        );
     }
 
     #[test]
