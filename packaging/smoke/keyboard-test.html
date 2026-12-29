@@ -1,0 +1,73 @@
+<!doctype html>
+<!-- Checks keyboard.js in a real browser. CI opens it with headless Chrome and looks for PASS.
+     The script is loaded twice: as on Windows (touch only) and as on Linux (always). -->
+<meta charset="utf-8">
+<title>running</title>
+<form id="form"><input id="top"><input id="number" type="number"></form>
+<textarea id="area"></textarea>
+<button id="button">button</button>
+<input id="low" style="position:fixed;bottom:0;left:0">
+<pre id="result">running</pre>
+<script>
+  var failures = [];
+  function $(id) { return document.getElementById(id); }
+  function check(name, ok) { if (!ok) failures.push(name); }
+  function panel() { return $('kiosk-osk'); }
+  function tap(el, type) {
+    var options = { bubbles: true, cancelable: true, pointerType: type };
+    el.dispatchEvent(new PointerEvent('pointerdown', options));
+    if (document.activeElement !== el) { document.activeElement.blur(); el.focus(); }
+    el.dispatchEvent(new PointerEvent('click', options));
+  }
+  function key(name) {
+    var button = panel().querySelector('[aria-label="' + name + '"]');
+    button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'touch' }));
+  }
+  function run() {
+    tap($('top'), 'mouse');
+    check('touch only: a mouse click opens nothing', !panel());
+    tap($('top'), 'touch');
+    check('touch only: a touch opens it, also in a field that has the focus already', panel());
+    check('Windows is told to keep its own keyboard closed', $('top').inputMode === 'none');
+    tap($('button'), 'touch');
+    check('a touch elsewhere closes it', !panel());
+
+    tap($('top'), 'touch');
+    key('a'); key('shift'); key('b'); key('c'); key('backspace'); key('space');
+    check('typing: ' + $('top').value, $('top').value === 'aB ');
+    var enter = 0, submits = 0;
+    $('top').addEventListener('keydown', function (e) { if (e.key === 'Enter') enter += 1; });
+    $('form').addEventListener('submit', function (e) { e.preventDefault(); submits += 1; });
+    key('enter');
+    check('enter: one key press and one submit', enter === 1 && submits === 1);
+
+    tap($('area'), 'touch');
+    key('x'); key('enter'); key('y');
+    check('enter in a text box is a new line', $('area').value === 'x\ny');
+
+    tap($('number'), 'touch');
+    check('a number field starts with the numbers', panel().querySelector('[aria-label="7"]'));
+    key('1'); key('.'); key('5');
+    check('a number with a fraction: ' + $('number').value, $('number').value === '1.5');
+
+    check('a field at the top: keyboard at the bottom', panel().getBoundingClientRect().bottom === innerHeight);
+    tap($('low'), 'touch');
+    check('a field at the bottom: keyboard at the top', panel().getBoundingClientRect().top === 0);
+    document.activeElement.blur();
+  }
+  function load(next) {
+    var script = document.createElement('script');
+    script.src = '../../crates/kiosk-main/src/keyboard.js';
+    script.onload = next;
+    document.body.appendChild(script);
+  }
+  window.onerror = function (message) { $('result').textContent = 'FAIL\n' + message; };
+  var touchOnly = true;
+  load(function () {
+    run();
+    touchOnly = false;
+    tap($('top'), 'mouse');
+    check('always: a mouse click opens it', panel());
+    $('result').textContent = failures.length ? 'FAIL\n' + failures.join('\n') : 'PASS';
+  });
+</script>

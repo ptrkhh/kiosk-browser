@@ -26,6 +26,13 @@ jobs:
       - run: cargo test --workspace
       - name: Linux compile check (kiosk-main)
         run: cargo check -p kiosk-main
+      - name: On-screen keyboard in a real browser
+        run: |
+          google-chrome --headless --disable-gpu --allow-file-access-from-files \
+            --virtual-time-budget=3000 --dump-dom \
+            "file://$PWD/packaging/smoke/keyboard-test.html" > keyboard.html
+          sed -n '/<pre/,/<\/pre>/p' keyboard.html
+          grep -q '<pre id="result">PASS</pre>' keyboard.html
 
   build:
     uses: ./.github/workflows/build.yml

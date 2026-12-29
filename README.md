@@ -97,6 +97,11 @@ they go in `/etc/kiosk`.
 | `logging.level`, `logging.url_detail` | `"info"`, `"path"` | how much to log; `url_detail`: `"host"`, `"path"` or `"full"` |
 | `logging.spool_max_mb` | `50` | how much space the logs may use on the device; the oldest are deleted first |
 
+**Typing on a touch screen:** the kiosk has its own on-screen keyboard (English layout). On
+Windows it opens when a field is touched, never by a mouse click, so turn off
+[Windows' own keyboard](packaging/windows/README.md#touch-keyboard). On Linux it opens for every
+field. It does not open for fields inside a frame from another page.
+
 The files are not signed: whoever can change them decides what the kiosk shows. Make sure the
 kiosk account can read but not change them. The few settings that are not listed here, such as
 timings of the connection check, are in [`schema.rs`](crates/kiosk-core/src/config/schema.rs).

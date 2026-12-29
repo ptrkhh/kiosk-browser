@@ -1,7 +1,12 @@
 # Windows
 
-There is no installer. The kiosk is one folder; put it in `C:\Program Files\kiosk`, where the
-kiosk account can read it but not change it:
+There is no installer. `kiosk-windows-x64.zip` holds one folder, `kiosk`. Unpack it into
+`C:\Program Files`, so that the kiosk account can read `C:\Program Files\kiosk` but not change
+it, and set the address of your site in `kiosk.ini`. Then start `kiosk-launcher.exe`.
+
+The programs are not signed, so Windows may say **"Windows protected your PC"** the first time.
+Choose **More info**, then **Run anyway**, or run the setup script below, which marks the files as
+safe.
 
 | File | What it is |
 |---|---|
@@ -10,13 +15,14 @@ kiosk account can read it but not change it:
 | `kiosk.ini` | settings of this device: the address, its name, the staff PIN |
 | `kiosk-config.json` | settings of the site: allowed addresses, idle reset, and so on |
 | `kiosk-offline.mp4` | the video that plays while the site cannot be reached |
-| `kiosk-credential.json` | optional: a Google key, to send the logs to Google Cloud |
+| `kiosk-credential.json` | optional, not in the zip: a Google key, to send the logs to Google Cloud |
+| `kioskctl.exe` | makes the hash for the staff PIN: `kioskctl.exe hash-pin 4291` |
+| `setup.ps1`, `KioskLauncher.xml` | optional: start at sign-in, see below |
 
-Start from the files in [`dist-template`](../../dist-template). The
-[README](../../README.md#settings) explains the settings.
+The [project page](https://github.com/ptrkhh/kiosk-browser#settings) explains the settings.
+Restart the kiosk after a change.
 
-Build the two programs with `cargo build --release -p kiosk-main -p kiosk-launcher`. Only
-64-bit Intel and AMD PCs are supported. The kiosk needs Microsoft's WebView2 Runtime, which
+Only 64-bit Intel and AMD PCs are supported. The kiosk needs Microsoft's WebView2 Runtime, which
 is part of Windows 11; on Windows 10 install the
 [Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) first.
 
@@ -24,21 +30,30 @@ Lock the PC down with [`lockdown.md`](lockdown.md): the app alone does not make 
 
 ## Start at sign-in
 
-[`KioskLauncher.xml`](KioskLauncher.xml) is a Scheduled Task that starts the launcher when the
-kiosk account signs in. Run this as administrator, with the name of your account:
+`setup.ps1` is optional. It makes the kiosk start when the kiosk account signs in, and lets only
+that account and administrators open the logs. If there is a Google key in the folder, only the
+kiosk account and Windows itself can read it afterwards. Run it as administrator with the name of
+your account, and again after you add or replace a key:
 
 ```powershell
-$account = 'kiosk'
-$folder = 'C:\Program Files\kiosk'
-$sid = (Get-LocalUser -Name $account -ErrorAction Stop).SID.Value
-$xml = (Get-Content -Raw "$folder\KioskLauncher.xml").
-  Replace('__KIOSK_ACCOUNT_SID__', $sid).
-  Replace('__LAUNCHER_PATH__', "$folder\kiosk-launcher.exe")
-Register-ScheduledTask -TaskName KioskLauncher -Xml $xml -Force
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\kiosk\setup.ps1" -Account kiosk
 ```
 
-The task must not restart the launcher itself: the launcher does that, and a restart by
-Windows would undo the staff exit. Do not use the task together with Shell Launcher.
+Add `-NoAutoStart` if you use Shell Launcher, which starts the kiosk itself. `-Remove` instead
+stops the start at sign-in.
+
+## Touch keyboard
+
+The kiosk has its own on-screen keyboard. Turn off the one of Windows, or both can appear: sign in
+as the kiosk account and set **Settings > Time & language > Typing > Touch keyboard > Show the
+touch keyboard** to **Never**. On Windows 10 turn off **Settings > Devices > Typing > Show the touch
+keyboard when not in tablet mode and there's no keyboard attached**.
+
+## Update
+
+End the kiosk with the staff exit, copy `kiosk-main.exe` and `kiosk-launcher.exe` from the new zip
+over the old ones, and restart the PC. Do not unpack the whole zip over the folder: that would
+replace your settings.
 
 ## Logs
 

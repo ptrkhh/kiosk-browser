@@ -64,3 +64,25 @@ jobs:
             target/release/kiosk-launcher.exe
             target/release/examples/kioskctl.exe
           if-no-files-found: error
+      - name: Make the zip folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory kiosk | Out-Null
+          Copy-Item target/release/kiosk-main.exe, target/release/kiosk-launcher.exe,
+            target/release/examples/kioskctl.exe, dist-template/*, packaging/windows/setup.ps1,
+            packaging/windows/KioskLauncher.xml, packaging/windows/README.md,
+            packaging/windows/lockdown.md kiosk
+          Compress-Archive kiosk kiosk-windows-x64.zip
+      - name: Try the zip folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory screens | Out-Null
+          packaging/windows/test-zip.ps1 -Zip kiosk-windows-x64.zip -Screenshots screens
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kiosk-windows-zip-${{ github.sha }}
+          path: |
+            kiosk-windows-x64.zip
+            screens
+          if-no-files-found: error

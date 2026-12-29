@@ -1,11 +1,15 @@
 // Bundled document-start keyboard. It deliberately uses only DOM construction and
 // direct style/property writes: deployed pages cannot block it with a page CSP and
 // it has no external asset, font, inline handler, or data URI dependency.
+// `touchOnly` is set by inject.rs: a mouse click then opens nothing.
+// Tested by packaging/smoke/keyboard-test.html.
 (function () {
   var active = null;
   var panel = null;
   var shifted = false;
   var symbols = false;
+  var touched = false;
+  var draft = '';
 
   function isTextEntry(el) {
     if (!el || el.nodeType !== 1) return false;
@@ -34,19 +38,30 @@
     Object.getOwnPropertyDescriptor(type.prototype, 'value').set.call(el, value);
   }
 
-  function insertText(el, text) {
+  // A number field drops "1." on the way to "1.5", so its text is kept in `draft` and only
+  // written when it ends in a digit.
+  function text(el) {
+    return el.type === 'number' ? draft : String(el.value || '');
+  }
+
+  function setText(el, value, caret, data) {
+    draft = value;
+    if (el.type === 'number' && value && !/\d$/.test(value)) return;
+    setValue(el, value);
+    try { el.setSelectionRange(caret, caret); } catch (_) {}
+    dispatchInput(el, data);
+  }
+
+  function insertText(el, data) {
     if (el.isContentEditable) {
-      document.execCommand('insertText', false, text);
-      dispatchInput(el, text);
+      document.execCommand('insertText', false, data);
+      dispatchInput(el, data);
       return;
     }
-    var value = String(el.value || '');
+    var value = text(el);
     var start = typeof el.selectionStart === 'number' ? el.selectionStart : value.length;
     var end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
-    setValue(el, value.slice(0, start) + text + value.slice(end));
-    var caret = start + text.length;
-    try { el.setSelectionRange(caret, caret); } catch (_) {}
-    dispatchInput(el, text);
+    setText(el, value.slice(0, start) + data + value.slice(end), start + data.length, data);
   }
 
   function backspace(el) {
@@ -55,14 +70,32 @@
       dispatchInput(el, null);
       return;
     }
-    var value = String(el.value || '');
+    var value = text(el);
     var start = typeof el.selectionStart === 'number' ? el.selectionStart : value.length;
     var end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
     if (start === end && start > 0) start -= 1;
     if (start === end) return;
-    setValue(el, value.slice(0, start) + value.slice(end));
-    try { el.setSelectionRange(start, start); } catch (_) {}
-    dispatchInput(el, null);
+    setText(el, value.slice(0, start) + value.slice(end), start, null);
+  }
+
+  function pressEnter(el, type) {
+    return el.dispatchEvent(new KeyboardEvent(type, {
+      key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true
+    }));
+  }
+
+  function enter(el) {
+    if (pressEnter(el, 'keydown') && pressEnter(el, 'keypress')) {
+      if (el.tagName === 'TEXTAREA' || el.isContentEditable) {
+        insertText(el, '\n');
+      } else if (el.form) {
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        var submit = el.form.querySelector('button:not([type]),[type=submit],[type=image]');
+        if (submit) submit.click();
+        else el.form.requestSubmit();
+      }
+    }
+    pressEnter(el, 'keyup');
   }
 
   function hide() {
@@ -82,6 +115,7 @@
     if (key === 'shift') return shifted ? '⇧' : 'shift';
     if (key === 'symbols') return symbols ? 'abc' : '123';
     if (key === 'space') return 'space';
+    if (key === 'enter') return '⏎';
     return shifted && !symbols ? key.toUpperCase() : key;
   }
 
@@ -90,7 +124,8 @@
     button.type = 'button';
     button.textContent = keyLabel(key);
     button.setAttribute('aria-label', key);
-    button.style.cssText = 'min-width:38px;min-height:34px;margin:2px;padding:3px 7px;border:1px solid #777;border-radius:4px;background:#222;color:#fff;font:14px sans-serif;user-select:none;-webkit-user-select:none;touch-action:manipulation;';
+    var width = key === 'space' ? '30vw;max-width:360px' : '8vw;max-width:84px';
+    button.style.cssText = 'width:' + width + ';height:52px;margin:3px;padding:0;border:1px solid #777;border-radius:6px;background:#222;color:#fff;font:20px sans-serif;user-select:none;-webkit-user-select:none;touch-action:manipulation;';
     button.addEventListener('pointerdown', function (event) {
       event.preventDefault();
       if (!active) return;
@@ -100,6 +135,8 @@
         symbols = !symbols;
       } else if (key === 'backspace') {
         backspace(active);
+      } else if (key === 'enter') {
+        enter(active);
       } else if (key === 'space') {
         insertText(active, ' ');
       } else {
@@ -116,7 +153,7 @@
     if (!panel) return;
     while (panel.firstChild) panel.removeChild(panel.firstChild);
     var rows = symbols
-      ? ['1234567890', '-_=+[]{};:,.!?/@#$%&*()'.replace(/ /g, '')]
+      ? ['1234567890', '-_=+/#$%&*', '()!?:;,\'"\\', '[]{}<>|~^`']
       : ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
     rows.forEach(function (row) {
       var line = document.createElement('div');
@@ -126,27 +163,45 @@
     });
     var controls = document.createElement('div');
     controls.style.cssText = 'display:flex;justify-content:center;flex-wrap:wrap;';
-    controls.appendChild(makeKey('shift'));
-    controls.appendChild(makeKey('space'));
-    controls.appendChild(makeKey('backspace'));
-    controls.appendChild(makeKey('symbols'));
+    ['shift', 'symbols', '@', 'space', '.', 'backspace', 'enter'].forEach(function (key) {
+      controls.appendChild(makeKey(key));
+    });
     panel.appendChild(controls);
   }
 
   function show(el) {
     if (!isTextEntry(el)) return;
     active = el;
+    draft = String(el.value || '');
+    // Keeps the system's own on-screen keyboard closed.
+    el.inputMode = 'none';
     if (!panel) {
+      symbols = el.type === 'number' || el.type === 'tel';
       panel = document.createElement('div');
       panel.id = 'kiosk-osk';
       panel.setAttribute('role', 'group');
       panel.setAttribute('aria-label', 'On-screen keyboard');
-      panel.style.cssText = 'position:fixed;z-index:2147483647;left:0;right:0;bottom:0;padding:4px;background:rgba(0,0,0,.92);color:#fff;user-select:none;-webkit-user-select:none;';
+      panel.style.cssText = 'position:fixed;z-index:2147483647;left:0;right:0;padding:4px;background:rgba(0,0,0,.92);color:#fff;user-select:none;-webkit-user-select:none;';
+      // On the other half of the screen, so it never covers the field.
+      var box = el.getBoundingClientRect();
+      panel.style[box.top + box.height / 2 > innerHeight / 2 ? 'top' : 'bottom'] = '0';
+      // A press on the keyboard must not take the focus away from the field.
+      panel.addEventListener('mousedown', function (event) { event.preventDefault(); }, true);
       document.body.appendChild(panel);
     }
     rebuild();
   }
 
-  document.addEventListener('focusin', function (event) { show(event.target); }, true);
+  document.addEventListener('pointerdown', function (event) {
+    touched = event.pointerType !== 'mouse';
+  }, true);
+  document.addEventListener('focusin', function (event) {
+    if (!touchOnly || touched) show(event.target);
+  }, true);
+  // A field that already has the focus gets no focusin.
+  document.addEventListener('click', function (event) {
+    var field = document.activeElement;
+    if (!panel && field && field.contains(event.target) && (!touchOnly || touched)) show(field);
+  }, true);
   document.addEventListener('focusout', function () { hide(); }, true);
 }());
