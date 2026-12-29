@@ -4,8 +4,8 @@ Run it again after every change:
 
   powershell -ExecutionPolicy Bypass -File setup-usb.ps1 kiosk-android.apk FOLDER
 
-FOLDER has kiosk.ini and, if you use them, kiosk-config.json, kiosk-credential.json (the Google
-key), kiosk-offline.mp4 and kiosk-screensaver.mp4. Needs adb and a tablet with USB debugging on.
+FOLDER has kiosk.ini and, if you use them, kiosk-credential.json (the Google key), kiosk-offline.mp4
+and kiosk-screensaver.mp4. Needs adb and a tablet with USB debugging on.
 #>
 param([Parameter(Mandatory)][string]$Apk, [Parameter(Mandatory)][string]$Folder)
 if (-not (Test-Path -LiteralPath $Apk) -or -not (Test-Path -LiteralPath "$Folder\kiosk.ini")) {
@@ -34,7 +34,7 @@ if (-not (Test-Owner)) { $answer = adb shell "dpm set-device-owner $app/.AdminRe
 
 Invoke-Adb shell "rm -rf $temporary && mkdir -m 700 $temporary"
 try {
-    foreach ($name in 'kiosk.ini', 'kiosk-config.json', 'kiosk-credential.json', 'kiosk-offline.mp4', 'kiosk-screensaver.mp4') {
+    foreach ($name in 'kiosk.ini', 'kiosk-credential.json', 'kiosk-offline.mp4', 'kiosk-screensaver.mp4') {
         if (Test-Path -LiteralPath "$Folder\$name") {
             Invoke-Adb push "$Folder\$name" "$temporary/$name"
             $null = Invoke-Content "write --uri $door/$name < $temporary/$name"
@@ -49,7 +49,7 @@ try {
 $full = Test-Owner
 if (-not $full) {
     Invoke-Adb shell "cmd package set-home-activity $app/.MainActivity >/dev/null"
-    # The kiosk still gives the site only what content.permissions allows.
+    # The kiosk still gives the site only what kiosk.ini allows.
     foreach ($permission in 'CAMERA', 'RECORD_AUDIO', 'ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'ACCESS_LOCAL_NETWORK') {
         adb shell "pm grant $app android.permission.$permission >/dev/null 2>&1"
     }

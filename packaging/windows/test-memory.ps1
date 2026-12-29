@@ -22,11 +22,8 @@ function Get-PageLoads { @(Select-String -Path $serverLog -SimpleMatch "GET /$pa
 function Start-Kiosk([string]$Page, [hashtable]$Maintenance) {
     Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
     $script:page = $Page
-    @{
-        content = @{ url = "http://127.0.0.1:8099/$Page"; idle_reset_seconds = 0; clear_data_on_reset = $false }
-        logging = @{ health_sample_s = 10 }
-        maintenance = $Maintenance
-    } | ConvertTo-Json | Set-Content "$folder\kiosk-config.json"
+    $settings = @{ url = "http://127.0.0.1:8099/$Page"; idle_reset_seconds = 0; health_sample_s = 10 } + $Maintenance
+    $settings.GetEnumerator() | ForEach-Object { "$($_.Key) = $($_.Value)" } | Set-Content "$folder\kiosk.ini"
     $script:loads = Get-PageLoads
     $script:launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
     Check "$Page opens" (Wait-For 60 { (Get-PageLoads) -gt $script:loads })

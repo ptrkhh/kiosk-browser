@@ -2,13 +2,12 @@
 //!
 //! Without a `pin_hash` there is no way to the pad at all ([`effective_gesture`]).
 
-use kiosk_core::config::bootstrap::BootstrapExitGesture;
-use kiosk_core::config::schema::{ExitGesture, GestureRegion};
+use kiosk_core::config::schema::{GestureRegion, Input};
 
 /// A tap must land within this many ms of the *N-th-most-recent* tap to count
 /// toward the gesture (see `TapCounter`'s rolling, not first-tap-anchored, window).
 /// No spec value is pinned for this; 3s is a human-tappable window for the
-/// bootstrap default of 7 taps. ponytail: revisit if field feedback says operators
+/// default of 7 taps. ponytail: revisit if field feedback says operators
 /// need more/less time.
 pub const TAP_WINDOW_MS: i64 = 3000;
 
@@ -61,8 +60,7 @@ impl TapCounter {
     }
 }
 
-/// The exit gesture actually in force right now: remote `input.exit_gesture` wins,
-/// else the bootstrap `[exit_gesture]`, else disabled entirely (cfg-12).
+/// The staff exit that is switched on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectiveGesture {
     pub taps: u8,
@@ -70,57 +68,12 @@ pub struct EffectiveGesture {
     pub pin_hash: String,
 }
 
-/// Bootstrap's `[exit_gesture] region` is a free-form ini string (validated only at
-/// the point of use), not the typed `GestureRegion` `kiosk-config.json` gets — parsed
-/// here with the same default (`top-left`) `bootstrap.rs`'s own parser already
-/// falls back to when the key is absent, so an unrecognized value degrades to that
-/// default rather than panicking or silently disabling the whole gesture.
-fn parse_bootstrap_region(s: &str) -> GestureRegion {
-    match s {
-        "top-right" => GestureRegion::TopRight,
-        "bottom-left" => GestureRegion::BottomLeft,
-        "bottom-right" => GestureRegion::BottomRight,
-        "center" => GestureRegion::Center,
-        _ => GestureRegion::TopLeft,
-    }
-}
-
-/// Remote wins, else bootstrap, else `None` (gesture disabled — cfg-12, no
-/// fail-open). Never called with both `None` treated as "enabled with defaults":
-/// absence of configuration IS the disabled state.
-pub fn effective_gesture(
-    remote: Option<&ExitGesture>,
-    bootstrap: Option<&BootstrapExitGesture>,
-) -> Option<EffectiveGesture> {
-    if let Some(g) = remote {
-        // An empty/whitespace remote pin_hash is a misconfiguration, not a reason to
-        // fall through to bootstrap: cfg-12 says a source with no usable pin_hash
-        // DISABLES the gesture (→ None), logged — the pad must never open with an
-        // unverifiable hash. Remote-present still "wins" over bootstrap; it just wins
-        // by disabling.
-        if g.pin_hash.trim().is_empty() {
-            eprintln!(
-                "gesture: remote input.exit_gesture has an empty pin_hash (cfg-12: disabled)"
-            );
-            return None;
-        }
-        return Some(EffectiveGesture {
-            taps: g.taps,
-            region: g.region,
-            pin_hash: g.pin_hash.clone(),
-        });
-    }
-    let g = bootstrap?;
-    // Bootstrap's own parser already drops the section when pin_hash is absent, but an
-    // explicitly-empty value would still reach here — same cfg-12 rule applies.
-    if g.pin_hash.trim().is_empty() {
-        eprintln!("gesture: bootstrap [exit_gesture] has an empty pin_hash (cfg-12: disabled)");
-        return None;
-    }
+/// `None` without a `pin_hash`: then the kiosk has no exit (cfg-12, no fail-open).
+pub fn effective_gesture(input: &Input) -> Option<EffectiveGesture> {
     Some(EffectiveGesture {
-        taps: g.taps,
-        region: parse_bootstrap_region(&g.region),
-        pin_hash: g.pin_hash.clone(),
+        taps: input.exit_taps,
+        region: input.exit_corner,
+        pin_hash: input.pin_hash.clone()?,
     })
 }
 
@@ -294,98 +247,12 @@ mod tests {
         assert!(c.tap(2400), "3 taps within the rolling 1000ms window fire");
     }
 
-    // ---- effective_gesture --------------------------------------------------------
-
-    fn remote_gesture() -> ExitGesture {
-        ExitGesture {
-            taps: 5,
-            region: GestureRegion::BottomRight,
-            pin_hash: "$remote$".to_string(),
-            unknown: Default::default(),
-        }
-    }
-
-    fn bootstrap_gesture() -> BootstrapExitGesture {
-        BootstrapExitGesture {
-            pin_hash: "$bootstrap$".to_string(),
-            taps: 7,
-            region: "top-left".to_string(),
-        }
-    }
-
     #[test]
-    fn remote_present_wins_over_bootstrap() {
-        let g = effective_gesture(Some(&remote_gesture()), Some(&bootstrap_gesture())).unwrap();
-        assert_eq!(g.taps, 5);
-        assert_eq!(g.region, GestureRegion::BottomRight);
-        assert_eq!(g.pin_hash, "$remote$");
-    }
-
-    #[test]
-    fn only_bootstrap_present_is_used() {
-        let g = effective_gesture(None, Some(&bootstrap_gesture())).unwrap();
-        assert_eq!(g.taps, 7);
-        assert_eq!(g.region, GestureRegion::TopLeft);
-        assert_eq!(g.pin_hash, "$bootstrap$");
-    }
-
-    #[test]
-    fn neither_present_disables_the_gesture() {
-        assert!(effective_gesture(None, None).is_none());
-    }
-
-    #[test]
-    fn empty_remote_pin_hash_disables_the_gesture_and_does_not_fall_through() {
-        // cfg-12: a present-but-unusable pin_hash DISABLES the gesture (the pad must
-        // never open with an unverifiable hash), and remote-present must not fall
-        // through to bootstrap.
-        let empty = ExitGesture {
-            pin_hash: "  ".to_string(),
-            ..remote_gesture()
-        };
-        assert!(effective_gesture(Some(&empty), Some(&bootstrap_gesture())).is_none());
-    }
-
-    #[test]
-    fn empty_bootstrap_pin_hash_disables_the_gesture() {
-        let empty = BootstrapExitGesture {
-            pin_hash: "".to_string(),
-            ..bootstrap_gesture()
-        };
-        assert!(effective_gesture(None, Some(&empty)).is_none());
-    }
-
-    // ---- open_pin_pad's no-fail-open guard ----------------------------------------
-    // (the AppHandle/window-navigate path itself needs a live Tauri app, so only the
-    // None-guard's early-return is host-testable here; see the report for the
-    // Windows smoke steps covering the rest.)
-
-    #[test]
-    fn bootstrap_region_parses_the_kebab_case_ini_string() {
-        assert_eq!(
-            super::parse_bootstrap_region("top-left"),
-            GestureRegion::TopLeft
-        );
-        assert_eq!(
-            super::parse_bootstrap_region("top-right"),
-            GestureRegion::TopRight
-        );
-        assert_eq!(
-            super::parse_bootstrap_region("bottom-left"),
-            GestureRegion::BottomLeft
-        );
-        assert_eq!(
-            super::parse_bootstrap_region("bottom-right"),
-            GestureRegion::BottomRight
-        );
-        assert_eq!(
-            super::parse_bootstrap_region("center"),
-            GestureRegion::Center
-        );
-        assert_eq!(
-            super::parse_bootstrap_region("garbage"),
-            GestureRegion::TopLeft,
-            "unrecognized value degrades to the same default bootstrap.rs's own parser uses"
-        );
+    fn without_a_pin_there_is_no_exit() {
+        let mut input = Input::default();
+        assert_eq!(effective_gesture(&input), None);
+        input.pin_hash = Some("$h".into());
+        let gesture = effective_gesture(&input).unwrap();
+        assert_eq!((gesture.taps, gesture.region), (7, GestureRegion::TopLeft));
     }
 }

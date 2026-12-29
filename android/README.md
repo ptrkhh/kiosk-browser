@@ -11,8 +11,7 @@ view, so keep **Android System WebView** (or Chrome) up to date.
 Use the weak lock only for a trial or with staff nearby.
 
 Both ways need a folder with your settings: copy [`dist-template/`](../dist-template) and change
-`kiosk.ini` and `kiosk-config.json`. The [project page](../README.md#settings) explains them. For the
-staff exit you need a PIN hash: `kioskctl hash-pin 4291`; `kioskctl` is in the Windows zip and in the
+`kiosk.ini`. The [project page](../README.md#settings) explains it. For the staff exit you need a PIN hash: `kioskctl hash-pin 4291`; `kioskctl` is in the Windows zip and in the
 Ubuntu package (`/usr/lib/kiosk/kioskctl`).
 
 ## Full lock with USB

@@ -2,7 +2,7 @@
 //!
 //!   cargo run -p kiosk-core --example kioskctl -- hash-pin 4291
 //!
-//! Put the printed line in `kiosk.ini` under `[exit_gesture]`.
+//! Put the printed text in `kiosk.ini` as `pin_hash`.
 
 use argon2::password_hash::{PasswordHasher, SaltString};
 use argon2::Argon2;

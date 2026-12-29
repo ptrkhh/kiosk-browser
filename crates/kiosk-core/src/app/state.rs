@@ -482,7 +482,7 @@ mod tests {
         );
     }
 
-    // RT-04 / OD-6 — the url-change gap: an applied config that CHANGES content.url while
+    // RT-04 / OD-6 — the url-change gap: an applied config that CHANGES url while
     // Online must navigate to the new url and refresh home. Goes RED against HEAD's
     // always-ignore behaviour (deviation D2), which is the whole point of this fix.
     #[test]
@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(
             fx,
             vec![Effect::Navigate(HOME2.to_string())],
-            "a changed content.url while Online must navigate to it (RT-04)"
+            "a changed url while Online must navigate to it (RT-04)"
         );
         assert_eq!(
             m.state(),

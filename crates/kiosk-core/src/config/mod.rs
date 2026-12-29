@@ -1,220 +1,300 @@
-//! Configuration subsystem (spec §5): `kiosk.ini` plus the optional `kiosk-config.json`
-//! next to it. Both are read once, at start.
+//! The settings (spec §5): `kiosk.ini`, read once at start.
 
-pub mod bootstrap;
 pub mod schema;
 pub mod validate;
 
-use crate::error::ConfigError;
-use crate::identity::{expand_device_id_template, is_opaque_guid};
-use schema::RemoteConfig;
+use std::collections::HashSet;
 
-pub struct ConfigManager {
-    bootstrap: bootstrap::BootstrapConfig,
-    device_id: String,
-    current: RemoteConfig,
+use serde_json::Value;
+
+use crate::error::FieldError;
+use schema::Settings;
+
+pub struct Parsed {
+    /// Every setting without an error; the others keep their default. With an error the site must
+    /// not open, but the safe page still needs the device's name, the logs and the staff exit.
+    pub settings: Settings,
+    pub errors: Vec<FieldError>,
+    pub warnings: Vec<String>,
 }
 
-impl ConfigManager {
-    /// `local`: the bytes of `kiosk-config.json`, or `None` when the folder has none; the
-    /// kiosk then runs with the defaults and the `[bootstrap]` url. A file that is there but
-    /// wrong is an error, never a fallback: the defaults are not the rules it asks for.
-    /// Also returns the warnings to log.
-    pub fn load(
-        bootstrap: bootstrap::BootstrapConfig,
-        device_id: String,
-        local: Option<&[u8]>,
-    ) -> Result<(ConfigManager, Vec<String>), ConfigError> {
-        let mut current = match local {
-            None => RemoteConfig::default(),
-            Some(bytes) => {
-                // Notepad can put a byte order mark in front.
-                let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-                serde_json::from_slice(bytes).map_err(|e| ConfigError::Parse(e.to_string()))?
-            }
+/// One `name = value` per line. `;` and `#` start a comment, and a `[heading]` has no meaning: it
+/// only groups lines for the reader. An empty value is the default.
+pub fn parse(text: &str) -> Parsed {
+    // The defaults also say which names there are, and what kind of value each has.
+    let defaults = match serde_json::to_value(Settings::default()) {
+        Ok(Value::Object(defaults)) => defaults,
+        other => unreachable!("settings are an object, not {other:?}"),
+    };
+    let read = |values| serde_json::from_value::<Settings>(Value::Object(values));
+    let mut values = defaults.clone();
+    let mut names = HashSet::new();
+    let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+
+    // Notepad can put a byte order mark in front.
+    for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let line = without_comment(line);
+        if line.is_empty() || line.starts_with('[') {
+            continue;
+        }
+        // Errors about a line do not quote it: it can be the one with the PIN's hash.
+        let Some((name, text)) = line.split_once('=') else {
+            let line = format!("line {}", index + 1);
+            errors.push(FieldError::new(line, "is not `name = value`", ""));
+            continue;
         };
-        let mut warnings = validate::validate(&current)?;
-        validate::clamp_effective(&mut current);
-        warnings.extend(Self::identity_warnings(&current, &device_id));
-        let manager = ConfigManager {
-            bootstrap,
-            device_id,
-            current,
+        let (name, text) = (name.trim(), without_quotes(text.trim()));
+        let Some(default) = defaults.get(name) else {
+            warnings.push(format!("unknown setting {name} (ignored)"));
+            continue;
         };
-        if manager.current.content.url.is_some() {
-            validate::web_address("content.url", &manager.home_url())
-                .map_err(|e| ConfigError::Invalid { errors: vec![e] })?;
+        if !names.insert(name) {
+            errors.push(FieldError::new(name, "is in the file twice", ""));
+            continue;
         }
-        Ok((manager, warnings))
-    }
-
-    /// The URL to navigate to: `content.url` with `{device_id}` expanded, or the
-    /// `[bootstrap]` url when the config supplies none (spec cfg-05).
-    pub fn home_url(&self) -> String {
-        match self.current.content.url.as_deref() {
-            Some(url) => expand_device_id_template(url, &self.device_id),
-            None => self.bootstrap.bootstrap_url.clone(),
+        if text.is_empty() {
+            continue;
+        }
+        let value = value_like(default, text).and_then(|value| {
+            let mut values = values.clone();
+            values.insert(name.to_string(), value);
+            read(values.clone()).map_err(|e| e.to_string())?;
+            Ok(values)
+        });
+        match value {
+            Ok(with_it) => values = with_it,
+            Err(reason) => errors.push(FieldError::new(name, reason, text)),
         }
     }
 
-    pub fn current(&self) -> &RemoteConfig {
-        &self.current
+    let known = "every value was read before";
+    let out_of_range = validate::validate(&read(values.clone()).expect(known));
+    for error in &out_of_range {
+        values.insert(error.field.clone(), defaults[&error.field].clone());
     }
-
-    /// The operator's own label for this version of the file. It only shows up in the logs.
-    pub fn revision(&self) -> Option<i64> {
-        self.current.revision
+    errors.extend(out_of_range);
+    Parsed {
+        settings: read(values).expect(known),
+        errors,
+        warnings,
     }
+}
 
-    pub fn device_id(&self) -> &str {
-        &self.device_id
-    }
-
-    pub fn bootstrap(&self) -> &bootstrap::BootstrapConfig {
-        &self.bootstrap
-    }
-
-    /// cfg-09: templating with an opaque machine GUID makes fleet triage painful.
-    fn identity_warnings(config: &RemoteConfig, device_id: &str) -> Vec<String> {
-        let mut w = Vec::new();
-        let uses_template = config
-            .content
-            .url
-            .as_deref()
-            .is_some_and(|u| u.contains("{device_id}"));
-        if uses_template && is_opaque_guid(device_id) {
-            w.push(format!(
-                "content.url uses {{device_id}} but it resolves to an opaque GUID ({device_id}) \
-                 — set [kiosk] device_id to a human-readable name"
-            ));
+/// `text` as the kind of value that `default` is.
+fn value_like(default: &Value, text: &str) -> Result<Value, String> {
+    match default {
+        Value::Bool(_) => match text.to_ascii_lowercase().as_str() {
+            "true" | "yes" | "1" => Ok(Value::from(true)),
+            "false" | "no" | "0" => Ok(Value::from(false)),
+            _ => Err("must be true or false".into()),
+        },
+        Value::Number(n) if n.is_f64() => match text.parse::<f64>() {
+            Ok(number) if number.is_finite() => Ok(Value::from(number)),
+            _ => Err("must be a number, such as 1.5".into()),
+        },
+        Value::Number(_) => match text.parse::<u64>() {
+            Ok(number) => Ok(Value::from(number)),
+            Err(_) => Err("must be a whole number".into()),
+        },
+        Value::Array(_) => {
+            let items = text.split(|c: char| c == ',' || c.is_whitespace());
+            Ok(items.filter(|item| !item.is_empty()).collect())
         }
-        w
+        _ => Ok(Value::from(text)),
     }
+}
+
+/// `;` and `#` only start a comment at the start of the line or after a space. Inside a word they
+/// belong to the value: `https://app.example.com/#/kiosk`.
+fn without_comment(line: &str) -> &str {
+    let mut after_space = true;
+    for (i, c) in line.char_indices() {
+        if after_space && matches!(c, ';' | '#') {
+            return line[..i].trim();
+        }
+        after_space = c.is_whitespace();
+    }
+    line.trim()
+}
+
+fn without_quotes(value: &str) -> &str {
+    let inside = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+    inside.unwrap_or(value)
 }
 
 #[cfg(test)]
-mod manager_tests {
+mod tests {
+    use super::schema::{GestureRegion, UrlDetail};
     use super::*;
 
-    fn bootstrap() -> bootstrap::BootstrapConfig {
-        bootstrap::BootstrapConfig::parse(
-            "[kiosk]\nconfig_url = https://example.com/c.json\nsite = hq\nproject_id = proj\n\
-             credential = cred.json\n[bootstrap]\nurl = https://boot.example.com/\n",
-        )
-        .unwrap()
+    fn good(text: &str) -> Settings {
+        let parsed = parse(text);
+        assert_eq!(parsed.errors, [], "{text}");
+        assert_eq!(parsed.warnings, Vec::<String>::new(), "{text}");
+        parsed.settings
     }
 
-    fn load(file: Option<&[u8]>) -> Result<(ConfigManager, Vec<String>), ConfigError> {
-        ConfigManager::load(bootstrap(), "lobby-01".to_string(), file)
-    }
-
-    #[test]
-    fn no_file_uses_the_bootstrap_url() {
-        let (m, warnings) = load(None).unwrap();
-        assert_eq!(m.home_url(), "https://boot.example.com/");
-        assert_eq!(m.revision(), None);
-        assert!(warnings.is_empty(), "got {warnings:?}");
+    /// The names of the settings with an error.
+    fn wrong(text: &str) -> Vec<String> {
+        parse(text).errors.into_iter().map(|e| e.field).collect()
     }
 
     #[test]
-    fn a_file_sets_the_site() {
-        let (m, _) = load(Some(br#"{"content":{"url":"https://a.test/{device_id}"}}"#)).unwrap();
-        assert_eq!(m.home_url(), "https://a.test/lobby-01");
+    fn an_empty_file_gives_the_defaults() {
+        assert_eq!(good(""), Settings::default());
     }
 
     #[test]
-    fn a_file_without_a_url_uses_the_bootstrap_url() {
-        let (m, _) = load(Some(br#"{"content":{"zoom":1.5}}"#)).unwrap();
-        assert_eq!(m.home_url(), "https://boot.example.com/");
-        assert_eq!(m.current().content.zoom, 1.5);
+    fn every_kind_of_value_is_read() {
+        let s = good(
+            "url = https://a.test/?device={device_id}\n\
+             zoom = 1.5\nmonitor = 1\nclear_data_on_reset = no\nkeep_awake = Yes\ncamera = true\n\
+             allowlist = https://a.test/*, https://b.test/* https://c.test/*\n\
+             exit_corner = bottom-right\nexit_taps=5\nlog_url_detail = full\nnightly_reload = 03:00\n\
+             device_id = 12\n",
+        );
+        assert_eq!(s.device.url, "https://a.test/?device={device_id}");
+        assert_eq!(s.device.device_id.as_deref(), Some("12"));
+        assert_eq!(s.content.zoom, 1.5);
+        assert_eq!(s.display.monitor, 1);
+        assert!(!s.content.clear_data_on_reset);
+        assert!(s.display.keep_awake);
+        assert!(s.content.permissions.camera);
+        assert_eq!(
+            s.content.allowlist,
+            ["https://a.test/*", "https://b.test/*", "https://c.test/*"]
+        );
+        assert_eq!(s.input.exit_corner, GestureRegion::BottomRight);
+        assert_eq!(s.input.exit_taps, 5);
+        assert_eq!(s.logging.url_detail, UrlDetail::Full);
+        assert_eq!(s.maintenance.nightly_reload.as_deref(), Some("03:00"));
     }
 
-    /// The usual typos: the safe page names them, instead of a black screen or a site that
-    /// is blocked for no visible reason.
+    /// A whole number is also fine where a fraction is allowed.
     #[test]
-    fn addresses_without_a_scheme_are_refused() {
-        for (field, file) in [
-            ("content.url", r#"{"content":{"url":"www.example.com"}}"#),
-            (
-                "content.allowlist",
-                r#"{"content":{"allowlist":["https://a.test/*","cdn.example.com/*"]}}"#,
-            ),
-        ] {
-            let error = load(Some(file.as_bytes())).err().unwrap().to_string();
-            assert!(error.contains(field), "{error}");
-            assert!(error.contains("example.com"), "{error}");
-        }
-        assert!(load(Some(
-            br#"{"content":{"url":"https://{device_id}.a.test/"}}"#
-        ))
-        .is_ok());
-    }
-
-    /// Windows Notepad can put one in front of the text.
-    #[test]
-    fn a_byte_order_mark_is_accepted() {
-        let file = [
-            b"\xEF\xBB\xBF".as_slice(),
-            br#"{"content":{"url":"https://a.test/"}}"#,
-        ]
-        .concat();
-        assert_eq!(load(Some(&file)).unwrap().0.home_url(), "https://a.test/");
+    fn zoom_can_be_a_whole_number() {
+        assert_eq!(good("zoom = 2").content.zoom, 2.0);
     }
 
     #[test]
-    fn a_typo_is_an_error_with_its_line() {
-        let e = load(Some(b"{\"content\":{")).err().unwrap().to_string();
-        assert!(e.contains("line 1"), "got {e}");
+    fn headings_have_no_meaning() {
+        let s = good("[display]\nzoom = 2\n[anything] ; at all\nmonitor = 1\n");
+        assert_eq!((s.content.zoom, s.display.monitor), (2.0, 1));
+    }
+
+    /// Notepad and PowerShell add these.
+    #[test]
+    fn a_file_from_windows_is_read() {
+        let s = good("\u{feff}url\t=\t\"https://a.test/\"\r\n\r\nzoom = 2\r\n");
+        assert_eq!(s.device.url, "https://a.test/");
+        assert_eq!(s.content.zoom, 2.0);
     }
 
     #[test]
-    fn an_out_of_range_value_is_an_error_that_names_the_field() {
-        let e = load(Some(br#"{"content":{"zoom":9}}"#))
-            .err()
+    fn a_comment_starts_a_line_or_follows_a_space() {
+        let s =
+            good("; url = https://no.test/\n# this neither\nurl = https://a.test/#/k;1 ; home\n");
+        assert_eq!(s.device.url, "https://a.test/#/k;1");
+        assert_eq!(good("site = ; nothing\n").device.site, "kiosk");
+    }
+
+    #[test]
+    fn the_pin_hash_is_read_whole() {
+        let hash = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA";
+        let s = good(&format!("pin_hash = {hash}\n"));
+        assert_eq!(s.input.pin_hash.as_deref(), Some(hash));
+    }
+
+    #[test]
+    fn an_empty_value_is_the_default() {
+        let names = serde_json::to_value(Settings::default()).unwrap();
+        let empty: Vec<String> = names
+            .as_object()
             .unwrap()
-            .to_string();
-        assert!(e.contains("content.zoom"), "got {e}");
+            .keys()
+            .map(|name| format!("{name} ="))
+            .collect();
+        assert_eq!(good(&empty.join("\n")), Settings::default());
     }
 
-    /// Kiosks set up before 0.2.0 have a file made for the online settings.
     #[test]
-    fn a_signed_file_from_an_old_kiosk_still_loads() {
-        let (m, warnings) = load(Some(
-            br#"{"sig":"ed25519:x","device_id":"other","revision":7,
-                 "content":{"url":"https://a.test/"},"network":{"config_poll_s":0}}"#,
-        ))
-        .unwrap();
-        assert_eq!(m.home_url(), "https://a.test/");
-        assert_eq!(m.revision(), Some(7));
-        let all = warnings.join("\n");
-        for field in ["(root).sig", "(root).device_id", "network.config_poll_s"] {
-            assert!(all.contains(field), "no warning for {field} in {all}");
+    fn a_wrong_value_is_an_error_that_names_the_setting() {
+        for (line, field) in [
+            ("keep_awake = maybe", "keep_awake"),
+            ("monitor = -1", "monitor"),
+            ("zoom = big", "zoom"),
+            ("zoom = NaN", "zoom"),
+            ("exit_taps = 300", "exit_taps"),
+            ("exit_corner = middle", "exit_corner"),
+            ("idle_reset_seconds = 1.5", "idle_reset_seconds"),
+            ("just words", "line 1"),
+        ] {
+            assert_eq!(wrong(line), [field], "{line}");
         }
     }
 
+    /// A wrong value must not reach the app: the safe page would get the zoom of 900 %.
     #[test]
-    fn a_device_id_in_the_address_that_is_a_guid_warns() {
-        let (_, warnings) = ConfigManager::load(
-            bootstrap(),
-            "3f2504e0-4f89-11d3-9a0c-0305e82c3301".to_string(),
-            Some(br#"{"content":{"url":"https://a.test/{device_id}"}}"#),
-        )
-        .unwrap();
-        assert!(warnings.iter().any(|w| w.contains("opaque GUID")));
+    fn every_error_is_found_at_once_and_the_rest_still_counts() {
+        let parsed =
+            parse("zoom = 9\nlog_max_mb = 0\nnonsense\ndevice_id = lobby\npin_hash = $h\n");
+        let fields: Vec<_> = parsed.errors.iter().map(|e| e.field.as_str()).collect();
+        assert_eq!(fields, ["line 3", "zoom", "log_max_mb"]);
+        assert_eq!(parsed.settings.content.zoom, 1.0);
+        assert_eq!(parsed.settings.logging.max_mb, 50);
+        assert_eq!(parsed.settings.device.device_id.as_deref(), Some("lobby"));
+        assert_eq!(parsed.settings.input.pin_hash.as_deref(), Some("$h"));
     }
 
-    /// The files we ship must work as they are: no errors, no warnings, no Google key.
     #[test]
-    fn the_shipped_templates_load() {
-        let ini = include_str!("../../../../dist-template/kiosk.ini");
-        let settings = include_bytes!("../../../../dist-template/kiosk-config.json");
-        let bootstrap = bootstrap::BootstrapConfig::parse(ini).unwrap();
-        assert_eq!(bootstrap.credential, None);
-        assert_eq!(bootstrap.exit_gesture, None);
+    fn a_setting_that_is_there_twice_is_an_error() {
+        assert_eq!(wrong("zoom = 1\n[x]\nzoom = 2\n"), ["zoom"]);
+    }
 
-        let (manager, warnings) =
-            ConfigManager::load(bootstrap, "device".to_string(), Some(settings)).unwrap();
-        assert_eq!(warnings, Vec::<String>::new());
-        assert_eq!(manager.home_url(), "https://example.com/");
+    /// The error is on the screen and in the logs.
+    #[test]
+    fn no_error_shows_the_pin_hash() {
+        for text in [
+            "pin_hash $argon2id$x",
+            "pin_hash = $argon2id$x\npin_hash = $argon2id$x",
+        ] {
+            let errors = parse(text).errors;
+            assert_eq!(errors.len(), 1, "{text}");
+            assert!(!errors[0].to_string().contains("argon2id"), "{errors:?}");
+        }
+    }
+
+    /// From before 0.2.0. The address and the PIN still count, and the log names the rest.
+    #[test]
+    fn an_old_file_still_opens_the_site() {
+        let parsed = parse(
+            "[kiosk]\nconfig_url = https://x.test/c.json\nregion = hq\n[bootstrap]\n\
+             url = https://a.test/\n[exit_gesture]\npin_hash = $h\ntaps = 7\nregion = top-left\n",
+        );
+        assert_eq!(parsed.errors, []);
+        assert_eq!(parsed.settings.device.url, "https://a.test/");
+        assert_eq!(parsed.settings.input.pin_hash.as_deref(), Some("$h"));
+        let warnings = parsed.warnings.join("\n");
+        for name in ["config_url", "region", "taps"] {
+            assert!(warnings.contains(name), "{name}: {warnings}");
+        }
+    }
+
+    /// The file we ship must work as it is, and so must every line in it that is switched off.
+    #[test]
+    fn the_shipped_file_loads() {
+        let text = include_str!("../../../../dist-template/kiosk.ini");
+        assert_eq!(good(text).device.url, "https://example.com/");
+        let all: String = text
+            .lines()
+            .map(|line| {
+                line.strip_prefix(';')
+                    .filter(|l| !l.starts_with(' '))
+                    .unwrap_or(line)
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let all = good(&all);
+        assert!(all.input.pin_hash.is_some() && !all.content.allowlist.is_empty());
     }
 }

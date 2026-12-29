@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 ///
 /// `warn_once` is called exactly once, only if `hhmm` is non-empty but `next_fire`
 /// can't parse it (bad "HH:MM" or unknown IANA zone) — the caller is expected to emit
-/// `config.warn{field:"maintenance.nightly_reload"}` from it. `hhmm: None` means the
+/// `config.warn{field:"nightly_reload"}` from it. `hhmm: None` means the
 /// feature is off and returns immediately without calling either closure.
 // ponytail: a plain loop over next_fire; no cron lib for a single daily reload.
 pub async fn run(

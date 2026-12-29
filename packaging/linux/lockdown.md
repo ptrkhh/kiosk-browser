@@ -22,7 +22,6 @@ The package brings examples only. Your settings stay as they are when you update
 
 ```sh
 install -m 0640 /usr/share/kiosk/kiosk.ini.example /etc/kiosk/kiosk.ini
-install -m 0640 /usr/share/kiosk/kiosk-config.json.example /etc/kiosk/kiosk-config.json
 install -m 0644 /usr/share/kiosk/kiosk-*.mp4 /etc/kiosk/
 nano /etc/kiosk/kiosk.ini
 ```
@@ -30,26 +29,25 @@ nano /etc/kiosk/kiosk.ini
 Set the address of the site in `kiosk.ini`. The [README](../../README.md#settings) explains the
 settings. To use your own [videos](../../README.md#videos), replace the two files in `/etc/kiosk`.
 
-This adds the staff exit to `kiosk.ini`: seven taps in the top left corner, then the PIN. Use your
-own PIN instead of 4291:
+This switches the staff exit on: seven taps in the top left corner, then the PIN. Use your own PIN
+instead of 4291:
 
 ```sh
-printf '\n[exit_gesture]\npin_hash = %s\ntaps = 7\nregion = top-left\n' \
-  "$(/usr/lib/kiosk/kioskctl hash-pin 4291)" >> /etc/kiosk/kiosk.ini
+sed -i "s|^;*pin_hash = .*|pin_hash = $(/usr/lib/kiosk/kioskctl hash-pin 4291)|" /etc/kiosk/kiosk.ini
 ```
 
 After a later change: `systemctl restart kiosk`.
 
 **Logs.** Without a Google key they stay in `/var/lib/kiosk/spool`: `main` has those of the
 app, `launcher` those of the watchdog. To send them to Google Cloud, use a key for this device
-only, with nothing but `logging.logWriter`, and turn on the `credential` line in `kiosk.ini`:
+only, with nothing but `logging.logWriter`:
 
 ```sh
 /usr/lib/kiosk/kiosk-provision-credential /path/to/device-key.json
 ```
 
 A key file that other users can read is not used: the site still shows, and the log has a
-`config.warn` for `kiosk.credential`.
+`config.warn` for `kiosk-credential.json`.
 
 ## 2. Sleep and updates
 

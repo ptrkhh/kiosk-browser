@@ -1,9 +1,0 @@
-{
-  "content": {
-    "allowlist": [
-      "http://localhost:8099/*"
-    ],
-    "url": "http://localhost:8099/iframe-host.html"
-  },
-  "revision": 1
-}

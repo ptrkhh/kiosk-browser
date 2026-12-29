@@ -7,7 +7,7 @@
   body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
   label { display: block; margin: 1rem 0 .25rem; font-weight: 600; }
   input, select, textarea, button { font: inherit; width: 100%; box-sizing: border-box; padding: .4rem; }
-  textarea { height: 9rem; font: 13px/1.4 monospace; }
+  textarea { height: 18rem; font: 13px/1.4 monospace; }
   button { margin: 1.5rem 0; }
   #code svg { width: 100%; height: auto; max-width: 40rem; background: #fff; }
   #problem { color: #b00020; }
@@ -20,8 +20,6 @@
 <form>
   <label for="ini">kiosk.ini</label>
   <textarea id="ini" required spellcheck="false"></textarea>
-  <label for="json">kiosk-config.json (can stay empty)</label>
-  <textarea id="json" spellcheck="false"></textarea>
   <label for="ssid">Wi-Fi name (empty: choose it on the tablet)</label>
   <input id="ssid" autocomplete="off">
   <label for="security">Wi-Fi security</label>
@@ -47,13 +45,6 @@
       'kiosk.ini': field('ini').value.split('\n').map((line) => line.trim())
         .filter((line) => line && !/^[;#]/.test(line)).join('\n'),
     };
-    if (field('json').value.trim()) {
-      try {
-        settings['kiosk-config.json'] = JSON.stringify(JSON.parse(field('json').value));
-      } catch (error) {
-        throw new Error(`kiosk-config.json: ${error.message}`);
-      }
-    }
     const result = {
       DEVICE_ADMIN_COMPONENT_NAME: 'io.github.ptrkhh.kiosk/.AdminReceiver',
       DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION: field('url').value.trim(),

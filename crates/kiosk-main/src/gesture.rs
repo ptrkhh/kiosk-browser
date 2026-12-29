@@ -13,8 +13,8 @@
 //!    `should_swallow`) — the guaranteed fallback for path 1's P0-unconfirmed
 //!    reliability, so a locked-down device is never unexitable (spec §3.5).
 //!
-//! **No fail-open (cfg-12).** [`effective_gesture`] returns `None` when neither
-//! remote `input.exit_gesture` nor bootstrap `[exit_gesture]` is configured — the
+//! **No fail-open (cfg-12).** [`effective_gesture`] returns `None` when
+//! `kiosk.ini` has no `pin_hash` — the
 //! gesture is DISABLED in that case: [`open_pin_pad`] and the tap-capture hook both
 //! no-op. A missing/empty `pin_hash` never reaches this module without a
 //! `BootstrapExitGesture`/`ExitGesture` value to carry it, so it can never grant a

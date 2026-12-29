@@ -7,7 +7,7 @@
 
 use kiosk_launcher::{job, supervisor};
 
-use kiosk_core::config::bootstrap::BootstrapConfig;
+use kiosk_core::config::schema::Settings;
 use kiosk_core::watchdog::Watchdog;
 use std::path::{Path, PathBuf};
 
@@ -60,55 +60,23 @@ fn resolve_main_exe(config_dir: &Path) -> PathBuf {
     dir.join(format!("kiosk-main{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// Read and parse `kiosk.ini`, or `None` with a stderr note.
+/// The settings in `kiosk.ini`, or `None` when it cannot be read. That is not fatal: the launcher
+/// keeps the screen lit with its default timings, but this run has no logs. It leaves a
+/// `startup-degraded.txt` in the data folder (see [`supervisor::breadcrumb`]), because as a
+/// scheduled task the launcher has no console.
 ///
-/// A missing/invalid ini is NOT fatal here, deliberately: the launcher's job is
-/// to keep a screen lit, and a supervisor that refuses to start guarantees a
-/// black screen, while one that starts with the spec's default watchdog timings
-/// still supervises. The cost is that this run has no telemetry — the same trade
-/// kiosk-main makes when its own credential is unreadable.
-///
-/// Both degraded paths also drop a `startup-degraded.txt` breadcrumb in the data
-/// dir (see [`supervisor::breadcrumb`]): under a Scheduled Task these `eprintln!`s have
-/// no console to reach, and a device that supervises perfectly while reporting
-/// nothing must not look healthy to the fleet.
-fn load_bootstrap(config_dir: &Path, data_dir: &Path) -> Option<BootstrapConfig> {
+/// A wrong setting is no problem here: `kiosk-main` shows and logs it.
+fn load_settings(config_dir: &Path, data_dir: &Path) -> Option<Settings> {
     let path = config_dir.join("kiosk.ini");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Some(kiosk_core::config::parse(&text).settings),
         Err(e) => {
-            supervisor::breadcrumb(
-                data_dir,
-                "config",
-                &format!("cannot read {}: {e}", path.display()),
-            );
-            eprintln!(
-                "kiosk-launcher: cannot read {} ({e}); supervising with default timings and no telemetry",
-                path.display()
-            );
-            return None;
-        }
-    };
-    match BootstrapConfig::parse(&text) {
-        Ok(b) => Some(b),
-        Err(e) => {
-            supervisor::breadcrumb(
-                data_dir,
-                "config",
-                &format!("{} is not a valid kiosk.ini: {e}", path.display()),
-            );
-            eprintln!(
-                "kiosk-launcher: {} is not a valid kiosk.ini ({e}); supervising with default timings and no telemetry",
-                path.display()
-            );
+            let problem = format!("cannot read {}: {e}", path.display());
+            supervisor::breadcrumb(data_dir, "config", &problem);
+            eprintln!("kiosk-launcher: {problem}; default timings and no logs");
             None
         }
     }
-}
-
-fn healthy_run_s(bootstrap: Option<&BootstrapConfig>) -> u64 {
-    // Without an ini: `BootstrapConfig::parse`'s own default (spec §5.1).
-    bootstrap.map_or(120, |b| b.healthy_run_s)
 }
 
 fn main() {
@@ -159,7 +127,7 @@ fn main() {
 
     let config_dir = resolve_config_dir(std::env::args());
     let data_dir = resolve_data_dir();
-    let bootstrap = load_bootstrap(&config_dir, &data_dir);
+    let settings = load_settings(&config_dir, &data_dir);
     let exe = resolve_main_exe(&config_dir);
 
     // The kill-on-close job the supervisor assigns every child to. A failure here is
@@ -177,9 +145,9 @@ fn main() {
         }
     };
 
-    let watchdog = Watchdog::new(healthy_run_s(bootstrap.as_ref()));
+    let watchdog = Watchdog::new(settings.clone().unwrap_or_default().device.healthy_run_s);
     let mut supervisor =
-        supervisor::Supervisor::new(exe, config_dir, data_dir.clone(), bootstrap.as_ref(), job);
+        supervisor::Supervisor::new(exe, config_dir, data_dir.clone(), settings.as_ref(), job);
 
     // Replayed only NOW: `Supervisor::new` deletes `startup-degraded.txt` when telemetry is
     // healthy, so a breadcrumb written earlier would be silently erased.
@@ -196,7 +164,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiosk_core::config::schema::RemoteConfig;
     use kiosk_core::memory::MEM_CAP_N;
 
     fn args(items: &[&str]) -> std::vec::IntoIter<String> {
@@ -209,9 +176,9 @@ mod tests {
 
     #[test]
     fn mem_cap_dwell_exceeds_the_launchers_healthy_run_window() {
-        let dwell = MEM_CAP_N as u64 * RemoteConfig::default().logging.health_sample_s;
+        let dwell = MEM_CAP_N as u64 * Settings::default().logging.health_sample_s;
         assert!(
-            dwell > healthy_run_s(None),
+            dwell > Settings::default().device.healthy_run_s,
             "a memory-cap exit must land after the crash-loop window has been cleared"
         );
     }
@@ -233,13 +200,17 @@ mod tests {
         assert_eq!(resolve_config_dir(args(&["kiosk-launcher"])), exe_dir);
     }
 
+    /// The logs and the timings do not depend on the setting that is wrong.
     #[test]
-    fn the_ini_sets_what_counts_as_a_healthy_run() {
-        let ini = "[kiosk]\nconfig_url = https://e/c.json\nsite = s\nproject_id = p\n\
-                   credential = c.json\nhealthy_run_s = 300\n\n\
-                   [bootstrap]\nurl = https://app.example.com/\n";
-        let b = BootstrapConfig::parse(ini).expect("valid ini");
-        assert_eq!(healthy_run_s(Some(&b)), 300);
-        assert_eq!(healthy_run_s(None), 120);
+    fn a_wrong_setting_does_not_cost_the_launcher_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_settings(dir.path(), dir.path()).is_none());
+        std::fs::write(
+            dir.path().join("kiosk.ini"),
+            "zoom = 9\nhealthy_run_s = 300\n",
+        )
+        .unwrap();
+        let settings = load_settings(dir.path(), dir.path()).unwrap();
+        assert_eq!(settings.device.healthy_run_s, 300);
     }
 }

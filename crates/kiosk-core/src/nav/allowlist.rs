@@ -48,7 +48,7 @@ pub struct Allowlist {
 }
 
 impl Allowlist {
-    /// `home_url` is `content.url` **after** `{device_id}` expansion (spec cfg-02).
+    /// `home_url` is `url` **after** `{device_id}` expansion (spec cfg-02).
     pub fn new(patterns: &[String], home_url: &str) -> Self {
         let mut compiled = Vec::with_capacity(patterns.len());
         let mut accepted_patterns = Vec::with_capacity(patterns.len());

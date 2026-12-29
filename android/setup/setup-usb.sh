@@ -4,8 +4,8 @@
 #
 #   setup-usb.sh kiosk-android.apk FOLDER
 #
-# FOLDER has kiosk.ini and, if you use them, kiosk-config.json, kiosk-credential.json (the Google
-# key), kiosk-offline.mp4 and kiosk-screensaver.mp4. Needs adb and a tablet with USB debugging on.
+# FOLDER has kiosk.ini and, if you use them, kiosk-credential.json (the Google key), kiosk-offline.mp4
+# and kiosk-screensaver.mp4. Needs adb and a tablet with USB debugging on.
 set -euo pipefail
 if [ $# != 2 ] || [ ! -f "$1" ] || [ ! -f "$2/kiosk.ini" ]; then
   echo "Usage: setup-usb.sh kiosk-android.apk FOLDER   (a folder with kiosk.ini)" >&2
@@ -40,7 +40,7 @@ fi
 
 adb shell "rm -rf $temporary && mkdir -m 700 $temporary"
 trap 'adb shell rm -rf $temporary' EXIT
-for name in kiosk.ini kiosk-config.json kiosk-credential.json kiosk-offline.mp4 kiosk-screensaver.mp4; do
+for name in kiosk.ini kiosk-credential.json kiosk-offline.mp4 kiosk-screensaver.mp4; do
   if [ -f "$2/$name" ]; then
     adb push "$2/$name" "$temporary/$name"
     tell "write --uri $door/$name < $temporary/$name" >/dev/null
@@ -54,7 +54,7 @@ if is_owner; then
 else
   lock=weak
   adb shell cmd package set-home-activity "$app/.MainActivity" >/dev/null
-  # The kiosk still gives the site only what content.permissions allows.
+  # The kiosk still gives the site only what kiosk.ini allows.
   for permission in CAMERA RECORD_AUDIO ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION ACCESS_LOCAL_NETWORK; do
     adb shell pm grant "$app" "android.permission.$permission" >/dev/null 2>&1 || true
   done

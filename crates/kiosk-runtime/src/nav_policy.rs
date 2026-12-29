@@ -26,7 +26,7 @@ pub struct NavPolicy {
 impl NavPolicy {
     /// `active_url` is the home URL already expanded through
     /// `identity::expand_device_id_template` (i.e. `ConfigManager::home_url()`'s
-    /// return value) — never `content.url` directly, which may still carry the
+    /// return value) — never `url` directly, which may still carry the
     /// `{device_id}` template.
     pub fn from_config(content: &Content, active_url: &str) -> NavPolicy {
         NavPolicy {
@@ -182,7 +182,6 @@ mod tests {
 
     fn content(allow: &[&str], schemes: &[&str]) -> Content {
         Content {
-            url: Some("https://home.test/app".into()),
             allowlist: allow.iter().map(|s| s.to_string()).collect(),
             scheme_allowlist: schemes.iter().map(|s| s.to_string()).collect(),
             ..Content::default()
@@ -391,7 +390,6 @@ mod tests {
             geolocation: true,
             notifications: true,
             clipboard_read: true,
-            ..Permissions::default()
         };
         assert!(!permission_allowed(PermissionKind::Other, &perms));
     }

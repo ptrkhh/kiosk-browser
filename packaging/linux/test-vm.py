@@ -277,7 +277,7 @@ def install(pc, deb):
     pc.run("DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends gdm3")
 
     pc.run(guide("1. Settings").replace("nano", "true"))
-    pc.run(f"sed -i 's#^url = .*#url = http://10.0.2.2:{SITE_PORT}/#; s#^device_id =.*#device_id = vm#'"
+    pc.run(f"sed -i 's#^url = .*#url = http://10.0.2.2:{SITE_PORT}/#; s#^;device_id =.*#device_id = vm#'"
            " /etc/kiosk/kiosk.ini")
     pc.run(guide("1. Settings", 1).replace("4291", "1234"))
     pc.run(guide("2. Sleep and updates"))
@@ -340,8 +340,7 @@ def use(pc, deb):
     pc.touch(60, 760)
     wait("Back returns to the site", lambda: is_green(pc.screen("3-back")(640, 600)), 15)
 
-    config = "/etc/kiosk/kiosk-config.json"
-    pc.run(f"sed -i 's/\"screensaver_seconds\": 300/\"screensaver_seconds\": 15/' {config}")
+    pc.run("sed -i 's/^screensaver_seconds = 300/screensaver_seconds = 15/' /etc/kiosk/kiosk.ini")
     opens(pc, "with a short time to the screen saver", lambda: pc.run("systemctl restart kiosk"), "4-restarted")
     wait("the screen saver starts", lambda: is_screensaver(average(pc, "5-screensaver")), 60)
     first = average(pc, "5-screensaver")

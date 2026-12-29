@@ -1,6 +1,6 @@
 //! Reachability scope for the connectivity prober (spec §3.3, arch-13).
 //!
-//! The prober measures reachability of *`content.url`'s network path*, not "the
+//! The prober measures reachability of *`url`'s network path*, not "the
 //! internet" in general. On an intranet/air-gapped deployment the public default probe
 //! (`https://www.gstatic.com/generate_204`) reads **permanently offline** while the
 //! content host is perfectly reachable, so the kiosk would show the offline video
@@ -120,7 +120,7 @@ pub fn resolve_probe_url(configured: &str, home_url: &str) -> String {
     // to the literal string `"null"` — not a URL the prober could ever GET. The private-host
     // check above can still pass for such a home (its host parses as a private IP/name), so
     // we must guard here: fall back to `configured` verbatim rather than hand the prober
-    // `"null"`. http/https homes — the only realistic `content.url` values — always have a
+    // `"null"`. http/https homes — the only realistic `url` values — always have a
     // tuple origin and never reach this branch.
     if origin == "null" {
         return configured.to_string();

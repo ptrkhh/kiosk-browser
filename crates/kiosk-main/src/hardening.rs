@@ -519,7 +519,6 @@ mod tests {
                 geolocation: true,
                 notifications: true,
                 clipboard_read: true,
-                ..Permissions::default()
             }
         ));
     }

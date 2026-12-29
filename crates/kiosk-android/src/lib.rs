@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use kiosk_core::app::state::{Effect, Event as AppEvent, Machine};
 use kiosk_core::config::schema::{Content, Permissions};
-use kiosk_core::logging::auth::ServiceAccount;
+use kiosk_core::logging::auth::{ServiceAccount, KEY_FILE};
 use kiosk_core::logging::time::TrustedClock;
 use kiosk_core::nav::BlockReason;
 use kiosk_core::net::prober::Prober;
@@ -58,7 +58,7 @@ pub struct Kiosk {
 }
 
 impl Kiosk {
-    /// `settings`: the folder with `kiosk.ini` and `kiosk-config.json`. `data`: for the logs and
+    /// `settings`: the folder with `kiosk.ini`. `data`: for the logs and
     /// the PIN's lockout. `device_id` is used when `kiosk.ini` has none.
     pub fn start(settings: &Path, data: &Path, device_id: &str, screen: Screen) -> (Kiosk, View) {
         let started = Instant::now();
@@ -67,15 +67,16 @@ impl Kiosk {
         let error = config_error.clone().or_else(|| {
             crashes.then(|| "The kiosk stopped several times in a short time.".to_string())
         });
-        let config = booted.manager.current().clone();
-        let bootstrap = booted.manager.bootstrap();
+        let config = booted.settings;
 
         let clock = TrustedClock::new();
         let cancel = CancellationToken::new();
-        let account = ServiceAccount::load(bootstrap, settings, only_ours);
+        let account =
+            ServiceAccount::load(config.device.project_id.as_deref(), settings, only_ours);
         let key_problem = account.as_ref().err().cloned();
         let (telem, dropped_expired, _logger) = telemetry::spawn(
-            &booted.manager,
+            &config,
+            &booted.device_id,
             account.unwrap_or(None),
             clock.clone(),
             data,
@@ -84,23 +85,20 @@ impl Kiosk {
         let panic_telem = telem.clone();
         std::panic::set_hook(Box::new(move |info| panic_telem.panic(&info.to_string())));
         telem.app_start();
-        telem.config_applied(booted.manager.revision(), &booted.warnings);
+        telem.config_applied(&booted.warnings);
         if let Some(error) = &config_error {
             telem.config_error(error);
         }
         if let Some(reason) = &key_problem {
-            telem.config_warn("kiosk.credential", reason);
+            telem.config_warn(KEY_FILE, reason);
         }
 
-        let home = booted.manager.home_url();
+        let home = booted.home_url;
         let content = match error {
             Some(_) => Content::default(),
             None => config.content.clone(),
         };
-        let gesture = effective_gesture(
-            config.input.exit_gesture.as_ref(),
-            bootstrap.exit_gesture.as_ref(),
-        );
+        let gesture = effective_gesture(&config.input);
         let pin_hash = gesture.as_ref().map(|g| g.pin_hash.clone());
         let (tx, rx) = mpsc::channel(64);
         let _ = tx.try_send(booted.first_event);
@@ -163,7 +161,7 @@ impl Kiosk {
             let reload = tx.clone();
             daily(
                 config.maintenance.nightly_reload.clone(),
-                "maintenance.nightly_reload",
+                "nightly_reload",
                 Box::new(move || {
                     let _ = reload.try_send(AppEvent::IdleExpired);
                 }),
@@ -171,7 +169,7 @@ impl Kiosk {
             let restart = screen.clone();
             daily(
                 config.maintenance.restart_app.clone(),
-                "maintenance.restart_app",
+                "restart_app",
                 Box::new(move || restart("restart", "")),
             );
             let machine = Machine::new(booted.machine_cfg);
@@ -202,7 +200,7 @@ impl Kiosk {
             _runtime: runtime,
         };
         let view = View {
-            device_id: booted.manager.device_id().to_string(),
+            device_id: booted.device_id,
             error,
             zoom: config.content.zoom,
             keep_awake: config.display.keep_awake,

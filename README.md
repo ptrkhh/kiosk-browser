@@ -9,7 +9,7 @@ displays. Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-desi
 
 ### What it does
 
-- **Settings** — two files next to the app: `kiosk.ini` for the device and `kiosk-config.json` for the site. No server and no account needed. With a wrong value in them the kiosk shows a page with the error instead of the site; a misspelled name only gives a warning in the log.
+- **Settings** — one file next to the app, `kiosk.ini`. No server and no account needed. With a wrong value in it the kiosk shows a page with the error instead of the site; a misspelled name only gives a warning in the log.
 - **Logs** — kept on the device, and sent to Google Cloud Logging if you add a key.
 - **Connectivity + navigation** — damped online/offline prober, default-deny URLPattern allowlist + scheme guard (`nav::decide`). A video plays while the site cannot be reached.
 - **Webview hardening (§7)** — context-menu/devtools/zoom/pinch/autofill off, script-dialog + permission policy, egress containment (subresource allowlist), document-start injection, shortcut blocking, renderer crash/hang recovery.
@@ -67,44 +67,50 @@ identically (the P0 gate below was validated this way).
 
 ## Settings
 
-Both files are read once, when the app starts, so restart the kiosk after a change. Copy them
-from [`dist-template/`](dist-template). On Windows they stay next to the programs, on Linux
-they go in `/etc/kiosk`, and on Android [the set-up](android/README.md) copies them into the app.
+Everything is in one file, **`kiosk.ini`**. Copy it from [`dist-template/`](dist-template). On
+Windows it stays next to the programs, on Linux it goes in `/etc/kiosk`, and on Android
+[the set-up](android/README.md) copies it into the app. It is read once, when the app starts, so
+restart the kiosk after a change.
 
-**`kiosk.ini`** — this device:
+Each line is `name = value`, and a `;` in front switches the line off. The order does not matter.
+Only `url` is required:
 
-| Setting | Meaning |
-|---|---|
-| `[bootstrap] url` | the address of the site; the only required setting |
-| `[kiosk] device_id` | the device's name in the logs; empty: the computer's own ID |
-| `[kiosk] site`, `region` | where the device stands, for the logs |
-| `[kiosk] credential` | the file name of a Google key; without it the logs stay on the device |
-| `[kiosk] project_id` | the Google Cloud project, if it is not the one in the key |
-| `[exit_gesture] pin_hash`, `taps`, `region` | the staff exit: how many taps, where (`top-left`, `top-right`, `bottom-left`, `bottom-right`, `center`), and the PIN |
-
-**`kiosk-config.json`** — the site; every setting is optional, and so is the file:
+```ini
+url = https://example.com/
+idle_reset_seconds = 60
+```
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `content.url` | — | an address that replaces the one in `kiosk.ini`; `{device_id}` in it becomes the device's name |
-| `content.allowlist` | `[]` | what the site may open and load. Empty: everything on the site's own server and nothing else. If you fill it in, list the site's own server too: `["https://example.com/*", "https://cdn.example.com/*"]` |
-| `content.idle_reset_seconds` | `180` | go back to the start page after this long without a touch, on Android also when the screen is turned off; `0`: never |
-| `content.clear_data_on_reset` | `true` | also delete cookies, forms and logins at that moment |
-| `content.zoom` | `1.0` | page size |
-| `content.permissions` | all `false` | `camera`, `microphone`, `geolocation`, `notifications`, `clipboard_read` |
-| `display.monitor`, `display.cursor_autohide_seconds`, `display.keep_awake` | `0`, `5`, `true` | which screen, hide the mouse pointer, keep the screen on |
-| `display.screensaver_seconds` | `0` | play the screen saver after this long without a touch (10 to 86400); `0`: never. The file that comes with the kiosk says `300` |
-| `maintenance.nightly_reload` | off | reload the site every day, for example at `"03:00"` |
-| `maintenance.max_webview_mem_mb` | `1500` | reload when the page uses more memory than this |
-| `network.connectivity_check_url` | Google's | the address used to check the connection |
-| `logging.level`, `logging.url_detail` | `"info"`, `"path"` | how much to log; `url_detail`: `"host"`, `"path"` or `"full"` |
-| `logging.spool_max_mb` | `50` | how much space the logs may use on the device; the oldest are deleted first |
+| `url` | — | the address of the site; `{device_id}` in it becomes the device's name |
+| `allowlist` | empty | what the site may open and load. Empty: everything on the site's own server and nothing else. If you fill it in, list the site's own server too: `https://example.com/* https://cdn.example.com/*` |
+| `camera`, `microphone`, `geolocation`, `notifications`, `clipboard_read` | `false` | what the site may use |
+| `zoom` | `1.0` | page size |
+| `idle_reset_seconds` | `180` | go back to the start page after this long without a touch, on Android also when the screen is turned off; `0`: never |
+| `clear_data_on_reset` | `true` | also delete cookies, forms and logins at that moment |
+| `screensaver_seconds` | `0` | play the screen saver after this long without a touch (10 to 86400); `0`: never. The file that comes with the kiosk says `300` |
+| `pin_hash` | — | the PIN of the staff exit, made with `kioskctl hash-pin 4291`; without it the kiosk has no exit |
+| `exit_taps`, `exit_corner` | `7`, `top-left` | how many taps open the PIN pad, and where: `top-left`, `top-right`, `bottom-left`, `bottom-right` or `center` |
+| `monitor`, `cursor_autohide_seconds`, `keep_awake` | `0`, `5`, `true` | which screen, hide the mouse pointer, keep the screen on |
+| `nightly_reload` | off | reload the site every day, for example at `03:00` |
+| `max_webview_mem_mb` | `1500` | restart when the page uses more memory than this; `0`: never |
+| `connectivity_check_url` | Google's | the address used to check the connection |
+| `device_id`, `site` | the computer's own ID, `kiosk` | the names of the device and of its place in the logs |
+| `log_level`, `log_url_detail` | `info`, `path` | how much to log; `log_url_detail`: `host`, `path` or `full` |
+| `log_max_mb` | `50` | how much space the logs may use on the device; the oldest are deleted first |
+| `project_id` | the key's | the Google Cloud project for the logs |
 
-<a id="videos"></a>**Videos:** `kiosk-offline.mp4` plays while the site cannot be reached, and
-`kiosk-screensaver.mp4` is the screen saver. Both are in the folder of the settings. To use your own,
-replace the file and keep its name; H.264 video in an MP4 file works everywhere. Without a
-screen saver file there is no screen saver. The first touch only ends it and opens the start page.
-With `clear_data_on_reset`, the last visitor's data is deleted before it starts.
+**Files in the same folder**, all optional. To use your own, keep the name:
+
+| File | What it does |
+|---|---|
+| `kiosk-offline.mp4` | the video that plays while the site cannot be reached |
+| `kiosk-screensaver.mp4` | the screen saver; without it there is none |
+| `kiosk-credential.json` | a Google key: the logs also go to Google Cloud. Without it they stay on the device |
+
+<a id="videos"></a>**Videos:** H.264 video in an MP4 file works everywhere. The first touch only ends the
+screen saver and opens the start page. With `clear_data_on_reset`, the last visitor's data is deleted
+before it starts.
 
 **Typing on a touch screen:** the kiosk has its own on-screen keyboard (English layout). On
 Windows it opens when a field is touched, never by a mouse click, so turn off
@@ -112,9 +118,14 @@ Windows it opens when a field is touched, never by a mouse click, so turn off
 field. It does not open for fields inside a frame from another page or in a closed web component.
 Android uses the tablet's own keyboard. It is asked not to remember what visitors type.
 
-The files are not signed: whoever can change them decides what the kiosk shows. Make sure the
-kiosk account can read but not change them. The few settings that are not listed here, such as
+The file is not signed: whoever can change it decides what the kiosk shows. Make sure the kiosk
+account can read but not change it. The few settings that are not listed here, such as
 timings of the connection check, are in [`schema.rs`](crates/kiosk-core/src/config/schema.rs).
+
+<a id="old-settings"></a>**From a version before 0.2:** there were two files, and `kiosk-config.json` had
+the rules of the site. Move its settings into a new `kiosk.ini` and delete it; until then the kiosk
+shows a page that says so. The names are the same without the part before the dot (`content.zoom` is
+now `zoom`), except `log_level`, `log_url_detail`, `log_max_mb`, `exit_taps` and `exit_corner`.
 
 ## Runtime controls (spec §3.5, §7)
 
@@ -123,9 +134,9 @@ remote content cannot neutralize them (spec §8).
 
 | Control | Behaviour | Configured by |
 |---|---|---|
-| **Idle-session reset** | After no user input for `idle_reset_seconds`, the kiosk reloads the home URL. If `clear_data_on_reset`, the **full profile is cleared first** — cookies, storage, IndexedDB, autofill/Web-Data, Login-Data — and re-display is gated until the async clear completes (no next session sees the last one's data). `0` = off. | `content.idle_reset_seconds` / `content.clear_data_on_reset` |
-| **Exit gesture** | A technician exit. **Two triggers, both open the PIN pad:** (1) `taps` rapid taps in the configured screen `region` (top-left/…/center); (2) a reserved keyboard chord as a fallback (kept because native tap-capture over a focused WebView2 is not universally guaranteed — spec §3.5). | `[exit_gesture]` in `kiosk.ini`, or `input.exit_gesture` in `kiosk-config.json`, which wins |
-| **PIN pad** | A bundled app-origin page. The PIN is verified with **argon2id** against the per-device `pin_hash` (a PHC string). Correct PIN → the process exits with **code 86** (the launcher treats 86 as an intentional technician exit, not a crash). Wrong PINs trigger an on-device lockout with exponential backoff that **survives a restart** (SEC-05); the backoff is held in memory so a disk-write failure can't erode it. | `pin_hash`, `taps`, `region` in the gesture config |
+| **Idle-session reset** | After no user input for `idle_reset_seconds`, the kiosk reloads the home URL. If `clear_data_on_reset`, the **full profile is cleared first** — cookies, storage, IndexedDB, autofill/Web-Data, Login-Data — and re-display is gated until the async clear completes (no next session sees the last one's data). `0` = off. | `idle_reset_seconds`, `clear_data_on_reset` |
+| **Exit gesture** | A technician exit. **Two triggers, both open the PIN pad:** (1) `exit_taps` rapid taps in the `exit_corner`; (2) a reserved keyboard chord as a fallback (kept because native tap-capture over a focused WebView2 is not universally guaranteed — spec §3.5). | `exit_taps`, `exit_corner` |
+| **PIN pad** | A bundled app-origin page. The PIN is verified with **argon2id** against the per-device `pin_hash` (a PHC string). Correct PIN → the process exits with **code 86** (the launcher treats 86 as an intentional technician exit, not a crash). Wrong PINs trigger an on-device lockout with exponential backoff that **survives a restart** (SEC-05); the backoff is held in memory so a disk-write failure can't erode it. | `pin_hash` |
 
 **No `pin_hash` ⇒ the exit gesture is disabled** (cfg-12) — there is no no-PIN escape. On such
 a device the only exit is the OS-level lockdown layer below. Make a `pin_hash` with
@@ -238,16 +249,16 @@ the browser engine, so cover them with the setup named here.
 - **Allowed addresses:** Android does not show the app where a request inside a page is redirected
   to, nor WebSocket connections. Those can reach servers that are not in the allowlist. The page
   itself cannot leave it.
-- **Memory:** there is no limit for the page (`maintenance.max_webview_mem_mb` does nothing). If
+- **Memory:** there is no limit for the page (`max_webview_mem_mb` does nothing). If
   Android ends the page to free memory, the site opens again.
 - **Barcode scanners and USB keyboards:** while one is connected, Android may hide its on-screen
   keyboard (many scanners count as a keyboard). Android has a setting to show it anyway, under
   "Physical keyboard".
 - **Old web view:** if Android System WebView cannot delete everything at once, a site cannot use
-  service workers or cache storage while `content.clear_data_on_reset` is on. The web view that
+  service workers or cache storage while `clear_data_on_reset` is on. The web view that
   Android 10 came with cannot block cache storage either, so files a site keeps there stay. Update it.
-- **Settings without effect:** `display.monitor`, `display.cursor_autohide_seconds`,
-  `content.scheme_allowlist`, `input.allow_text_selection`, and the permissions `notifications` and
+- **Settings without effect:** `monitor`, `cursor_autohide_seconds`,
+  `scheme_allowlist`, `allow_text_selection`, and the permissions `notifications` and
   `clipboard_read`. Links never open another app.
 - **Google key:** it is only in the app's private storage, which other apps cannot read. It does not
   fit in the QR code.

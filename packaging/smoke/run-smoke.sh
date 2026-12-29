@@ -30,7 +30,7 @@ PIN_1234_HASH='$argon2id$v=19$m=19456,t=2,p=1$Kn5qsAIqws95/PrcE4YMHA$0eTfNAqyXuO
 RUNTIME_DIR="$(mktemp -d)"
 SERVE_DIR="$(mktemp -d)"   # httpd document root: a refreshable COPY of fixtures/, never the source
 CONFIG_DIR="$(mktemp -d)"  # kiosk.ini + credential + mp4, per-run, never the fixtures/ source
-STAGED_CONFIG="$RUNTIME_DIR/kiosk-config.json"  # what stage_config picked for the next start
+STAGED_CONFIG="$RUNTIME_DIR/kiosk.ini"  # what stage_config picked for the next start
 DATA_DIR="/var/lib/kiosk"  # the real Linux data dir (spec §4) -- Task 2's resolve_data_dir(), never overridable
 
 export XDG_RUNTIME_DIR="$RUNTIME_DIR"
@@ -200,28 +200,19 @@ with_fixtures_stopped() {
   start_fixtures
 }
 
-# The settings file the next start_kiosk puts next to kiosk.ini.
-# $1: config.json | config-reload.json | config-iframe.json
+# The settings of the next start_kiosk: stage_config PAGE [camera] [idle] [gesture].
 stage_config() {
-  cp "$SMOKE_DIR/fixtures/$1" "$STAGED_CONFIG"
-}
-
-# Settings for one page: stage_probe_config PAGE [camera] [idle] [gesture].
-stage_probe_config() {
   local page="$1"; shift
-  local filter='.content.url = $url'
+  sed "s#^url = .*#url = http://localhost:${FIXTURE_PORT}/${page}#" "$SMOKE_DIR/fixtures/kiosk.ini" >"$STAGED_CONFIG"
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      camera) filter="$filter | .content.permissions.camera = true" ;;
-      idle) filter="$filter | .content.idle_reset_seconds = 3 | .content.clear_data_on_reset = true" ;;
-      gesture) filter="$filter | .input.exit_gesture = {taps: 3, region: \"top-left\", pin_hash: \$pin}" ;;
-      *) log "unknown probe config option: $1"; return 1 ;;
-    esac
+      camera) echo "camera = true" ;;
+      idle) echo "idle_reset_seconds = 3" ;;
+      gesture) printf 'exit_taps = 3\npin_hash = %s\n' "$PIN_1234_HASH" ;;
+      *) log "unknown option: $1"; return 1 ;;
+    esac >>"$STAGED_CONFIG"
     shift
   done
-  command -v jq >/dev/null 2>&1 || { log "jq is required for probe configs"; return 1; }
-  jq --arg url "http://localhost:${FIXTURE_PORT}/${page}" --arg pin "$PIN_1234_HASH" "$filter" \
-    "$SMOKE_DIR/fixtures/config.json" >"$STAGED_CONFIG"
 }
 
 # ---------------------------------------------------------------------------
@@ -230,10 +221,8 @@ stage_probe_config() {
 # read-only window-geometry inspection; every other scenario runs native Wayland
 # (GTK's default backend once WAYLAND_DISPLAY is set and GDK_BACKEND is unset),
 # matching how a real Linux kiosk deploys.
-# $2: the kiosk.ini variant (default: kiosk.ini).
 # ---------------------------------------------------------------------------
 prepare_kiosk_files() {
-  local ini="${1:-kiosk.ini}"
   mkdir -p "$DATA_DIR" || {
     log "cannot prepare disposable data directory: $DATA_DIR"
     return 1
@@ -241,8 +230,7 @@ prepare_kiosk_files() {
   find "$DATA_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + || return 1
   rm -rf "$CONFIG_DIR" || return 1
   mkdir -p "$CONFIG_DIR" || return 1
-  cp "$SMOKE_DIR/fixtures/$ini" "$CONFIG_DIR/kiosk.ini" || return 1
-  cp "$STAGED_CONFIG" "$CONFIG_DIR/kiosk-config.json" || return 1
+  cp "$STAGED_CONFIG" "$CONFIG_DIR/kiosk.ini" || return 1
   cp "$SMOKE_DIR/fixtures/kiosk-credential.json" "$CONFIG_DIR/kiosk-credential.json" || return 1
   chmod 600 "$CONFIG_DIR/kiosk-credential.json" || return 1  # SEC-09: a key that others can read is not used
   cp "$SMOKE_DIR/fixtures/kiosk-offline.mp4" "$CONFIG_DIR/kiosk-offline.mp4" || return 1
@@ -252,8 +240,8 @@ prepare_kiosk_files() {
 }
 
 start_kiosk() {
-  local backend="$1" ini="${2:-kiosk.ini}"
-  prepare_kiosk_files "$ini" || {
+  local backend="$1"
+  prepare_kiosk_files || {
     log "cannot start kiosk: fixture files were not prepared"
     SCENARIO_OK=0
     return 1
@@ -344,8 +332,6 @@ event_count() { spool_events | grep -cF "\"event\":\"$1\""; }
 # Count spool lines whose jsonPayload.event equals $1 AND jsonPayload.reason equals $2.
 event_count_with_reason() { spool_events | grep -F "\"event\":\"$1\"" | grep -cF "\"reason\":\"$2\""; }
 
-# Count config.applied lines carrying revision $1. `revision` is logged as a STRING.
-config_applied_rev_count() { spool_events | grep -F '"event":"config.applied"' | grep -cF "\"revision\":\"$1\""; }
 config_rev_at_least() { [ "$(config_applied_rev_count "$1")" -ge "$2" ]; }
 
 # --- offline-page oracle -------------------------------------------------------
@@ -488,14 +474,14 @@ run_scenario() {
 # Scenario 1: boot -> splash -> remote home commits.
 # ---------------------------------------------------------------------------
 scenario_1() {
-  stage_config config.json
+  stage_config home.html
   start_kiosk x11
   wait_until 15 httpd_get_at_least /home.html 1
   # The spool is written on its own thread, so the event can come after the page load.
   wait_until 20 config_rev_at_least 1 1
 
   check "kiosk-main alive after boot" "$(kiosk_alive && echo yes || echo no)" yes
-  check "config.applied revision=1 exactly once" "$(config_applied_rev_count 1)" 1
+  check "config.applied exactly once" "$(event_count config.applied)" 1
   check "fixture httpd received GET /home.html" "$(httpd_get_count /home.html)" 1
 
   local win geo
@@ -524,7 +510,7 @@ scenario_1() {
 # target=_blank sub-checks are driven but cannot be genuinely exercised here.
 # ---------------------------------------------------------------------------
 scenario_2() {
-  stage_config config.json
+  stage_config home.html
   # Baseline BEFORE boot. The access log is shared and monotonic across the whole
   # run, so scenario 1's /home.html GET already satisfies an absolute "at least 1"
   # -- the wait below returned INSTANTLY, and the snapshot underneath it captured
@@ -594,7 +580,7 @@ scenario_2() {
 # satisfy; see README.md for the input limitation).
 # ---------------------------------------------------------------------------
 scenario_3() {
-  stage_config config-reload.json
+  stage_config "home.html?probe=reload"
   start_kiosk wayland
   # Armed BEFORE the link drop, since the offline page's asset request happens
   # within a second of it. start_kiosk re-creates CONFIG_DIR, so this cannot move
@@ -687,7 +673,7 @@ scenario_3_offline_window() {
 # Scenario 4: renderer crash -> webview.crash spooled + recovery navigate-home.
 # ---------------------------------------------------------------------------
 scenario_4() {
-  stage_config config.json
+  stage_config home.html
   # Baseline BEFORE boot -- same reason as scenario 2. This used to be an absolute
   # "at least 1" that happened to be correct only because scenario 3's httpd
   # restart truncated the shared log first; now that the log appends (see
@@ -737,7 +723,7 @@ scenario_4() {
 # error-page transition leaks from the blocked sub-frame.
 # ---------------------------------------------------------------------------
 scenario_5() {
-  stage_config config-iframe.json
+  stage_config iframe-host.html
   start_kiosk wayland
   wait_until 15 httpd_get_at_least /iframe-host.html 1
   wait_until 10 httpd_get_at_least /iframe-allowed.html 1
@@ -773,25 +759,19 @@ scenario_6() {
 }
 
 # ---------------------------------------------------------------------------
-# Scenario 7: a broken kiosk.ini or kiosk-config.json shows the safe page, not the site.
+# Scenario 7: a wrong setting shows the safe page, not the site.
 # ---------------------------------------------------------------------------
 scenario_7() {
   local home_gets_before
   home_gets_before="$(httpd_get_count /home.html)"
 
-  stage_config config.json
-  start_kiosk wayland kiosk-malformed.ini
-  wait_until 10 event_at_least app.start 1
-  check "broken kiosk.ini: kiosk-main alive in safe mode" "$(kiosk_alive && echo yes || echo no)" yes
-  check "broken kiosk.ini: the site is not opened" "$(httpd_get_count /home.html)" "$home_gets_before"
-  stop_kiosk
-
-  printf '{' >"$STAGED_CONFIG"
+  stage_config home.html
+  echo "zoom = 9" >>"$STAGED_CONFIG"
   start_kiosk wayland
   wait_until 10 event_at_least config.error 1
-  check "broken kiosk-config.json: the error is logged" "$(event_count config.error)" 1
-  check "broken kiosk-config.json: kiosk-main alive in safe mode" "$(kiosk_alive && echo yes || echo no)" yes
-  check "broken kiosk-config.json: the site is not opened" "$(httpd_get_count /home.html)" "$home_gets_before"
+  check "a wrong setting: the error is logged" "$(event_count config.error)" 1
+  check "a wrong setting: kiosk-main alive in safe mode" "$(kiosk_alive && echo yes || echo no)" yes
+  check "a wrong setting: the site is not opened" "$(httpd_get_count /home.html)" "$home_gets_before"
   stop_kiosk
 }
 
@@ -802,7 +782,7 @@ scenario_7() {
 # alert on it), and the first page load can start before the filter is ready.
 # ---------------------------------------------------------------------------
 scenario_8() {
-  if ! stage_probe_config hardening.html; then
+  if ! stage_config hardening.html; then
     check "hardening probe was staged" no yes
     return
   fi
@@ -887,7 +867,7 @@ scenario_8() {
 # Scenario 9: attachment downloads are cancelled before a file is created.
 # ---------------------------------------------------------------------------
 scenario_9() {
-  if ! stage_probe_config download.html; then
+  if ! stage_config download.html; then
     check "download probe was staged" no yes
     return
   fi
@@ -909,7 +889,7 @@ scenario_9() {
 # floor path; if the runner cannot deliver it, this blocking scenario fails.
 # ---------------------------------------------------------------------------
 scenario_10() {
-  if ! stage_probe_config controls.html; then
+  if ! stage_config controls.html; then
     check "controls probe was staged" no yes
     return
   fi
@@ -934,7 +914,7 @@ scenario_10() {
 # camera should report NotFoundError in the positive arm, not NotAllowedError.
 # ---------------------------------------------------------------------------
 scenario_11() {
-  if ! stage_probe_config permissions.html; then
+  if ! stage_config permissions.html; then
     check "default permission probe was staged" no yes
     return
   fi
@@ -966,7 +946,7 @@ scenario_11() {
     "$([[ "$(httpd_probe_prefix_count permission=geolocation-)" -ge 1 ]] && echo yes || echo no)" yes
   stop_kiosk
 
-  if ! stage_probe_config permissions.html camera; then
+  if ! stage_config permissions.html camera; then
     check "camera-enabled permission probe was staged" no yes
     return
   fi
@@ -999,12 +979,12 @@ scenario_12() {
     check "systemd-inhibit precondition" no yes
     return
   fi
-  stage_config config.json
+  stage_config home.html
   start_kiosk wayland
   wait_until 15 event_at_least app.start 1
-  wait_until 15 config_warn_field_count display.keep_awake 1
+  wait_until 15 config_warn_field_count keep_awake 1
   check "keep-awake child failure is a config.warn" \
-    "$(config_warn_field_count display.keep_awake)" 1
+    "$(config_warn_field_count keep_awake)" 1
   check "keep-awake degradation does not kill the kiosk" "$(kiosk_alive && echo yes || echo no)" yes
   stop_kiosk
 }
@@ -1015,7 +995,7 @@ scenario_12() {
 # therefore evidence that the clear completed rather than merely reloading.
 # ---------------------------------------------------------------------------
 scenario_16() {
-  if ! stage_probe_config idle.html idle; then
+  if ! stage_config idle.html idle; then
     check "idle probe was staged" no yes
     return
   fi

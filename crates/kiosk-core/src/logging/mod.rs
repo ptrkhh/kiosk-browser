@@ -847,9 +847,7 @@ mod tests {
             project_id: "proj".into(),
             device_id: "lobby-01".into(),
             site: "hq".into(),
-            region: "asia-southeast1".into(),
             app_version: "0.1.0".into(),
-            config_revision: Some(1),
             url_detail: UrlDetail::Path,
         }
     }

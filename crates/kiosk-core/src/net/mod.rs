@@ -1,6 +1,6 @@
 //! Network reachability scope for the connectivity prober (spec §3.3, arch-13).
 //!
-//! The prober (P1-C Task 4 / P1-D) measures reachability of *`content.url`'s network
+//! The prober (P1-C Task 4 / P1-D) measures reachability of *`url`'s network
 //! path*, not "the internet" in general — see [`reach`] for the heuristic and the
 //! probe-URL resolution that back that decision.
 //!
