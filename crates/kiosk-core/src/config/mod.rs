@@ -57,7 +57,7 @@ impl ConfigManager {
     /// * its signature re-verifies against the pinned key (when a key is compiled in).
     ///   "It was verified when first applied" is a claim about provenance that a file on
     ///   disk cannot prove — anyone who can write the file would otherwise get
-    ///   `content.inject_js` executed on the next boot with no cryptographic gate
+    ///   their own `content.url` loaded on the next boot with no cryptographic gate
     ///   (spec §8/SEC-01). With NO pinned key we adopt it unverified: such a build
     ///   already rejects every fetch, and refusing to boot would brick the device.
     /// * it is bound to THIS device (`device_id` inside the signed payload). Without this,
@@ -132,7 +132,7 @@ impl ConfigManager {
         key: Option<&VerifyingKey>,
     ) -> Result<(RemoteConfig, Vec<String>), String> {
         if let Some(key) = key {
-            // SEC-01: inject_js et al. are honoured only from a signature-verified config.
+            // SEC-01: only a signature-verified config is honoured.
             match signature::verify_signed(&stored.raw, key) {
                 Ok(rev) if rev != stored.revision => {
                     return Err(format!(
@@ -183,7 +183,7 @@ impl ConfigManager {
         // 2. device binding (spec §8/SEC-11). A signature proves the document is genuine,
         // NOT that it was authored for THIS device. Bucket read alone (SEC-04) or control
         // over which object we fetch (SEC-08) would otherwise let kiosk B's genuinely
-        // signed, higher-revision config — content.url and inject_js included — be
+        // signed, higher-revision config — content.url included — be
         // replayed at kiosk A. Read from `raw` (the signature-covered bytes) so the value
         // is inside the verified payload.
         let bound = Self::bound_device_id(&raw);
@@ -740,12 +740,12 @@ mod manager_tests {
         let dir = tempfile::tempdir().unwrap();
         let (sk, vk) = keys();
 
-        // Legitimately signed, then edited on disk to inject JS — SEC-01.
+        // Legitimately signed, then edited on disk to show another site — SEC-01.
         let mut doc = signed_value(
             &serde_json::json!({ "revision": 4, "content": { "url": "https://good/" } }),
             &sk,
         );
-        doc["content"]["inject_js"] = Value::String("exfiltrate()".into());
+        doc["content"]["url"] = Value::String("https://evil/".into());
         plant(dir.path(), &doc, 4);
 
         let (m, applied) = manager(dir.path(), Some(vk));
@@ -754,7 +754,6 @@ mod manager_tests {
             Source::Bootstrap,
             "a last-good whose signature does not re-verify must not be adopted"
         );
-        assert_eq!(m.current().content.inject_js, "");
         assert_eq!(m.home_url(), "https://boot.example.com/");
         assert!(
             applied.warnings.iter().any(|w| w.contains("signature")),
@@ -871,7 +870,7 @@ mod manager_tests {
             &serde_json::json!({
                 "revision": 99,
                 "device_id": "lobby-02",
-                "content": { "url": "https://other/", "inject_js": "exfiltrate()" }
+                "content": { "url": "https://other/" }
             }),
             &sk,
         );
@@ -886,7 +885,6 @@ mod manager_tests {
             other => panic!("expected DeviceMismatch, got {other:?}"),
         }
         assert_eq!(m.home_url(), "https://boot.example.com/");
-        assert_eq!(m.current().content.inject_js, "");
         assert_eq!(m.revision(), None);
         assert!(!dir.path().join(store::LAST_GOOD_FILE).exists());
     }
@@ -968,7 +966,7 @@ mod manager_tests {
             &serde_json::json!({
                 "revision": 40,
                 "device_id": "lobby-02",
-                "content": { "url": "https://other/", "inject_js": "exfiltrate()" }
+                "content": { "url": "https://other/" }
             }),
             &sk,
         );
@@ -980,7 +978,6 @@ mod manager_tests {
             Source::Bootstrap,
             "a last-good bound to another device must not be adopted"
         );
-        assert_eq!(m.current().content.inject_js, "");
         assert_eq!(m.home_url(), "https://boot.example.com/");
         assert!(
             applied.warnings.iter().any(|w| w.contains("device")),

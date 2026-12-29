@@ -33,9 +33,6 @@ pub struct NavPolicy {
     /// (fetch.rs re-stores the policy), so it tracks automatically.
     home: String,
     scheme_allowlist: Vec<String>,
-    // ponytail: see `pdf_view()`'s doc comment — read by no COM callsite yet.
-    #[allow(dead_code)]
-    pdf_view: bool,
     permissions: Permissions,
 }
 
@@ -51,7 +48,6 @@ impl NavPolicy {
             allowlist: Allowlist::new(&content.allowlist, active_url),
             home: active_url.to_string(),
             scheme_allowlist: content.scheme_allowlist.clone(),
-            pdf_view: content.pdf_view,
             permissions: content.permissions.clone(),
         }
     }
@@ -68,19 +64,6 @@ impl NavPolicy {
     /// schemes never reach `NavigationStarting`).
     pub fn scheme_allowlist(&self) -> &[String] {
         &self.scheme_allowlist
-    }
-
-    /// `content.pdf_view` (spec M4): `false` ⇒ a main-frame `application/pdf`
-    /// response is blocked; `true` ⇒ allowed (the bundled pdf.js viewer route is a
-    /// later phase — this only means "don't block here").
-    ///
-    /// ponytail: not called from any COM callsite yet — P1-D2b Task 3 found no
-    /// cancel-capable pre-render content-type signal in webview2-com-sys 0.38.2 to
-    /// hang PDF enforcement on. Kept (not deleted) so the live-config plumbing is
-    /// ready the moment such a signal exists.
-    #[allow(dead_code)]
-    pub fn pdf_view(&self) -> bool {
-        self.pdf_view
     }
 
     /// The live `[content.permissions]` (spec M9, default-deny) — read by

@@ -82,8 +82,6 @@ pub struct EffectiveGesture {
     pub taps: u8,
     pub region: GestureRegion,
     pub pin_hash: String,
-    pub min_len: Option<u8>,
-    pub alphanumeric: bool,
 }
 
 /// Bootstrap's `[exit_gesture] region` is a free-form ini string (validated only at
@@ -124,8 +122,6 @@ pub fn effective_gesture(
             taps: g.taps,
             region: g.region,
             pin_hash: g.pin_hash.clone(),
-            min_len: g.min_len,
-            alphanumeric: g.alphanumeric,
         });
     }
     let g = bootstrap?;
@@ -139,11 +135,6 @@ pub fn effective_gesture(
         taps: g.taps,
         region: parse_bootstrap_region(&g.region),
         pin_hash: g.pin_hash.clone(),
-        // Bootstrap ini has no min_len/alphanumeric knobs (spec §5.1) — Task 5's
-        // verify step must treat these as "no extra PIN-shape constraint", not as
-        // an accidental "reject everything".
-        min_len: None,
-        alphanumeric: false,
     })
 }
 
@@ -634,8 +625,6 @@ mod tests {
         ExitGesture {
             taps: 5,
             region: GestureRegion::BottomRight,
-            min_len: Some(4),
-            alphanumeric: true,
             pin_hash: "$remote$".to_string(),
             unknown: Default::default(),
         }
@@ -655,8 +644,6 @@ mod tests {
         assert_eq!(g.taps, 5);
         assert_eq!(g.region, GestureRegion::BottomRight);
         assert_eq!(g.pin_hash, "$remote$");
-        assert_eq!(g.min_len, Some(4));
-        assert!(g.alphanumeric);
     }
 
     #[test]
@@ -665,8 +652,6 @@ mod tests {
         assert_eq!(g.taps, 7);
         assert_eq!(g.region, GestureRegion::TopLeft);
         assert_eq!(g.pin_hash, "$bootstrap$");
-        assert_eq!(g.min_len, None);
-        assert!(!g.alphanumeric);
     }
 
     #[test]

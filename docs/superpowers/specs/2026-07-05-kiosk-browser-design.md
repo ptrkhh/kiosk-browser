@@ -464,6 +464,12 @@ region   = top-left
 
 ### 5.2 Remote config — JSON v1
 
+> **Removed 2026-12-29**, because nothing ever read them: `content.inject_js`,
+> `content.inject_css`, `content.pdf_view`, `content.frame_allowlist`,
+> `input.allow_context_menu`, `input.touch_keyboard`, `input.exit_gesture.min_len` and
+> `input.exit_gesture.alphanumeric`. A config that still has them loads, with an
+> "unknown field" warning.
+
 Fetched with the GCS object **generation** as the authoritative change-detector
 (persist it alongside the cached config; `If-None-Match`/ETag → 304 may remain as a
 transport-level no-op optimization, but generation is the source of truth — GCS documents
