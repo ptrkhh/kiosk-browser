@@ -6,8 +6,7 @@
 //!    hook, Windows-only) — see that module's doc comment for the P0-UNCONFIRMED
 //!    caveat: webview2-com-sys 0.38.2 exposes no pointer-observation event at all
 //!    (only `SendMouseInput`, for *injecting* into a composition controller), so
-//!    this reuses the same low-level-hook idiom `shortcuts.rs` already established
-//!    for `WH_KEYBOARD_LL`, with the identical Tauri #13919 caveat: Windows can
+//!    this uses a low-level mouse hook. Tauri #13919: Windows can
 //!    silently stop delivering this hook's callbacks while WebView2 holds focus.
 //! 2. **A reserved technician keyboard chord** (`shortcuts.rs`'s
 //!    `is_technician_chord`, matched but deliberately NOT swallowed by
@@ -358,9 +357,9 @@ mod windows_impl {
     /// webview2-com-sys 0.38.2 has no pointer-observation event to hang this on
     /// instead). Converts the hook's screen-coordinate `pt` to window-relative
     /// coordinates via the live window position/size, then routes through the same
-    /// pure `in_region`/`TapCounter` this module host-tests. Same Tauri #13919
-    /// caveat as `shortcuts.rs`'s `WH_KEYBOARD_LL` vector: NOT a security boundary,
-    /// best-effort only, and can silently stop firing while WebView2 holds focus.
+    /// pure `in_region`/`TapCounter` this module host-tests. NOT a security
+    /// boundary, best-effort only: it can silently stop firing while WebView2 holds focus
+    /// (Tauri #13919).
     unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0 && wparam.0 as u32 == WM_LBUTTONDOWN {
             if let Some(state) = HOOK_STATE.get() {
@@ -402,10 +401,9 @@ mod windows_impl {
         CallNextHookEx(None, code, wparam, lparam)
     }
 
-    /// Runs `WH_MOUSE_LL` on its own dedicated OS thread with its own message pump —
-    /// identical idiom to `shortcuts.rs`'s `install_ll_hook`, for the identical
-    /// reason (a low-level hook's callbacks are delivered by pumping messages on the
-    /// installing thread, which must never be the Tauri/WebView2 UI thread).
+    /// Runs `WH_MOUSE_LL` on its own dedicated OS thread with its own message pump:
+    /// a low-level hook's callbacks are delivered by pumping messages on the
+    /// installing thread, which must never be the Tauri/WebView2 UI thread.
     pub fn install(
         window: &tauri::WebviewWindow,
         app: tauri::AppHandle,
