@@ -2,7 +2,8 @@
 
 There is no installer. `kiosk-windows-x64.zip` holds one folder, `kiosk`. Unpack it into
 `C:\Program Files`, so that the kiosk account can read `C:\Program Files\kiosk` but not change
-it, and set the address of your site in `kiosk.ini`. Then start `kiosk-launcher.exe`.
+it, and set the address of your site in `kiosk.ini`. Changing files there needs an administrator:
+open Notepad with **Run as administrator**. Then start `kiosk-launcher.exe`.
 
 The programs are not signed, so Windows may say **"Windows protected your PC"** the first time.
 Choose **More info**, then **Run anyway**, or run the setup script below, which marks the files as
@@ -33,13 +34,14 @@ Lock the PC down with [`lockdown.md`](lockdown.md): the app alone does not make 
 `setup.ps1` is optional. It makes the kiosk start when the kiosk account signs in, and lets only
 that account and administrators open the logs. If there is a Google key in the folder, only the
 kiosk account and Windows itself can read it afterwards. Run it as administrator with the name of
-your account, and again after you add or replace a key:
+your account, and again after you add or replace a key. It also takes back any right of other accounts
+to change the folder, which it can still have if you moved it there from somewhere else:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "C:\Program Files\kiosk\setup.ps1" -Account kiosk
 ```
 
-Add `-NoAutoStart` if you use Shell Launcher, which starts the kiosk itself. `-Remove` instead
+Always add `-NoAutoStart` if you use Shell Launcher, which starts the kiosk itself. `-Remove` instead
 stops the start at sign-in.
 
 ## Touch keyboard

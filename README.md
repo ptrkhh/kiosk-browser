@@ -100,7 +100,7 @@ they go in `/etc/kiosk`.
 **Typing on a touch screen:** the kiosk has its own on-screen keyboard (English layout). On
 Windows it opens when a field is touched, never by a mouse click, so turn off
 [Windows' own keyboard](packaging/windows/README.md#touch-keyboard). On Linux it opens for every
-field. It does not open for fields inside a frame from another page.
+field. It does not open for fields inside a frame from another page or in a closed web component.
 
 The files are not signed: whoever can change them decides what the kiosk shows. Make sure the
 kiosk account can read but not change them. The few settings that are not listed here, such as

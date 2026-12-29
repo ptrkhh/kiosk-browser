@@ -451,7 +451,8 @@ accepted instead of protected Windows storage, on condition that the disk is enc
 app's own check of the file's permissions is on, and each device has its own key.
 
 Copy the key to `C:\Program Files\kiosk\kiosk-credential.json`, turn on the `credential` line in
-`kiosk.ini`, and run [`setup.ps1`](README.md#start-at-sign-in) again. It lets only the kiosk
+`kiosk.ini`, and run [`setup.ps1`](README.md#start-at-sign-in) again, with
+`-NoAutoStart` if you use Shell Launcher. It lets only the kiosk
 account and `SYSTEM` read the file; do it after every copy or restore too, because copying can
 change the permissions. Check the result:
 
@@ -476,7 +477,7 @@ Rotation procedure:
 
 1. Make the new key for this device, with `logging.logWriter` only.
 2. Stop/exit the kiosk under an approved maintenance session.
-3. Delete the old key, copy the new one, run `setup.ps1` again, and start the launcher.
+3. Delete the old key, copy the new one, run `setup.ps1` again (with `-NoAutoStart` if you use Shell Launcher), and start the launcher.
 4. Confirm that new log lines arrive from that device.
 5. Revoke the old service-account key/device credential, then confirm it can no longer authenticate.
 6. Record device ID, new credential identifier, activation time, revocation time, and operator; never record private key material.

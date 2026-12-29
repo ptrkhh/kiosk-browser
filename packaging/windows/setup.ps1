@@ -4,7 +4,7 @@ the Google key and the logs. Run it as administrator, and again after adding a k
 
   powershell -ExecutionPolicy Bypass -File "C:\Program Files\kiosk\setup.ps1" -Account kiosk
 
--NoAutoStart   only the permissions, for Shell Launcher
+-NoAutoStart   only the permissions, and no start at sign-in: for Shell Launcher
 -Remove        stop starting the kiosk at sign-in
 #>
 #Requires -RunAsAdministrator
@@ -23,21 +23,32 @@ if ($Remove) {
 }
 # Elsewhere, such as C:\kiosk, Windows lets every account change the files.
 if (-not $PSScriptRoot.StartsWith("$env:ProgramFiles\", 'OrdinalIgnoreCase')) {
-    throw "Move this folder to $env:ProgramFiles\kiosk first. Here every account could change the kiosk's settings."
+    throw "Copy this folder to $env:ProgramFiles\kiosk first. Here every account could change the kiosk's settings."
 }
 $sid = ([Security.Principal.NTAccount]$Account).Translate([Security.Principal.SecurityIdentifier]).Value
 
-function Set-Access([string]$Path, [string[]]$Grants) {
-    icacls $Path /reset /T /Q | Out-Null
-    if ($LASTEXITCODE) { throw "Could not change the permissions of $Path" }
-    icacls $Path /inheritance:r /grant:r $Grants /Q | Out-Null
+# Never with /T: icacls follows links, and the kiosk account can put one in the data folder.
+function Invoke-Icacls([string]$Path, [string[]]$Arguments) {
+    icacls $Path $Arguments /Q | Out-Null
     if ($LASTEXITCODE) { throw "Could not change the permissions of $Path" }
 }
-
-# Files from the internet are marked as such, and Windows asks before it starts them.
-Get-ChildItem -LiteralPath $PSScriptRoot | Unblock-File
-
 # S-1-5-18: Windows itself (SYSTEM). S-1-5-32-544: administrators.
+function Reset-Access([string]$Path) {
+    Invoke-Icacls $Path '/setowner', '*S-1-5-32-544'
+    Invoke-Icacls $Path '/reset'
+}
+function Set-Access([string]$Path, [string[]]$Grants) {
+    Reset-Access $Path
+    Invoke-Icacls $Path (@('/inheritance:r', '/grant:r') + $Grants)
+}
+
+# A folder that was moved here still has the permissions of its old place.
+Reset-Access $PSScriptRoot
+$files = Get-ChildItem -LiteralPath $PSScriptRoot -File
+$files | ForEach-Object { Reset-Access $_.FullName }
+# Files from the internet are marked as such, and Windows asks before it starts them.
+$files | Unblock-File
+
 $data = "$env:ProgramData\kiosk"
 New-Item -ItemType Directory -Force $data | Out-Null
 Set-Access $data "*${sid}:(OI)(CI)M", '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F'
@@ -48,7 +59,10 @@ if (Test-Path -LiteralPath $key) {
     Write-Host "Only $Account can read the Google key now."
 }
 
-if ($NoAutoStart) { return }
+if ($NoAutoStart) {
+    Get-ScheduledTask | Where-Object TaskName -EQ $task | Unregister-ScheduledTask -Confirm:$false
+    return
+}
 $launcher = [Security.SecurityElement]::Escape("$PSScriptRoot\kiosk-launcher.exe")
 $xml = (Get-Content -Raw -LiteralPath "$PSScriptRoot\KioskLauncher.xml").
     Replace('__KIOSK_ACCOUNT_SID__', $sid).Replace('__LAUNCHER_PATH__', $launcher)

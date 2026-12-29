@@ -10,9 +10,11 @@
   var symbols = false;
   var touched = false;
   var draft = '';
+  var written = '';
 
   function isTextEntry(el) {
     if (!el || el.nodeType !== 1) return false;
+    if (el.readOnly || el.disabled) return false;
     if (el.tagName === 'TEXTAREA' || el.isContentEditable) return true;
     if (el.tagName !== 'INPUT') return false;
     var type = (el.getAttribute('type') || 'text').toLowerCase();
@@ -38,16 +40,24 @@
     Object.getOwnPropertyDescriptor(type.prototype, 'value').set.call(el, value);
   }
 
-  // A number field drops "1." on the way to "1.5", so its text is kept in `draft` and only
-  // written when it ends in a digit.
+  // A number field drops "1." on the way to "1.5", so its text is kept in `draft` until the page
+  // changes the field.
   function text(el) {
-    return el.type === 'number' ? draft : String(el.value || '');
+    var value = String(el.value || '');
+    return el.type === 'number' && value === written ? draft : value;
   }
 
   function setText(el, value, caret, data) {
-    draft = value;
-    if (el.type === 'number' && value && !/\d$/.test(value)) return;
+    if (el.type === 'number') {
+      value = value.replace(',', '.');
+      if (!/^-?\d*\.?\d*$/.test(value)) return;
+      draft = value;
+      value = value.replace(/[-.]+$/, '');
+    } else if (data && el.maxLength >= 0 && value.length > el.maxLength) {
+      return;
+    }
     setValue(el, value);
+    written = el.value;
     try { el.setSelectionRange(caret, caret); } catch (_) {}
     dispatchInput(el, data);
   }
@@ -169,10 +179,25 @@
     panel.appendChild(controls);
   }
 
+  // Everything outside an open modal dialog is dead, so the keyboard has to be in it.
+  function place(el) {
+    for (var node = el; node; node = node.parentNode || node.host) {
+      if (node.tagName === 'DIALOG' && node.matches(':modal')) return node;
+    }
+    return document.body;
+  }
+
+  // The field with the focus, also inside web components.
+  function focused() {
+    var el = document.activeElement;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
+    return el;
+  }
+
   function show(el) {
     if (!isTextEntry(el)) return;
     active = el;
-    draft = String(el.value || '');
+    draft = written = String(el.value || '');
     // Keeps the system's own on-screen keyboard closed.
     el.inputMode = 'none';
     if (!panel) {
@@ -187,7 +212,7 @@
       panel.style[box.top + box.height / 2 > innerHeight / 2 ? 'top' : 'bottom'] = '0';
       // A press on the keyboard must not take the focus away from the field.
       panel.addEventListener('mousedown', function (event) { event.preventDefault(); }, true);
-      document.body.appendChild(panel);
+      place(el).appendChild(panel);
     }
     rebuild();
   }
@@ -196,12 +221,15 @@
     touched = event.pointerType !== 'mouse';
   }, true);
   document.addEventListener('focusin', function (event) {
-    if (!touchOnly || touched) show(event.target);
+    if (!touchOnly || touched) show(event.composedPath()[0]);
   }, true);
-  // A field that already has the focus gets no focusin.
+  // There is no focusin for a field that already has the focus, nor when the focus moves
+  // inside a web component.
   document.addEventListener('click', function (event) {
-    var field = document.activeElement;
-    if (!panel && field && field.contains(event.target) && (!touchOnly || touched)) show(field);
+    var field = focused();
+    if (field === active) return;
+    hide();
+    if (field && field.contains(event.composedPath()[0]) && (!touchOnly || touched)) show(field);
   }, true);
   document.addEventListener('focusout', function () { hide(); }, true);
 }());

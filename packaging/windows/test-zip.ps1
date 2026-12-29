@@ -23,6 +23,11 @@ function Get-Readers([string]$Path) {
         ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } |
         Sort-Object -Unique
 }
+function Get-Writers([string]$Path) {
+    (Get-Acl -LiteralPath $Path).Access | Where-Object { $_.FileSystemRights -band 2 } | # 2: write data
+        ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } |
+        Sort-Object -Unique
+}
 function Get-Log { Get-ChildItem "$data\spool\main" -Recurse -Filter *.jsonl -ErrorAction SilentlyContinue | Get-Content }
 function Get-PageLoads { @(Select-String -Path $serverLog -SimpleMatch 'GET /home.html' -ErrorAction SilentlyContinue).Count }
 function Save-Screen([string]$Name) {
@@ -33,7 +38,9 @@ function Save-Screen([string]$Name) {
     $image.Save((Join-Path (Resolve-Path $Screenshots) "$Name.png"))
 }
 
-Expand-Archive -LiteralPath $Zip -DestinationPath $env:ProgramFiles
+# As people do it: unpacked on the drive, where every account may change it, and then moved.
+Expand-Archive -LiteralPath $Zip -DestinationPath "$env:SystemDrive\"
+Move-Item "$env:SystemDrive\kiosk" $folder
 foreach ($exe in 'kiosk-main.exe', 'kiosk-launcher.exe', 'kioskctl.exe') {
     $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$folder\$exe"))
     Check "$exe runs without the Visual C++ runtime" (-not $text.Contains('VCRUNTIME140'))
@@ -46,8 +53,12 @@ Copy-Item "$folder\setup.ps1" $env:TEMP
 Check 'setup refuses a folder that every account can change' (-not (Invoke-Setup $env:TEMP))
 Set-Content "$folder\kiosk-credential.json" '{}'
 $settings = Get-FileHash "$folder\kiosk.ini"
+Check 'a moved folder keeps the old permissions' ((Get-Writers $folder) -contains 'S-1-5-11')
 foreach ($run in 'first', 'second') {
     Check "$run setup run" (Invoke-Setup $folder)
+    Check "$run run: only administrators and Windows can change the programs and settings" `
+        (-not (Compare-Object (Get-Writers "$folder\kiosk.ini") @($system, $administrators)) -and
+            (Get-Writers $folder) -notcontains 'S-1-5-11')
     $task = Get-ScheduledTask -TaskName KioskLauncher
     Check "$run run: the task starts the launcher" ($task.Actions[0].Execute -eq "$folder\kiosk-launcher.exe")
     Check "$run run: at sign-in of the account" ($task.Triggers[0].UserId -match 'kiosktest|' + [regex]::Escape($sid))
@@ -57,6 +68,9 @@ foreach ($run in 'first', 'second') {
         (-not (Compare-Object (Get-Readers $data) @($system, $sid, $administrators)))
 }
 Check 'setup leaves kiosk.ini alone' ((Get-FileHash "$folder\kiosk.ini").Hash -eq $settings.Hash)
+Invoke-Setup $folder -NoAutoStart | Out-Null
+Check 'setup -NoAutoStart deletes the task' (-not (Get-ScheduledTask -TaskName KioskLauncher -ErrorAction SilentlyContinue))
+Invoke-Setup $folder | Out-Null
 Invoke-Setup $folder -Remove | Out-Null
 Check 'setup -Remove deletes the task' (-not (Get-ScheduledTask -TaskName KioskLauncher -ErrorAction SilentlyContinue))
 Remove-Item "$folder\kiosk-credential.json"

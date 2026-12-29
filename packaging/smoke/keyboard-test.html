@@ -7,6 +7,9 @@
 <textarea id="area"></textarea>
 <button id="button">button</button>
 <input id="low" style="position:fixed;bottom:0;left:0">
+<input id="short" maxlength="4"><input id="fixed" value="fixed" readonly>
+<div id="component"></div>
+<dialog id="dialog"><input id="asked"></dialog>
 <pre id="result">running</pre>
 <script>
   var failures = [];
@@ -14,9 +17,12 @@
   function check(name, ok) { if (!ok) failures.push(name); }
   function panel() { return $('kiosk-osk'); }
   function tap(el, type) {
-    var options = { bubbles: true, cancelable: true, pointerType: type };
+    var options = { bubbles: true, cancelable: true, composed: true, pointerType: type };
     el.dispatchEvent(new PointerEvent('pointerdown', options));
-    if (document.activeElement !== el) { document.activeElement.blur(); el.focus(); }
+    if (el.getRootNode().activeElement !== el) {
+      if (!el.matches('input,textarea,button')) document.activeElement.blur();
+      el.focus();
+    }
     el.dispatchEvent(new PointerEvent('click', options));
   }
   function key(name) {
@@ -50,9 +56,44 @@
     key('1'); key('.'); key('5');
     check('a number with a fraction: ' + $('number').value, $('number').value === '1.5');
 
+    key('backspace');
+    check('and without the last digit: ' + $('number').value, $('number').value === '1');
+    key('2'); key('symbols'); key('e'); key('symbols');
+    check('a letter does not empty it: ' + $('number').value, $('number').value === '1.2');
+    $('number').value = '';
+    key('7'); key('symbols'); key('symbols'); key(',');
+    key('5');
+    check('after the page empties it, with a comma: ' + $('number').value, $('number').value === '7.5');
+
     check('a field at the top: keyboard at the bottom', panel().getBoundingClientRect().bottom === innerHeight);
     tap($('low'), 'touch');
     check('a field at the bottom: keyboard at the top', panel().getBoundingClientRect().top === 0);
+    document.activeElement.blur();
+
+    tap($('short'), 'touch');
+    'abcdef'.split('').forEach(key);
+    check('a field for 4 characters: ' + $('short').value, $('short').value === 'abcd');
+    tap($('fixed'), 'touch');
+    check('a field that cannot be changed opens nothing', !panel());
+
+    var inside = $('component').shadowRoot || $('component').attachShadow({ mode: 'open' });
+    inside.innerHTML = '<input id="one"><input id="two"><button>button</button>';
+    var one = inside.getElementById('one'), two = inside.getElementById('two');
+    tap(one, 'touch');
+    check('a field in a web component opens it', panel());
+    if (panel()) key('a');
+    tap(two, 'touch');
+    if (panel()) key('b');
+    check('the next field in it: ' + one.value + two.value, one.value === 'a' && two.value === 'b');
+    tap(inside.querySelector('button'), 'touch');
+    check('a button in it closes it', !panel());
+
+    $('dialog').showModal();
+    tap($('asked'), 'touch');
+    var button = panel().querySelector('[aria-label="q"]').getBoundingClientRect();
+    var hit = document.elementFromPoint(button.left + 5, button.top + 5);
+    check('in a dialog the keys can be touched', hit && hit.getAttribute('aria-label') === 'q');
+    $('dialog').close();
     document.activeElement.blur();
   }
   function load(next) {
