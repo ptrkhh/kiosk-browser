@@ -244,7 +244,7 @@ Rollback by setting the GPO to **Not Configured** or removing only `AllowGameDVR
 
 ### Touch gestures
 
-A swipe from the edge of a touch screen opens Windows' own panels on top of the app, and the app cannot stop that. Turn it off on every touch kiosk.
+A swipe from the edge of a touch screen opens Windows' own panels on top of the app. The app asks Windows to ignore these swipes while it is full screen and in front. Do not rely on that alone: Microsoft describes it [only up to Windows 10](https://learn.microsoft.com/windows/win32/properties/props-system-edgegesture-disabletouchwhenfullscreen), and it does not cover swipes with three or four fingers. Turn the gestures off in Windows too, on every touch kiosk.
 
 On Pro, Enterprise, Education and IoT Enterprise, set `Computer Configuration > Administrative Templates > Windows Components > Edge UI > Allow edge swipe` to **Disabled**. Registry mapping:
 
@@ -254,7 +254,7 @@ New-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\EdgeUI' AllowEdgeSwi
 Restart-Computer
 ```
 
-On Windows 11, also sign in as `kiosk`, open **Settings > Bluetooth & devices > Touch** and turn off **Three- and four-finger touch gestures** and both switches under **Touch screen edge gestures**. Microsoft does not list Home for the policy, so on Home these switches are the only way.
+On Windows 11, also sign in as `kiosk`, open **Settings > Bluetooth & devices > Touch** and turn off **Three- and four-finger touch gestures** and both switches under **Touch screen edge gestures**. Microsoft does not list Home for the policy, so on Home use these switches. They cover only the left and right edge: on Home only the app blocks the bottom edge, which opens Start. Test that edge on the device (see the chord test below).
 
 Rollback: set the policy to **Not Configured** or remove only `AllowEdgeSwipe`, turn the switches on again, and restart.
 
