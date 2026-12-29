@@ -24,6 +24,7 @@ install -m 0644 "$ROOT/packaging/linux/kiosk.service" "$STAGE/usr/lib/systemd/sy
 install -m 0644 "$ROOT/dist-template/kiosk.ini" "$STAGE/usr/share/kiosk/kiosk.ini.example"
 install -m 0644 "$ROOT/dist-template/kiosk-config.json" \
   "$STAGE/usr/share/kiosk/kiosk-config.json.example"
+install -m 0644 "$ROOT"/dist-template/kiosk-{offline,screensaver}.mp4 "$STAGE/usr/share/kiosk/"
 install -m 0755 "$ROOT/packaging/linux/kiosk-session" "$STAGE/usr/lib/kiosk/kiosk-session"
 install -m 0755 "$ROOT/packaging/linux/kiosk-provision-credential" \
   "$STAGE/usr/lib/kiosk/kiosk-provision-credential"

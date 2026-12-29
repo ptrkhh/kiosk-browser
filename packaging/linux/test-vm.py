@@ -54,6 +54,12 @@ class Site(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def start_site():
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", SITE_PORT), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    return site
+
+
 def wait(what, check, seconds=120):
     deadline = time.time() + seconds
     while time.time() < deadline:
@@ -181,6 +187,23 @@ def is_green(colour):
     return all(abs(a - b) < 12 for a, b in zip(colour, GREEN))
 
 
+def average(pc, name):
+    """The average colour of the screen."""
+    at = pc.screen(name)
+    points = [at(x, y) for x in range(20, WIDTH, 60) for y in range(20, HEIGHT, 60)]
+    return [sum(channel) / len(points) for channel in zip(*points)]
+
+
+def is_screensaver(colour):  # purple
+    red, green, blue = colour
+    return red > green + 3 and blue > green + 3
+
+
+def is_offline_video(colour):  # blue
+    red, green, blue = colour
+    return blue > green + 3 > red + 6
+
+
 def opens(pc, what, action, screen):
     """`action` must make the kiosk open the site and show it."""
     hits.clear()
@@ -197,8 +220,6 @@ def main():
     parser.add_argument("--screens", type=pathlib.Path, required=True)
     args = parser.parse_args()
     args.screens.mkdir(parents=True, exist_ok=True)
-    site = http.server.ThreadingHTTPServer(("127.0.0.1", SITE_PORT), Site)
-    threading.Thread(target=site.serve_forever, daemon=True).start()
 
     with tempfile.TemporaryDirectory() as work:
         pc = Pc(pathlib.Path(work), args.image, args.screens)
@@ -218,6 +239,7 @@ def main():
 
 
 def use(pc, deb):
+    site = start_site()
     wait("Ubuntu started", lambda: pc.run("cloud-init status --wait || true", check=False), 300)
     print(pc.run(". /etc/os-release; echo $PRETTY_NAME; uname -r"), flush=True)
     pc.copy(deb, HERE / "container-assertions.sh")
@@ -249,16 +271,35 @@ def use(pc, deb):
 
     opens(pc, "after the app is killed", lambda: pc.run("pkill -9 -x kiosk-main"), "3-killed")
 
+    config = "/etc/kiosk/kiosk-config.json"
+    pc.run(f"sed -i 's/\"screensaver_seconds\": 300/\"screensaver_seconds\": 15/' {config}")
+    opens(pc, "with a short time to the screen saver", lambda: pc.run("systemctl restart kiosk"), "4-restarted")
+    wait("the screen saver starts", lambda: is_screensaver(average(pc, "5-screensaver")), 60)
+    first = average(pc, "5-screensaver")
+    time.sleep(3)
+    assert average(pc, "5-screensaver") != first, "the screen saver does not move"
+    opens(pc, "after touching the screen saver", lambda: pc.touch(640, 230), "6-touched")
+    assert not [h for h in hits if h.startswith("/key?")], "the touch reached the site"
+
+    site.shutdown()
+    site.server_close()
+    wait("without a connection the offline video plays", lambda: is_offline_video(average(pc, "7-offline")), 300)
+    first = average(pc, "7-offline")
+    time.sleep(3)
+    assert average(pc, "7-offline") != first, "the offline video does not move"
+    opens(pc, "when the connection is back", start_site, "8-back")
+    pc.run(f"sed -i 's/\"screensaver_seconds\": 15/\"screensaver_seconds\": 300/' {config}")
+
     settings = "sha256sum /etc/kiosk/*"
     before = pc.run(settings)
     opens(pc, "after an update",
           lambda: pc.run(f"DEBIAN_FRONTEND=noninteractive apt-get install -yq --reinstall ./{deb.name}"),
-          "4-updated")
+          "9-updated")
     assert pc.run(settings) == before, "the update changed the settings"
 
     for _ in range(7):
         pc.touch(20, 20)
-    wait("seven taps open the PIN pad", lambda: not is_green(pc.screen("5-pin")(640, 600)), 15)
+    wait("seven taps open the PIN pad", lambda: not is_green(pc.screen("10-pin")(640, 600)), 15)
     time.sleep(1)
     for x, y in [(568, 320), (640, 320), (712, 320), (568, 379), (712, 497)]:  # 1 2 3 4 OK
         pc.touch(x, y)
@@ -268,12 +309,12 @@ def use(pc, deb):
     print("ok: the kiosk stays closed", flush=True)
     assert not pc.run("grep -rl egress.filter_absent /var/lib/kiosk/spool || true"), "nothing was blocked"
 
-    opens(pc, "started again", lambda: pc.run("systemctl start kiosk"), "6-started")
+    opens(pc, "started again", lambda: pc.run("systemctl start kiosk"), "11-started")
     pc.run("export DEBIAN_FRONTEND=noninteractive\n" + guide("3. An account of its own"))
     assert not pc.run("find /var/lib/kiosk ! -user kiosk"), "the account cannot change all of its files"
-    opens(pc, "with an account of its own", lambda: pc.run("systemctl start kiosk"), "6-own-account")
+    opens(pc, "with an account of its own", lambda: pc.run("systemctl start kiosk"), "11-own-account")
     assert pc.run("ps -o user= -C kiosk-main | sort -u") == "kiosk"
-    opens(pc, "after another restart", pc.restart, "7-own-account")
+    opens(pc, "after another restart", pc.restart, "12-own-account")
 
     pc.run("export DEBIAN_FRONTEND=noninteractive\n" + guide("6. Remove the kiosk"))
     assert not pc.run("systemctl cat kiosk", check=False), "the service is still there"

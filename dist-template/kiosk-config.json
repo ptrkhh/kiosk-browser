@@ -5,5 +5,8 @@
     "idle_reset_seconds": 180,
     "clear_data_on_reset": true,
     "zoom": 1.0
+  },
+  "display": {
+    "screensaver_seconds": 300
   }
 }

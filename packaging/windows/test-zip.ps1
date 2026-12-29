@@ -38,6 +38,12 @@ function Save-Screen([string]$Name) {
     $image.Save((Join-Path (Resolve-Path $Screenshots) "$Name.png"))
 }
 
+function Click-Screen {
+    Add-Type -Namespace Kiosk -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);'
+    [Windows.Forms.Cursor]::Position = '400,500'
+    foreach ($flag in 2, 4) { [Kiosk.Mouse]::mouse_event($flag, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 80 }
+}
+
 # As people do it: unpacked on the drive, where every account may change it, and then moved.
 Expand-Archive -LiteralPath $Zip -DestinationPath "$env:SystemDrive\"
 Move-Item "$env:SystemDrive\kiosk" $folder
@@ -84,6 +90,9 @@ $server = Start-Process python -PassThru -WindowStyle Hidden -RedirectStandardEr
     -ArgumentList "-u -m http.server 8099 --bind 127.0.0.1 --directory `"$site`""
 (Get-Content "$folder\kiosk.ini") -replace '^url = .*', 'url = http://127.0.0.1:8099/home.html' |
     Set-Content "$folder\kiosk.ini"
+$config = Get-Content -Raw "$folder\kiosk-config.json"
+# Nobody has touched this machine since it started, so the screen saver would start at once.
+$config -replace '"screensaver_seconds": 300', '"screensaver_seconds": 0' | Set-Content "$folder\kiosk-config.json"
 
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
 Check 'the kiosk opens the site' (Wait-For 90 { (Get-PageLoads) -ge 1 })
@@ -94,6 +103,28 @@ Stop-Process -Name kiosk-main -Force
 Check 'the launcher starts the kiosk again' (Wait-For 60 { (Get-PageLoads) -ge 2 })
 Stop-Process -Id $launcher.Id -Force
 Check 'without the launcher the kiosk ends too' (Wait-For 10 { -not (Get-Process kiosk-main -ErrorAction SilentlyContinue) })
+
+$config | Set-Content "$folder\kiosk-config.json"
+$launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
+Check 'the site opens again' (Wait-For 60 { (Get-PageLoads) -ge 3 })
+Start-Sleep 10
+Save-Screen 'screensaver'
+$loads = Get-PageLoads
+Click-Screen
+Check 'a click ends the screen saver and opens the site' (Wait-For 20 { (Get-PageLoads) -gt $loads })
+Start-Sleep 3
+Save-Screen 'after-click'
+Check 'both videos can be played' (-not ((Get-Log) -match '"event":"media.error"'))
+Stop-Process -Id $server.Id -Force
+Start-Sleep 5
+Stop-Process -Name kiosk-main -Force
+Check 'without a connection the offline video plays' (Wait-For 60 { (Get-Log) -match '"event":"net.offline"|"event":"nav.error"' })
+Start-Sleep 10
+Save-Screen 'offline'
+Check 'the offline video can be played' (-not ((Get-Log) -match '"event":"media.error"'))
+Stop-Process -Id $launcher.Id -Force
+$server = Start-Process python -PassThru -WindowStyle Hidden -RedirectStandardError "$serverLog.2" `
+    -ArgumentList "-u -m http.server 8099 --bind 127.0.0.1 --directory `"$site`""
 
 Set-Content "$folder\kiosk-config.json" '{'
 $loads = Get-PageLoads

@@ -91,11 +91,18 @@ they go in `/etc/kiosk`.
 | `content.zoom` | `1.0` | page size |
 | `content.permissions` | all `false` | `camera`, `microphone`, `geolocation`, `notifications`, `clipboard_read` |
 | `display.monitor`, `display.cursor_autohide_seconds`, `display.keep_awake` | `0`, `5`, `true` | which screen, hide the mouse pointer, keep the screen on |
+| `display.screensaver_seconds` | `0` | play the screen saver after this long without a touch (10 to 86400); `0`: never. The file that comes with the kiosk says `300` |
 | `maintenance.nightly_reload` | off | reload the site every day, for example at `"03:00"` |
 | `maintenance.max_webview_mem_mb` | `1500` | reload when the page uses more memory than this |
 | `network.connectivity_check_url` | Google's | the address used to check the connection |
 | `logging.level`, `logging.url_detail` | `"info"`, `"path"` | how much to log; `url_detail`: `"host"`, `"path"` or `"full"` |
 | `logging.spool_max_mb` | `50` | how much space the logs may use on the device; the oldest are deleted first |
+
+<a id="videos"></a>**Videos:** `kiosk-offline.mp4` plays while the site cannot be reached, and
+`kiosk-screensaver.mp4` is the screen saver. Both are in the folder of the settings. To use your own,
+replace the file and keep its name; H.264 video in an MP4 file works everywhere. Without a
+screen saver file there is no screen saver. The first touch only ends it and opens the start page.
+With `clear_data_on_reset`, the last visitor's data is deleted before it starts.
 
 **Typing on a touch screen:** the kiosk has its own on-screen keyboard (English layout). On
 Windows it opens when a field is touched, never by a mouse click, so turn off

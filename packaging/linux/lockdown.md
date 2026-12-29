@@ -23,11 +23,12 @@ The package brings examples only. Your settings stay as they are when you update
 ```sh
 install -m 0640 /usr/share/kiosk/kiosk.ini.example /etc/kiosk/kiosk.ini
 install -m 0640 /usr/share/kiosk/kiosk-config.json.example /etc/kiosk/kiosk-config.json
+install -m 0644 /usr/share/kiosk/kiosk-*.mp4 /etc/kiosk/
 nano /etc/kiosk/kiosk.ini
 ```
 
 Set the address of the site in `kiosk.ini`. The [README](../../README.md#settings) explains the
-settings. The offline video goes to `/etc/kiosk/kiosk-offline.mp4`.
+settings. To use your own [videos](../../README.md#videos), replace the two files in `/etc/kiosk`.
 
 This adds the staff exit to `kiosk.ini`: seven taps in the top left corner, then the PIN. Use your
 own PIN instead of 4291:
