@@ -312,7 +312,8 @@ mod linux_impl {
 
     use webkit2gtk::glib::prelude::Cast;
     use webkit2gtk::{
-        PermissionRequestExt, SettingsExt, UserMediaPermissionRequestExt, WebViewExt,
+        PermissionRequestExt, SecurityManagerExt, SettingsExt, UserMediaPermissionRequestExt,
+        WebContextExt, WebViewExt,
     };
 
     use super::{classify_user_media, Verdict};
@@ -338,6 +339,12 @@ mod linux_impl {
                 );
             }
             webview.set_zoom_level(zoom);
+
+            // Lets the bundled pages open `file://`, which offline.html needs for its video.
+            // The site gets no such right, and cannot load `tauri://` pages any more either.
+            if let Some(security) = webview.context().and_then(|c| c.security_manager()) {
+                security.register_uri_scheme_as_local("tauri");
+            }
 
             // Returning true consumes the context-menu signal, so no GTK/WebKit
             // context menu (and consequently no inspect/copy/download chrome) is

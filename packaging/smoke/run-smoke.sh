@@ -871,9 +871,9 @@ scenario_3() {
   check "kiosk-main still alive (fell to the offline page, did not crash)" "$(kiosk_alive && echo yes || echo no)" yes
 
   if [ -z "${MP4_WATCH_PID:-}" ] && ! command -v inotifywait >/dev/null 2>&1; then
-    note_blocked "offline page rendered: inotifywait is not installed, so the offline page's own kioskasset:// asset request cannot be observed from outside the process. Install inotify-tools to make this scenario prove the offline fallback at all -- without it scenario 3 passes even when the offline page is never shown."
+    note_blocked "offline page rendered: inotifywait is not installed, so the offline page opening its video cannot be observed from outside the process. Install inotify-tools to make this scenario prove the offline fallback at all -- without it scenario 3 passes even when the offline page is never shown."
   else
-    check "offline page rendered (its kioskasset:// video request reached the handler)" \
+    check "offline page rendered (it opened its video file)" \
       "$(offline_asset_opened && echo yes || echo no)" yes
   fi
   stop_offline_asset_watch
