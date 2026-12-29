@@ -59,7 +59,8 @@ foreach ($run in 'first', 'second') {
 Check 'setup leaves kiosk.ini alone' ((Get-FileHash "$folder\kiosk.ini").Hash -eq $settings.Hash)
 Invoke-Setup $folder -Remove | Out-Null
 Check 'setup -Remove deletes the task' (-not (Get-ScheduledTask -TaskName KioskLauncher -ErrorAction SilentlyContinue))
-Remove-Item "$folder\kiosk-credential.json" -Force
+Remove-Item "$folder\kiosk-credential.json"
+Check 'an administrator can delete the key' (-not (Test-Path "$folder\kiosk-credential.json"))
 
 # --- the kiosk itself ---
 $site = New-Item -ItemType Directory "$env:TEMP\kiosk-site"
