@@ -7,6 +7,8 @@ if [ "${1:-}" = --probe-only ]; then
   test -f packaging/linux/kiosk.service
   grep -q '^StartLimitIntervalSec=0$' packaging/linux/kiosk.service
   grep -q '^WantedBy=multi-user.target$' packaging/linux/kiosk.service
+  grep -q '^RuntimeDirectory=kiosk$' packaging/linux/kiosk.service
+  grep -q '^Environment=XDG_RUNTIME_DIR=/run/kiosk$' packaging/linux/kiosk.service
   echo "container probe passed"
   exit 0
 fi
