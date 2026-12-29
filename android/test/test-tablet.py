@@ -351,8 +351,8 @@ def use(tablet, args):
     wait("a wrong PIN is refused", lambda: "Wrong PIN" in tablet.text(), 20)
     tablet.enter_pin()
     shell("input keyevent HOME")
-    time.sleep(3)
-    expect("the home button does not bring the kiosk back", APP not in tablet.front())
+    time.sleep(3)  # it may come up for a moment, but must leave again
+    wait("the home button does not bring the kiosk back", lambda: APP not in tablet.front(), 15)
     opens(tablet, "the kiosk's icon", open_icon, "18-icon")
 
     logs = shell(f"content read --uri {DOOR}/logs")

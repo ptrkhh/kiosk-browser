@@ -25,6 +25,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
+import kotlin.concurrent.thread
 
 /** How often a tablet without the full lock may ask to pin the screen. */
 private const val ASK_AGAIN_MS = 60_000L
@@ -46,6 +47,7 @@ class MainActivity : Activity(), SiteEvents {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         if (Lock.hasExited(this)) {
+            Lock.off(this)
             Lock.openTablet(this)
             finish()
             return
@@ -209,11 +211,15 @@ class MainActivity : Activity(), SiteEvents {
         Core.stop()
         Settings.forgetStarts(this)
         Lock.setExited(this, true)
+        // On a slow tablet the rest can take seconds, and once on Android 14 it did not happen at
+        // all. The next process opens the tablet, too.
+        thread {
+            Thread.sleep(1000)
+            Process.killProcess(Process.myPid())
+        }
         Lock.off(this)
         Lock.openTablet(this)
         finishAndRemoveTask()
-        // Seen once on Android 14: neither of the two happened. The next process opens the tablet.
-        main.postDelayed({ Process.killProcess(Process.myPid()) }, 1000)
     }
 
     override fun onDestroy() {
