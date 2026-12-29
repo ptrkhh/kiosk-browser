@@ -7,15 +7,15 @@ use tauri::http::{header, Response, StatusCode};
 
 use crate::telemetry::Telemetry;
 
-/// Most bytes one range request gets back; the player asks again for the rest. Same order
-/// as tauri's own asset protocol.
-const PART_BYTES: u64 = 1024 * 1024;
+/// Most bytes one range request gets back. WebView2 asks again for the rest; WebKit takes
+/// the end of a short answer for the end of the video, so there it gets all it asked for.
+const PART_BYTES: u64 = if cfg!(windows) { 1024 * 1024 } else { u64::MAX };
 
 /// Answers one request for the offline video. `range` is the request's `Range` header; the
 /// whole file is only read for a player that sends none (or one we do not understand).
 pub fn offline_video(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
     // Absent/unreadable -> 404; offline.html then falls back to its black background.
-    read_part(path, range).unwrap_or_else(|_| empty(StatusCode::NOT_FOUND))
+    read_part(path, range, PART_BYTES).unwrap_or_else(|_| empty(StatusCode::NOT_FOUND))
 }
 
 fn empty(status: StatusCode) -> Response<Vec<u8>> {
@@ -24,7 +24,7 @@ fn empty(status: StatusCode) -> Response<Vec<u8>> {
     response
 }
 
-fn read_part(path: &Path, range: Option<&str>) -> std::io::Result<Response<Vec<u8>>> {
+fn read_part(path: &Path, range: Option<&str>, limit: u64) -> std::io::Result<Response<Vec<u8>>> {
     let mut file = std::fs::File::open(path)?;
     let total = file.metadata()?.len();
     let mut body = Vec::new();
@@ -36,7 +36,7 @@ fn read_part(path: &Path, range: Option<&str>) -> std::io::Result<Response<Vec<u
         Some((start, last)) => {
             let wanted = last.min(total - 1) - start + 1;
             file.seek(SeekFrom::Start(start))?;
-            file.take(wanted.min(PART_BYTES)).read_to_end(&mut body)?;
+            file.take(wanted.min(limit)).read_to_end(&mut body)?;
             let end = (start + body.len() as u64).saturating_sub(1);
             response.status(StatusCode::PARTIAL_CONTENT).header(
                 header::CONTENT_RANGE,
@@ -107,23 +107,18 @@ mod tests {
     fn a_range_request_gets_one_part_and_the_total_size() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("v.mp4");
-        let file: Vec<u8> = (0..PART_BYTES as usize + 10).map(|i| i as u8).collect();
-        std::fs::write(&path, &file).unwrap();
-        let total = file.len();
-
-        let first = offline_video(&path, Some("bytes=0-"));
-        assert_eq!(first.status(), 206);
-        assert_eq!(first.body().len() as u64, PART_BYTES);
-        assert_eq!(
-            header(&first, "content-range"),
-            format!("bytes 0-{}/{total}", PART_BYTES - 1)
-        );
-
-        let rest = offline_video(&path, Some(&format!("bytes={PART_BYTES}-")));
-        assert_eq!(rest.body()[..], file[PART_BYTES as usize..]);
-
-        let exact = offline_video(&path, Some("bytes=5-9"));
-        assert_eq!(exact.body()[..], file[5..=9]);
+        std::fs::write(&path, b"0123456789").unwrap();
+        for (range, limit, body, content_range) in [
+            ("bytes=0-", 4, "0123", "bytes 0-3/10"),
+            ("bytes=8-", 4, "89", "bytes 8-9/10"),
+            ("bytes=5-6", 4, "56", "bytes 5-6/10"),
+            ("bytes=2-", u64::MAX, "23456789", "bytes 2-9/10"),
+        ] {
+            let r = read_part(&path, Some(range), limit).unwrap();
+            assert_eq!(r.status(), 206);
+            assert_eq!(r.body(), body.as_bytes(), "{range}");
+            assert_eq!(header(&r, "content-range"), content_range);
+        }
     }
 
     #[test]
