@@ -1,6 +1,6 @@
 # Windows kiosk lockdown runbook
 
-This checklist is a deployment gate for Windows 10/11 kiosks. The application keyboard hook is defense in depth, not the security boundary. A device that does not pass this runbook is **not a secure kiosk**.
+This checklist is a deployment gate for Windows 10/11 kiosks. The app only blocks browser shortcuts such as `Ctrl+P`. Everything else is up to these Windows settings. A device that does not pass this runbook is **not a secure kiosk**.
 
 Commands assume an elevated 64-bit Windows PowerShell session and the local account `kiosk`. Replace that name consistently. Apply user policies to the kiosk account, not the technician account. Domain GPO or MDM should own settings on managed fleets; do not also stamp conflicting local registry values.
 
@@ -242,9 +242,67 @@ Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' -Name Allow
 
 Rollback by setting the GPO to **Not Configured** or removing only `AllowGameDVR` if local registry stamping owned it.
 
+### Touch gestures
+
+A swipe from the edge of a touch screen opens Windows' own panels on top of the app, and the app cannot stop that. Turn it off on every touch kiosk.
+
+On Pro, Enterprise, Education and IoT Enterprise, set `Computer Configuration > Administrative Templates > Windows Components > Edge UI > Allow edge swipe` to **Disabled**. Registry mapping:
+
+```powershell
+New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\EdgeUI' -Force | Out-Null
+New-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\EdgeUI' AllowEdgeSwipe -PropertyType DWord -Value 0 -Force | Out-Null
+Restart-Computer
+```
+
+On Windows 11, also sign in as `kiosk`, open **Settings > Bluetooth & devices > Touch** and turn off **Three- and four-finger touch gestures** and both switches under **Touch screen edge gestures**. Microsoft does not list Home for the policy, so on Home these switches are the only way.
+
+Rollback: set the policy to **Not Configured** or remove only `AllowEdgeSwipe`, turn the switches on again, and restart.
+
+### Keyboard Filter
+
+Needed only if the public can reach a keyboard. Keyboard Filter is part of Enterprise, Enterprise LTSC, Education, IoT Enterprise and IoT Enterprise LTSC. Pro and Home do not have it: keep keyboards, and USB ports that take one, out of reach there.
+
+Turn on the feature and restart:
+
+```powershell
+Dism /online /Enable-Feature /FeatureName:Client-KeyboardFilter
+```
+
+After the restart, test the remote-management path first: the last setting below removes the keyboard way to the sign-in screen. Then block the shortcuts:
+
+```powershell
+$ns = 'root\standardcimv2\embedded'
+$block = 'Windows','Alt+Tab','Alt+F4','Alt+Space','Ctrl+Esc','Shift+Ctrl+Esc','Ctrl+Alt+Del'
+Get-WmiObject -Namespace $ns -Class WEKF_PredefinedKey |
+  Where-Object { $_.Id -in $block -or $_.Id -like '*Win+*' } |
+  ForEach-Object { $_.Enabled = 1; $null = $_.Put() }
+
+# Sticky Keys can bypass the filter. By default, pressing the Windows key five times opens the
+# sign-in screen; scan code 0 turns that off.
+$settings = @{ ForceOffAccessibility = 'true'; BreakoutKeyScanCode = '0' }
+Get-WmiObject -Namespace $ns -Class WEKF_Settings |
+  Where-Object { $settings.ContainsKey($_.Name) } |
+  ForEach-Object { $_.Value = $settings[$_.Name]; $null = $_.Put() }
+Restart-Computer
+```
+
+Do not block `Ctrl`, `Alt` or `Shift` on their own: the technician shortcut `Ctrl+Alt+Shift+K` needs them.
+
+Verify after the restart:
+
+```powershell
+$ns = 'root\standardcimv2\embedded'
+Get-WmiObject -Namespace $ns -Class WEKF_PredefinedKey | Where-Object Enabled | Select-Object Id
+Get-WmiObject -Namespace $ns -Class WEKF_Settings | Select-Object Name, Value
+```
+
+The filter is off for administrators and in Safe Mode, and it cannot block the Sleep key. Rollback: `Dism /online /Disable-Feature /FeatureName:Client-KeyboardFilter`, then restart.
+
+Microsoft references: [Keyboard Filter](https://learn.microsoft.com/windows/configuration/keyboard-filter/), [predefined key combinations](https://learn.microsoft.com/windows/configuration/keyboard-filter/predefined-key-combinations) and [AllowEdgeSwipe](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-lockdown).
+
 ### Reserved chord test
 
-`NoWinKeys` does not suppress every OS-reserved chord. Windows provides no supported registry value that removes the Secure Attention Sequence itself. Never claim a GPO closes `Ctrl+Alt+Del`; it only removes actions exposed from that screen. Assigned Access/Shell Launcher plus the policies above must make each chord a non-escape path:
+`NoWinKeys` does not suppress every OS-reserved chord. Windows provides no supported registry value that removes the Secure Attention Sequence itself. Never claim a GPO closes `Ctrl+Alt+Del`; it only removes actions exposed from that screen. Only Keyboard Filter blocks the keys themselves. Assigned Access/Shell Launcher plus the policies above must make each chord a non-escape path:
 
 | Test as `kiosk` | Pass condition |
 |---|---|
@@ -253,6 +311,7 @@ Rollback by setting the GPO to **Not Configured** or removing only `AllowGameDVR
 | `Win+K` | No usable Cast/shell surface opens; if the deployed build exposes one, block it with the device's Assigned Access policy/MDM and fail deployment until retested. |
 | `Ctrl+Alt+Del` | SAS may appear, but Task Manager, Lock, password-change, and other escape actions are absent or unusable under the selected covering lockdown. |
 | `Alt+Tab`, `Alt+F4`, `Ctrl+W`, Windows key, five presses of Shift, held Right Shift, held Num Lock | Kiosk remains the only usable application and no accessibility dialog appears. |
+| One-finger swipe in from each screen edge; three- and four-finger swipes | No Windows panel, Start menu or app switcher opens. |
 
 Test physical and on-screen keyboards. Any usable shell, Task Manager, Settings, Cast, recorder, sign-in bypass, or file picker is a deployment failure.
 
@@ -479,6 +538,7 @@ Run after provisioning, after every base-image/feature-update change, and after 
 - [ ] Exactly one covering model configured: Shell Launcher, or Assigned Access plus the no-restart Scheduled Task.
 - [ ] `kiosk` is local, unique-password, unprivileged, denied remote/RDP login, and autologon returns through two reboots.
 - [ ] Task Manager, Run, registry tools, Lock, Windows shell hotkeys, accessibility activation shortcuts, and Xbox capture are blocked for `kiosk`.
+- [ ] Touch gestures are off. If the public can reach a keyboard, Keyboard Filter is on.
 - [ ] Reserved-chord physical test has no usable escape; SAS itself is not falsely claimed disabled.
 - [ ] Screen saver/power policy permits unattended display.
 - [ ] Update active hours, deadlines/deferral, maintenance reboot, autologon, and launcher return are proven.

@@ -113,7 +113,9 @@ Alongside Assigned Access / Shell Launcher, the imaging baseline (spec §7.2) mu
 - **Disable accessibility hotkeys** that break out of the app: Sticky Keys (5×Shift),
   Filter Keys, Toggle Keys.
 - **Neutralize reserved shortcuts:** set `DisableLockWorkstation`, enable "Turn off Windows
-  Key hotkeys", and disable the Xbox Game Bar (Win+G).
+  Key hotkeys", and disable the Xbox Game Bar (Win+G). If the public can reach a keyboard,
+  also turn on Keyboard Filter (Enterprise, Education and IoT Enterprise only).
+- **Turn off touch gestures:** swipes from the screen edges and with three or four fingers.
 - **Autologon** into a locked, **unprivileged** kiosk-only local account; disable/secure the
   screensaver by policy.
 - **Windows Update:** configure **active hours + reboot deferral + reboot-into-kiosk**
@@ -147,8 +149,10 @@ WebView2 window. Full results and evidence:
   (the hook swallows key-down; Start fires on key-up), the **Alt+Tab switcher still flashes**,
   and **Alt+F4 is invisible to it** (the window closes). Touch **edge-swipes** (right→Action
   Center, bottom→Start) bypass the mouse hook entirely.
-- ➡️ Therefore **Alt+F4 / Alt+Tab / Win / edge-gesture containment must come from Assigned
-  Access / Shell Launcher**, not from the app (spec §12/OD-5).
+- ➡️ The app no longer has this hook. **Alt+F4 / Alt+Tab / Win / edge-gesture containment must come from Assigned
+  Access / Shell Launcher** and the settings in
+  [`packaging/windows/lockdown.md`](packaging/windows/lockdown.md) §3, not from the app
+  (spec §12/OD-5).
 - ✅ **Pointer capture works:** the native corner-tap exit gesture (spec §3.5) is seen over
   the focused webview. A keyboard-chord trigger ships alongside it as belt-and-suspenders
   (spec §3.5), so a locked device is never unexitable even where tap-capture is unreliable.

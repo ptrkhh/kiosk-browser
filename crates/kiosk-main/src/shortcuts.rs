@@ -1,31 +1,11 @@
-//! Shortcut blocking (P1-D2b Task 7, spec §7): swallows the OS/browser chrome
-//! shortcuts a kiosk must never expose (close tab, new window, dev tools reload,
-//! task-switching), through TWO independent vectors recovered/adapted from the
-//! (now-removed) P0 spike (`git show v0.1.0-p0:crates/kiosk-main/src/spike.rs`,
-//! also present at `753ef41^`):
+//! Shortcut blocking (P1-D2b Task 7, spec §7): on Windows, swallows the shortcuts WebView2
+//! hands us while it has focus (close tab, new window, print, reload) through
+//! `AcceleratorKeyPressed` on the `ICoreWebView2Controller`.
 //!
-//! 1. **`AcceleratorKeyPressed`** ([`install`]/`windows_impl::install_accelerator_handler`):
-//!    subscribed on the `ICoreWebView2Controller`, exactly like the spike's "Vector A".
-//!    Covers the chords WebView2 itself receives as keyboard input while focused
-//!    (Ctrl+W/N/T/P, F5, F11, the Menu/App key).
-//! 2. **`WH_KEYBOARD_LL`** (`windows_impl::install_ll_hook`): the spike's "Vector B",
-//!    on its own message-pump-isolated thread. Covers the global chords the webview
-//!    never sees as ordinary key events (Alt+F4, Alt+Tab, Win combos — Windows
-//!    intercepts these at the shell level before they ever reach an app's window
-//!    procedure, let alone WebView2's accelerator pipeline).
-//!
-//! **Neither vector is a security boundary — this is best-effort defense-in-depth
-//! only.** Per Tauri issue #13919, `WH_KEYBOARD_LL` is dropped by Windows while
-//! WebView2 has focus and the hook's callback exceeds `LowLevelHooksTimeout` (a
-//! system-wide timeout, not configurable per-hook) — a slow/loaded system can
-//! silently stop delivering hook callbacks to this process entirely, with no error
-//! surfaced here. The covering boundary for shortcut/task-switch escape is spec
-//! §7.2 (OS lockdown: Assigned Access / Shell Launcher), not this module. Never
-//! claim otherwise in a comment, telemetry field, or operator-facing doc.
-//!
-//! Both vectors decide through the one pure, host-tested [`should_swallow`] — so
-//! the accelerator handler and the low-level hook can never disagree on what counts
-//! as a shortcut to swallow.
+//! **Not a security boundary.** Alt+Tab, the Windows key and other global shortcuts never
+//! reach WebView2. A low-level keyboard hook did not stop them either: in the P0 test the
+//! Start menu still opened and Alt+F4 still closed the window (README, "input-capture
+//! gate"). Only Windows itself can block them, see `packaging/windows/lockdown.md` §3.
 
 /// Modifier-key state at the moment a candidate key was pressed. A small local
 /// struct (not a bitflags crate): four bools, no combinators needed beyond
@@ -57,7 +37,7 @@ const VK_APPS: u32 = 0x5D;
 /// `K`, for the technician exit-gesture chord below.
 const VK_K: u32 = 0x4B;
 
-/// The pure classification behind both swallow vectors (spec §7's explicit list):
+/// The pure classification of what to swallow (spec §7's explicit list):
 /// Ctrl+W/N/T/P, F5, F11, the standalone Menu/App key, Alt+F4/Tab/Esc, Ctrl+Esc,
 /// and ANY Win-key combo (Win alone is already handled by the OS as a chord
 /// trigger, so any other key held alongside it is swallowed here too). `false`
@@ -177,8 +157,8 @@ mod windows_impl {
 
     /// High bit of `GetKeyState` set = key currently down. A synchronous, per-call
     /// Win32 query (not `GetAsyncKeyState`'s "since last call" semantics) — correct
-    /// here because both call sites (the accelerator handler and the LL hook) query
-    /// it fresh at the moment they observe an interesting key, not across polls.
+    /// here because the accelerator handler queries it fresh at the moment it sees a key, not
+    /// across polls.
     fn is_down(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
         (unsafe { GetKeyState(vk.0 as i32) } as u16 & 0x8000) != 0
     }
@@ -192,17 +172,15 @@ mod windows_impl {
         }
     }
 
-    /// Vector A (P0 spike's `install_accelerator_handler`, adapted): subscribes
-    /// `AcceleratorKeyPressed` on the controller and swallows anything
+    /// Subscribes `AcceleratorKeyPressed` on the controller and swallows anything
     /// [`super::should_swallow`] names. Unlike the spike (which checked the raw vk
     /// only, e.g. "W" without actually confirming Ctrl was held), modifier state is
     /// read via `GetKeyState` — `ICoreWebView2AcceleratorKeyPressedEventArgs` carries
     /// no modifier flags of its own (confirmed against webview2-com-sys 0.38.2
     /// bindings.rs: `KeyEventKind`/`VirtualKey`/`KeyEventLParam`/`PhysicalKeyStatus`/
     /// `Handled` are its only members — `PhysicalKeyStatus.IsMenuKeyDown` reports Alt,
-    /// but nothing reports Ctrl/Shift/Win), so those three still need the same Win32
-    /// query the LL hook (below) already needs.
-    fn install_accelerator_handler(
+    /// but nothing reports Ctrl/Shift/Win), so those three need the Win32 query above.
+    pub fn install(
         window: &tauri::WebviewWindow,
         app: tauri::AppHandle,
         gesture: Option<crate::gesture::EffectiveGesture>,
@@ -252,65 +230,6 @@ mod windows_impl {
         if let Err(e) = result {
             eprintln!("shortcuts: with_webview failed, accelerator swallow will never run: {e}");
         }
-    }
-
-    // ---- Vector B: WH_KEYBOARD_LL (P0 spike's `install_ll_hooks`, adapted) --------
-    //
-    // NOT A SECURITY BOUNDARY (see module doc): Tauri #13919 — Windows silently
-    // drops delivery of this hook's callbacks while WebView2 holds keyboard focus
-    // and the callback exceeds the system `LowLevelHooksTimeout`. Kept as
-    // defense-in-depth for the chords the accelerator handler above never sees
-    // (Alt+F4/Tab, Win combos are intercepted by the shell before WebView2's
-    // accelerator pipeline runs at all). §7.2 OS lockdown (Assigned Access / Shell
-    // Launcher) is the real, covering boundary.
-
-    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-        KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
-    };
-
-    unsafe extern "system" fn kb_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if code >= 0 && (wparam.0 as u32 == WM_KEYDOWN || wparam.0 as u32 == WM_SYSKEYDOWN) {
-            let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-            if super::should_swallow(k.vkCode, current_modifiers()) {
-                return LRESULT(1); // non-zero = swallow (do not pass on)
-            }
-        }
-        CallNextHookEx(None, code, wparam, lparam)
-    }
-
-    /// Runs `WH_KEYBOARD_LL` on its own OS thread with its own message pump — a
-    /// low-level hook's callbacks are delivered by pumping messages on the
-    /// installing thread, so it must never share the Tauri/WebView2 UI thread's
-    /// pump (spec §3.1 M2 / the P0 spike's own doc comment on this exact point).
-    fn install_ll_hook() {
-        let spawned = std::thread::Builder::new()
-            .name("shortcuts-ll-hook".into())
-            .spawn(|| unsafe {
-                let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kb_hook), None, 0);
-                if hook.is_err() {
-                    eprintln!("shortcuts: SetWindowsHookExW(WH_KEYBOARD_LL) failed; global chords (Alt+F4/Tab, Win combos) will not be swallowed by this vector");
-                    return;
-                }
-                let mut msg = MSG::default();
-                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-            });
-        if let Err(e) = spawned {
-            eprintln!("shortcuts: failed to spawn the WH_KEYBOARD_LL thread: {e}");
-        }
-    }
-
-    pub fn install(
-        window: &tauri::WebviewWindow,
-        app: tauri::AppHandle,
-        gesture: Option<crate::gesture::EffectiveGesture>,
-    ) {
-        install_accelerator_handler(window, app, gesture);
-        install_ll_hook();
     }
 }
 
