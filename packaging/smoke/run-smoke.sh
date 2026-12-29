@@ -1101,6 +1101,7 @@ scenario_8() {
   # effect), so egress.filter_absent really does mean nothing is blocked --
   # operators must alert on it, and the first page load can start before the
   # filter is ready (the boot-time race reported above).
+  wait_until 20 httpd_get_at_least /off-list-probe-late 1 # the page sends it after 3 s
   local late_gets_degraded
   late_gets_degraded="$(httpd_get_count /off-list-probe-late)"
   check "the same off-list subresource is no longer blocked without the filter" \
