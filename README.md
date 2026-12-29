@@ -1,11 +1,16 @@
 # kiosk — universal kiosk browser
 
-A locked-down, single-URL kiosk browser (Rust + Tauri 2 / WebView2) for unattended
-displays. Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-design.md`](docs/superpowers/specs/2026-07-05-kiosk-browser-design.md).
+A locked-down, single-URL kiosk browser for unattended displays: Windows and Ubuntu PCs (Rust +
+Tauri 2) and Android tablets (Rust + a small Kotlin app). Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-design.md`](docs/superpowers/specs/2026-07-05-kiosk-browser-design.md).
 
-> **Status: not finished yet, and not run on a real kiosk since 2026-12-29.** The Windows and
-> Linux apps are built and tested automatically. The Android app is being built. What the app
-> will not do, on purpose, is under [Known limitations](#known-limitations).
+> **Status: 0.2.0, a test version.** All planned parts for Windows, Ubuntu and Android are built and
+> tested automatically, but this version has not run on real kiosks yet: go through the
+> [checklist for real devices](docs/testing/real-device-checklist.md) first. What the app will not
+> do, on purpose, is under [Known limitations](#known-limitations).
+
+**[Download](https://github.com/ptrkhh/kiosk-browser/releases)** ·
+[Windows](packaging/windows/README.md) · [Ubuntu](packaging/linux/lockdown.md) ·
+[Android](android/README.md)
 
 ### What it does
 
@@ -24,8 +29,9 @@ displays. Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-desi
 - **On-screen keyboard** for Windows and Linux.
 - **Logs** stay on the device, and go to Google Cloud Logging if you add a key.
 
-More than 600 tests cover the parts that need no screen. The design is in the spec linked above, and
-the plan of each step is under [`docs/superpowers/`](docs/superpowers/).
+Every change is tested with more than 500 unit tests, on Windows, in a virtual PC with both Ubuntu
+versions and on simulated tablets with Android 10, 14, 15 and 16. Specs and plans are under
+[`docs/superpowers/`](docs/superpowers/).
 
 ## Workspace layout
 

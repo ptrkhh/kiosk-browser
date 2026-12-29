@@ -1,0 +1,26 @@
+**A test version.** Everything a computer can test by itself is tested on Windows, on Ubuntu 24.04
+and 26.04, and on simulated Android tablets. It has not run on real kiosks yet. Please go through the
+[checklist for real devices](https://github.com/ptrkhh/kiosk-browser/blob/main/docs/testing/real-device-checklist.md)
+before you put it in front of the public.
+
+| Your device | File | Guide |
+|---|---|---|
+| Windows 10 or 11 PC | `kiosk-windows-x64.zip` | `README.md` in the zip |
+| Ubuntu 24.04 or 26.04 PC | `kiosk_0.2.0_amd64.deb` | [Ubuntu](https://github.com/ptrkhh/kiosk-browser/blob/main/packaging/linux/lockdown.md) |
+| Android 10 or newer tablet | `kiosk-android.apk` and `kiosk-android-setup.zip` | `README.md` in the zip |
+
+**New in 0.2.0**
+
+- **One settings file, `kiosk.ini`.** If you still have a `kiosk-config.json`,
+  [move its settings](https://github.com/ptrkhh/kiosk-browser#old-settings) first; the kiosk shows
+  an error until then. The settings from a server and the Windows installer are gone.
+- Google Cloud logging is optional. Without a key the logs stay on the device.
+- A video plays while the site cannot be reached, and there is a screen saver.
+- The kiosk has its own on-screen keyboard on Windows and Linux.
+- One package for both Ubuntu versions, set up with one command, and an app for Android tablets.
+
+**Good to know**
+
+- The Windows programs are not signed, so Windows warns at the first start.
+- The app alone does not make a safe kiosk: lock the device down with the guide.
+- [Known limitations](https://github.com/ptrkhh/kiosk-browser#known-limitations)
