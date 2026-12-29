@@ -29,6 +29,7 @@ PAGE = """<!doctype html><meta name=viewport content="width=device-width">
 fetch('/loaded');
 field.oninput = () => fetch('/typed?' + encodeURIComponent(field.value));
 let told = false;
+setInterval(() => fetch('/hang').then(r => r.text()).then(now => { while (now); }), 1000);
 setInterval(() => {
   const key = [...document.querySelectorAll('#kiosk-osk button')].find(b => b.textContent === 'a');
   if (!key || told) return;
@@ -39,12 +40,18 @@ setInterval(() => {
 </script>"""
 
 hits = []
+hang = threading.Event()  # the page stops working at its next question
 
 
 class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        hits.append(urllib.parse.unquote(self.path))
         body = PAGE.encode() if self.path == "/" else b""
+        if self.path == "/hang":
+            if hang.is_set():
+                hang.clear()
+                body = b"1"
+        else:
+            hits.append(urllib.parse.unquote(self.path))
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
@@ -320,7 +327,7 @@ def use(pc, deb):
     print("ok: a right click opens no menu", flush=True)
 
     opens(pc, "after the app is killed", lambda: pc.run("pkill -9 -x kiosk-main"), "3-killed")
-    opens(pc, "after the page hangs", lambda: pc.run("pkill -STOP WebKitWebProces"), "3-hung")
+    opens(pc, "after the page hangs", hang.set, "3-hung")
     wait("nothing is left of the hung page", lambda: pc.run("pgrep -c WebKitWebProces || true") == "1", 30)
 
     pc.keys("ctrl", "alt", "shift", "k")
