@@ -340,7 +340,7 @@ def main():
         server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Site)
         threading.Thread(target=server.serve_forever, daemon=True).start()
     started()
-    adb("root")
+    wait("adb runs as root", lambda: "root" in adb("root", check=False), 60)
     adb("wait-for-device")
     connect()
     shell("settings put global hide_error_dialogs 1")  # a slow emulator: "System UI isn't responding"
@@ -349,6 +349,8 @@ def main():
         use(tablet, args)
     except BaseException:
         tablet.pixel(0.5, 0.5, "failed")
+        print(shell("dumpsys power | grep -E 'mWakefulness=|mStayOn=|mScreenBrightnessOverride|SCREEN_BRIGHT|mUserActivitySummary';"
+                    "dumpsys window | grep -E 'mCurrentFocus|KeyguardShowing|mAwake|mDreaming|screenState'; dumpsys activity top | grep -A60 'View Hierarchy' | cut -c1-160", check=False))
         print(tablet.front(), tablet.state(), sep="\n")
         print(shell(f"content read --uri {DOOR}/logs | tail -20", check=False))
         print(shell("logcat -d -t 4000 | grep -E 'kiosk|AndroidRuntime|chromium|DEBUG|LockTask' | tail -80", check=False))
