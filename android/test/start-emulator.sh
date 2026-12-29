@@ -7,7 +7,12 @@ tools="$ANDROID_HOME/cmdline-tools/latest/bin"
 export ANDROID_AVD_HOME="$PWD/avd"
 mkdir -p "$ANDROID_AVD_HOME"
 sudo chmod 666 /dev/kvm
-(yes || true) | "$tools/sdkmanager" --install emulator platform-tools "$image" >/dev/null
+# A download is sometimes broken.
+for try in 1 2 3; do
+  if (yes || true) | "$tools/sdkmanager" --install emulator platform-tools "$image" >/dev/null; then break; fi
+  [ "$try" -lt 3 ]
+  sleep 20
+done
 echo no | "$tools/avdmanager" create avd --force --name tablet --package "$image" --device "Nexus 10"
 echo "hw.keyboard=no" >> "$ANDROID_AVD_HOME/tablet.avd/config.ini"
 nohup "$ANDROID_HOME/emulator/emulator" -avd tablet -no-window -no-audio -no-boot-anim -no-snapshot \
