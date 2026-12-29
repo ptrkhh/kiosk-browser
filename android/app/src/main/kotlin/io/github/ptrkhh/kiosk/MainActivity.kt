@@ -22,6 +22,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.File
 import org.json.JSONObject
 
 /** How often a tablet without the full lock may ask to pin the screen. */
@@ -191,10 +192,13 @@ class MainActivity : Activity(), SiteEvents {
     private fun exit() {
         main.removeCallbacksAndMessages(null)
         Core.stop()
+        File(Settings.data(this), "starts.json").delete() // this is no crash
         Lock.setExited(this, true)
         Lock.off(this)
         Lock.openTablet(this)
         finishAndRemoveTask()
+        // Seen once on Android 14: neither of the two happened. The next process opens the tablet.
+        main.postDelayed({ Process.killProcess(Process.myPid()) }, 1000)
     }
 
     override fun onDestroy() {
