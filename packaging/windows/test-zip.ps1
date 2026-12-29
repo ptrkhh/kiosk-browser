@@ -106,8 +106,7 @@ Check 'without the launcher the kiosk ends too' (Wait-For 10 { -not (Get-Process
 
 $config | Set-Content "$folder\kiosk-config.json"
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
-Check 'the site opens again' (Wait-For 60 { (Get-PageLoads) -ge 3 })
-Start-Sleep 10
+Start-Sleep 20 # nobody is there, so the screen saver can start even before the site has opened
 Save-Screen 'screensaver'
 $loads = Get-PageLoads
 Click-Screen
