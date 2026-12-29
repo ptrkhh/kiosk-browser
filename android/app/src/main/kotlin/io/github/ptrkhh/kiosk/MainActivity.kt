@@ -3,8 +3,10 @@ package io.github.ptrkhh.kiosk
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -22,7 +24,6 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import java.io.File
 import org.json.JSONObject
 
 /** How often a tablet without the full lock may ask to pin the screen. */
@@ -58,7 +59,10 @@ class MainActivity : Activity(), SiteEvents {
             return
         }
         Lock.prepare(this)
-        if (Lock.isFirstStart(this)) startActivity(Intent(this, CurtainActivity::class.java))
+        if (Lock.isFirstStart(this)) {
+            Settings.forgetStarts(this)
+            startActivity(Intent(this, CurtainActivity::class.java))
+        }
         Thread.setDefaultUncaughtExceptionHandler { _, error ->
             Core.log("panic", error.stackTraceToString())
             Core.stop()
@@ -85,12 +89,17 @@ class MainActivity : Activity(), SiteEvents {
         for ((name, permission) in permissions) {
             if (!Lock.has(this, permission)) Core.log("warn", "Android does not let the app use: $name")
         }
+        registerReceiver(slept, IntentFilter(Intent.ACTION_SCREEN_OFF))
         if (view.isNull("error")) {
             Site.watchServiceWorkers(view.getBoolean("clear_data"))
         } else {
             val device = view.getString("device_id")
             cover(Message(this, "Kiosk safe mode\n\ndevice: $device\n\n${view.getString("error")}"))
         }
+    }
+
+    private val slept = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = Core.event("slept")
     }
 
     private fun command(name: String, url: String) {
@@ -150,7 +159,10 @@ class MainActivity : Activity(), SiteEvents {
             }
         }
         // Without an answer the screen would stay black forever.
-        main.postDelayed(finish, 10_000)
+        main.postDelayed({
+            if (!done) Core.log("warn", "Android did not say that the last visitor's data is deleted")
+            finish()
+        }, 10_000)
         Site.clear(this, finish)
     }
 
@@ -161,6 +173,8 @@ class MainActivity : Activity(), SiteEvents {
     }
 
     override fun failed() = Core.event("failed")
+
+    override fun typed() = active()
 
     override fun strayed() {
         if (showing == "site") open()
@@ -191,8 +205,9 @@ class MainActivity : Activity(), SiteEvents {
 
     private fun exit() {
         main.removeCallbacksAndMessages(null)
+        running = false // or the lock comes back
         Core.stop()
-        File(Settings.data(this), "starts.json").delete() // this is no crash
+        Settings.forgetStarts(this)
         Lock.setExited(this, true)
         Lock.off(this)
         Lock.openTablet(this)
@@ -212,12 +227,13 @@ class MainActivity : Activity(), SiteEvents {
         override fun run() {
             main.removeCallbacks(this)
             val now = SystemClock.elapsedRealtime()
-            val mayAsk = Lock.isOwner(this@MainActivity) || now - askedAt >= ASK_AGAIN_MS
+            val full = Lock.isOwner(this@MainActivity)
+            val mayAsk = full || now - askedAt >= ASK_AGAIN_MS
             if (hasWindowFocus() && !Lock.isOn(this@MainActivity) && mayAsk) {
                 askedAt = now
                 Lock.on(this@MainActivity)
             }
-            main.postDelayed(this, ASK_AGAIN_MS)
+            main.postDelayed(this, if (full && !Lock.isOn(this@MainActivity)) 1000 else ASK_AGAIN_MS)
         }
     }
 

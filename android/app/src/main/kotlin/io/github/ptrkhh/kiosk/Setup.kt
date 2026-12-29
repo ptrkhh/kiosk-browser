@@ -115,7 +115,7 @@ class SetupProvider : ContentProvider() {
         when (method) {
             "stop" -> {
                 Lock.setExited(context, false)
-                File(Settings.data(context), "starts.json").delete() // this is no crash
+                Settings.forgetStarts(context)
                 Handler(Looper.getMainLooper()).postDelayed({ Process.killProcess(Process.myPid()) }, 300)
             }
             "release" -> Lock.release(context)

@@ -37,6 +37,8 @@ object Lock {
         }
         policies.addPersistentPreferredActivity(admin, home, ComponentName(context, MainActivity::class.java))
         policies.setKeyguardDisabled(admin, true)
+        // The notifications lead to the settings, and after a restart the lock needs a moment.
+        policies.setStatusBarDisabled(admin, true)
         // Safe boot starts without the kiosk. Error dialogs would stay on the screen.
         policies.addUserRestriction(admin, UserManager.DISALLOW_SAFE_BOOT)
         policies.addUserRestriction(admin, UserManager.DISALLOW_SYSTEM_ERROR_DIALOGS)
@@ -67,16 +69,29 @@ object Lock {
     val localNetwork =
         if (Build.VERSION.SDK_INT >= 37) listOf(Manifest.permission.ACCESS_LOCAL_NETWORK) else emptyList()
 
-    fun isOn(context: Context) =
-        context.getSystemService(ActivityManager::class.java).lockTaskModeState !=
-            ActivityManager.LOCK_TASK_MODE_NONE
+    private fun mode(context: Context) = context.getSystemService(ActivityManager::class.java).lockTaskModeState
 
+    /** The full lock, or a pinned screen if the tablet cannot have that. */
+    fun isOn(context: Context) = when (mode(context)) {
+        ActivityManager.LOCK_TASK_MODE_NONE -> false
+        ActivityManager.LOCK_TASK_MODE_PINNED -> !isOwner(context)
+        else -> true
+    }
+
+    /** May need another try: Android refuses while another page is still in front. */
     fun on(activity: Activity) {
-        if (!isOn(activity)) activity.startLockTask()
+        if (isOn(activity)) return
+        try {
+            if (mode(activity) == ActivityManager.LOCK_TASK_MODE_PINNED) activity.stopLockTask()
+            activity.startLockTask()
+        } catch (e: IllegalArgumentException) {
+            Core.log("warn", "Android did not lock the tablet yet: ${e.message}")
+        }
     }
 
     fun off(activity: Activity) {
-        if (isOn(activity)) activity.stopLockTask()
+        if (mode(activity) != ActivityManager.LOCK_TASK_MODE_NONE) activity.stopLockTask()
+        if (isOwner(activity)) policies(activity).setStatusBarDisabled(admin(activity), false)
     }
 
     /** Gives the tablet back: no owner, no rules. */
@@ -85,6 +100,7 @@ object Lock {
         val policies = policies(context)
         policies.clearPackagePersistentPreferredActivities(admin(context), context.packageName)
         policies.setKeyguardDisabled(admin(context), false)
+        policies.setStatusBarDisabled(admin(context), false)
         policies.clearUserRestriction(admin(context), UserManager.DISALLOW_SAFE_BOOT)
         policies.clearUserRestriction(admin(context), UserManager.DISALLOW_SYSTEM_ERROR_DIALOGS)
         policies.setSystemUpdatePolicy(admin(context), null)

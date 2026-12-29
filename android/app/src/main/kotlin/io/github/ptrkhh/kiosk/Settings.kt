@@ -14,6 +14,9 @@ object Settings {
     fun data(context: Context) = File(context.filesDir, "data").apply { mkdirs() }
     fun exist(context: Context) = File(folder(context), INI).exists()
 
+    /** This start or end is no crash; see `crash_loop` in crates/kiosk-android. */
+    fun forgetStarts(context: Context) = File(data(context), "starts.json").delete()
+
     /** From the QR code: the text of both files. */
     fun save(context: Context, extras: PersistableBundle?) {
         for (name in listOf(INI, JSON)) {

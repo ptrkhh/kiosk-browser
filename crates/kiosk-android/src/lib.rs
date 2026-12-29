@@ -51,6 +51,7 @@ pub struct Kiosk {
     telem: Telemetry,
     pin: PinPadState,
     taps: Mutex<Option<(TapCounter, EffectiveGesture)>>,
+    idle_reset: bool,
     tx: mpsc::Sender<AppEvent>,
     cancel: CancellationToken,
     _runtime: tokio::runtime::Runtime,
@@ -195,6 +196,7 @@ impl Kiosk {
             telem,
             pin: PinPadState::new(pin_hash, data.to_path_buf()),
             taps: Mutex::new(gesture.map(|g| (TapCounter::new(g.taps, TAP_WINDOW_MS), g))),
+            idle_reset: config.content.idle_reset_seconds > 0,
             tx,
             cancel,
             _runtime: runtime,
@@ -211,13 +213,16 @@ impl Kiosk {
     }
 
     /// `failed`: the site did not load. `cleared`: the visitor's data is deleted. `touched`: a
-    /// touch ended the screen saver. `shown`: the site is on the screen.
+    /// touch ended the screen saver. `shown`: the site is on the screen. `slept`: the screen went
+    /// off, and the idle timer stands still until it is on again.
     pub fn event(&self, name: &str) {
         let event = match name {
             "failed" => AppEvent::NavigationFailed,
             "cleared" => AppEvent::ProfileCleared,
             "touched" => AppEvent::Touched,
             "shown" => AppEvent::SiteShown,
+            "slept" if self.idle_reset => AppEvent::IdleExpired,
+            "slept" => return,
             _ => return debug_assert!(false, "unknown event {name}"),
         };
         let _ = self.tx.try_send(event);

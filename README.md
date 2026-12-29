@@ -88,7 +88,7 @@ they go in `/etc/kiosk`, and on Android [the set-up](android/README.md) copies t
 |---|---|---|
 | `content.url` | — | an address that replaces the one in `kiosk.ini`; `{device_id}` in it becomes the device's name |
 | `content.allowlist` | `[]` | what the site may open and load. Empty: everything on the site's own server and nothing else. If you fill it in, list the site's own server too: `["https://example.com/*", "https://cdn.example.com/*"]` |
-| `content.idle_reset_seconds` | `180` | go back to the start page after this long without a touch; `0`: never |
+| `content.idle_reset_seconds` | `180` | go back to the start page after this long without a touch, on Android also when the screen is turned off; `0`: never |
 | `content.clear_data_on_reset` | `true` | also delete cookies, forms and logins at that moment |
 | `content.zoom` | `1.0` | page size |
 | `content.permissions` | all `false` | `camera`, `microphone`, `geolocation`, `notifications`, `clipboard_read` |
@@ -110,7 +110,7 @@ With `clear_data_on_reset`, the last visitor's data is deleted before it starts.
 Windows it opens when a field is touched, never by a mouse click, so turn off
 [Windows' own keyboard](packaging/windows/README.md#touch-keyboard). On Linux it opens for every
 field. It does not open for fields inside a frame from another page or in a closed web component.
-Android uses the tablet's own keyboard.
+Android uses the tablet's own keyboard. It is asked not to remember what visitors type.
 
 The files are not signed: whoever can change them decides what the kiosk shows. Make sure the
 kiosk account can read but not change them. The few settings that are not listed here, such as

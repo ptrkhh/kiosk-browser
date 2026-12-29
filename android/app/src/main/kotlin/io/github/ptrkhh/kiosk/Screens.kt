@@ -25,11 +25,21 @@ class Video(context: Context, private val name: String) : SurfaceView(context), 
         holder.addCallback(this)
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        val own = File(Settings.folder(context), name)
-        player = MediaPlayer().apply {
+    override fun surfaceCreated(holder: SurfaceHolder) =
+        play(holder, File(Settings.folder(context), name).takeIf { it.exists() })
+
+    /** The owner's video, or the one in the app if there is none or it does not work. */
+    private fun play(holder: SurfaceHolder, own: File?) {
+        val failed = { reason: String ->
+            Core.log("warn", "$name cannot be played ($reason)")
+            player?.release()
+            player = null
+            if (own != null) play(holder, null)
+        }
+        player = MediaPlayer()
+        player?.apply {
             setOnErrorListener { _, what, extra ->
-                Core.log("warn", "$name cannot be played ($what, $extra)")
+                failed("$what, $extra")
                 true
             }
             setOnPreparedListener {
@@ -39,10 +49,10 @@ class Video(context: Context, private val name: String) : SurfaceView(context), 
             }
             try {
                 setDisplay(holder)
-                if (own.exists()) setDataSource(own.path) else context.assets.openFd(name).use { setDataSource(it) }
+                if (own != null) setDataSource(own.path) else context.assets.openFd(name).use { setDataSource(it) }
                 prepareAsync()
             } catch (e: java.io.IOException) {
-                Core.log("warn", "$name cannot be played ($e)")
+                failed("$e")
             }
         }
     }

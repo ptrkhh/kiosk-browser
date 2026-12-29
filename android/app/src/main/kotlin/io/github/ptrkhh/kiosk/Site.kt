@@ -1,10 +1,16 @@
 package io.github.ptrkhh.kiosk
 
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.http.SslError
+import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.TextAttribute
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.HttpAuthHandler
@@ -26,11 +32,12 @@ import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
 import android.webkit.WebViewRenderProcess
 import android.webkit.WebViewRenderProcessClient
+import androidx.annotation.RequiresApi
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 
-/** What the owner's page says back. All on the main thread. */
+/** What the owner's page says back. All on the main thread, but [typed]. */
 interface SiteEvents {
     /** The page is on the screen. */
     fun shown()
@@ -43,6 +50,56 @@ interface SiteEvents {
 
     /** Its process ended; this [Site] cannot be used any more. */
     fun died()
+
+    /** Somebody uses the tablet's keyboard. Any thread. */
+    fun typed()
+}
+
+/**
+ * The tablet's keyboard is an app of its own: touches on it do not reach the kiosk, only the text
+ * does. It is asked not to remember what visitors type.
+ */
+@SuppressLint("ViewConstructor")
+private class TypingView(context: Context, private val typed: () -> Unit) : WebView(context) {
+    override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
+        val page = super.onCreateInputConnection(info) ?: return null
+        info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        return Typing(page)
+    }
+
+    private inner class Typing(page: InputConnection) : InputConnectionWrapper(page, false) {
+        override fun commitText(text: CharSequence?, cursor: Int): Boolean {
+            typed()
+            return super.commitText(text, cursor)
+        }
+
+        override fun setComposingText(text: CharSequence?, cursor: Int): Boolean {
+            typed()
+            return super.setComposingText(text, cursor)
+        }
+
+        @RequiresApi(33)
+        override fun commitText(text: CharSequence, cursor: Int, attribute: TextAttribute?): Boolean {
+            typed()
+            return super.commitText(text, cursor, attribute)
+        }
+
+        @RequiresApi(33)
+        override fun setComposingText(text: CharSequence, cursor: Int, attribute: TextAttribute?): Boolean {
+            typed()
+            return super.setComposingText(text, cursor, attribute)
+        }
+
+        override fun deleteSurroundingText(before: Int, after: Int): Boolean {
+            typed()
+            return super.deleteSurroundingText(before, after)
+        }
+
+        override fun sendKeyEvent(event: KeyEvent?): Boolean {
+            typed()
+            return super.sendKeyEvent(event)
+        }
+    }
 }
 
 private fun blocked() = WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), "".byteInputStream())
@@ -65,7 +122,7 @@ class Site(
     zoom: Double,
     clearData: Boolean,
 ) {
-    val view = WebView(context)
+    val view: WebView = TypingView(context, events::typed)
     private var visible = false
     private var hangs = 0
 
@@ -234,6 +291,7 @@ class Site(
         fun clear(context: Context, done: () -> Unit) {
             WebViewDatabase.getInstance(context).clearHttpAuthUsernamePassword()
             GeolocationPermissions.getInstance().clearAll()
+            context.getSystemService(ClipboardManager::class.java).clearPrimaryClip()
             val storage = WebStorage.getInstance()
             if (CLEARS_ALL) {
                 WebStorageCompat.deleteBrowsingData(storage, context.mainExecutor) { done() }

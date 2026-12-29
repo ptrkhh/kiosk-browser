@@ -28,6 +28,8 @@ PAGE = """<!doctype html><meta name="viewport" content="width=device-width">
 <style>body{margin:0;background:#00a000;height:100vh} a,input{position:absolute;left:30%;width:40%;font-size:24px}</style>
 <input id="field" style="top:20%">
 <a id="link" style="top:50%" href="http://localhost:OTHER/link">other site</a>
+<a style="top:60%" href="/file.zip" download>file</a>
+<input type="file" style="top:70%">
 <script>
 const tell = (path) => fetch(path);
 const db = () => new Promise((ok) => { const r = indexedDB.open('d'); r.onupgradeneeded = () => r.result.createObjectStore('s');
@@ -47,7 +49,7 @@ const db = () => new Promise((ok) => { const r = indexedDB.open('d'); r.onupgrad
   await tell('/stored');
   fetch('http://localhost:OTHER/fetch', { mode: 'no-cors' });
   new Image().src = 'http://localhost:OTHER/image';
-  alert('box'); tell('/no-box');
+  alert('box'); print(); tell('/no-box');
 })();
 document.getElementById('field').addEventListener('input', (e) => tell('/typed?' + e.target.value));
 if (location.search === '?hang') setTimeout(() => { for (;;); }, 500);
@@ -180,9 +182,17 @@ class Tablet:
                 self.touch(x, y)
         return self.shows_site(name)
 
+    def type(self):
+        """The "g" on the tablet's own keyboard."""
+        self.touch(0.45, 0.665)
+
     def ask_for_pin(self):
         x, y = int(self.width * 0.03), int(self.height * 0.03)
         shell("; ".join([f"input tap {x} {y}"] * 3))
+
+    def enter_pin(self):
+        expect("the staff exit", all(self.press(key) for key in ("1", "2", "3", "4", "OK")))
+        wait("the PIN opens the tablet", lambda: APP not in self.front(), 30)
 
 
 def connect():
@@ -221,6 +231,7 @@ def use(tablet, args):
         shell("pm create-user somebody")  # as with an account: no full lock
 
     write(0, 0)
+    (settings / "kiosk-offline.mp4").write_text("no video")  # the app's own one plays instead
     found = opens(tablet, "after the USB set-up", set_up, "1-start")
     expect("a new kiosk has no data", found == "/found?")
     expect(f"the lock is {args.lock}", f"lock={args.lock}" in tablet.state())
@@ -243,6 +254,10 @@ def use(tablet, args):
     shell(f"input swipe {tablet.width // 2} {tablet.height * 52 // 100} {tablet.width // 2} {tablet.height * 52 // 100} 1500")
     time.sleep(2)
     expect("a link to another server does nothing", not other_hits and tablet.shows_site("3-link"))
+    for what, y in (("a download", 0.62), ("a file picker", 0.72)):
+        tablet.touch(0.33, y)
+        time.sleep(3)
+        expect(f"{what} opens nothing", APP in tablet.front() and tablet.shows_site("3-link"))
     tablet.touch(0.5, 0.22)
     wait("the tablet's keyboard opens", lambda: "mInputShown=true" in shell("dumpsys input_method"), 20)
     shell("input text hi")
@@ -284,6 +299,22 @@ def use(tablet, args):
     expect("it is a picture, not black", max(tablet.pixel(0.1, 0.1, "11-screensaver")) > 20)
     found = opens(tablet, "after a touch on the screen saver", lambda: tablet.touch(0.4, 0.52), "12-touched")
     expect(f"without the last visitor's data: {found}", found in clean)
+    before = len(hits)
+    tablet.touch(0.5, 0.22)
+    wait("the keyboard opens again", lambda: "mInputShown=true" in shell("dumpsys input_method"), 20)
+    for _ in range(6):
+        tablet.type()
+        time.sleep(3)
+    expect("typing on the tablet's keyboard reaches the site", any(hit.startswith("/typed?") for hit in hits[before:]))
+    expect("and counts as using it", "/stored" not in hits[before:])
+    if full:  # with the weak lock Android's lock screen comes up
+        before = len(hits)
+        shell("input keyevent SLEEP")
+        wait("when the tablet sleeps, the site opens again at once", lambda: "/stored" in hits[before:], 10)
+        found = next(hit for hit in hits[before:] if hit.startswith("/found"))
+        expect(f"without the last visitor's data: {found}", found in clean)
+        shell("input keyevent WAKEUP")
+        wait("and it is there when the tablet wakes up", lambda: tablet.shows_site("12-awake"), 20)
 
     write(0, 0)
 
@@ -312,8 +343,7 @@ def use(tablet, args):
     tablet.pixel(0.1, 0.35, "17-pin")
     tablet.press("OK")
     wait("a wrong PIN is refused", lambda: "Wrong PIN" in tablet.text(), 20)
-    expect("the staff exit", all(tablet.press(key) for key in ("1", "2", "3", "4", "OK")))
-    wait("the PIN opens the tablet", lambda: APP not in tablet.front(), 30)
+    tablet.enter_pin()
     shell("input keyevent HOME")
     time.sleep(3)
     expect("the home button does not bring the kiosk back", APP not in tablet.front())
@@ -328,6 +358,18 @@ def use(tablet, args):
         shell(f"content call --uri {DOOR} --method release")
         # Android starts the app again, so the first answer can be missing.
         wait("the tablet can be given back", lambda: "lock=weak" in tablet.state(), 20)
+        return
+    before = len(hits)
+    tablet.ask_for_pin()
+    tablet.enter_pin()
+    open_icon()
+    wait("the kiosk is back", lambda: "/stored" in hits[before:], 60)
+    time.sleep(3)
+    for x, y in ((0.516, 0.955), (0.551, 0.873)):  # "No thanks" on Android 14 and up, and on 10
+        tablet.touch(x, y)
+    time.sleep(3)
+    expect("without pinning the site is there, too", "locked=false" in tablet.state() and tablet.shows_site("19-declined"))
+    wait("after a while it asks again", lambda: tablet.ready("19-declined") and "locked=true" in tablet.state(), 90)
 
 
 def main():

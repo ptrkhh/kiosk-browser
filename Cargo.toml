@@ -4,7 +4,6 @@ members = [
     "crates/kiosk-core",
     "crates/kiosk-runtime",
     "crates/kiosk-android",
-    "crates/kiosk-android",
     "crates/kiosk-main",
     "crates/kiosk-launcher",
     "crates/kiosk-smoke",
