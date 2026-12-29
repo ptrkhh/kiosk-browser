@@ -113,7 +113,6 @@ start_compositor() {
 stop_compositor() {
   kill "${WESTON_PID:-}" 2>/dev/null || true
   wait "${WESTON_PID:-}" 2>/dev/null || true
-  reap_launch_dir   # before RUNTIME_DIR goes away -- LAUNCH_DIR lives inside it
   rm -rf "$RUNTIME_DIR" "$SERVE_DIR" "$CONFIG_DIR"
 }
 trap stop_compositor EXIT
@@ -978,7 +977,7 @@ scenario_12() {
     return
   fi
   stage_config home.html
-  start_kiosk wayland
+  DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent start_kiosk wayland
   wait_until 15 event_at_least app.start 1
   wait_until 15 config_warn_field_count keep_awake 1
   check "keep-awake child failure is a config.warn" \
