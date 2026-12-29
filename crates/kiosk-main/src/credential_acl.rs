@@ -509,12 +509,12 @@ mod tests {
         // The usual setup: an administrator owns the file, the kiosk account may only read it.
         for change in [
             vec!["/remove:g".into(), "*S-1-5-32-545".into()],
+            vec!["/setowner".into(), "*S-1-5-32-544".into()],
             vec![
                 "/grant:r".into(),
                 format!("*{sid}:(R)"),
                 "*S-1-5-18:(F)".into(),
             ],
-            vec!["/setowner".into(), "*S-1-5-32-544".into()],
         ] {
             let out = Command::new("icacls").arg(&file).args(&change).output();
             let out = out.expect("failed to spawn icacls");
@@ -524,12 +524,14 @@ mod tests {
             credential_is_owner_only(&file).expect("DACL should read cleanly"),
             "the account this runs as may read the file without owning it"
         );
-        let out = Command::new("icacls")
-            .arg(&file)
-            .args(["/setowner", &format!("*{sid}")])
-            .output()
-            .expect("failed to spawn icacls /setowner");
-        assert!(out.status.success(), "icacls /setowner failed: {out:?}");
+        for change in [
+            ["/grant:r".into(), format!("*{sid}:(F)")],
+            ["/setowner".into(), format!("*{sid}")],
+        ] {
+            let out = Command::new("icacls").arg(&file).args(&change).output();
+            let out = out.expect("failed to spawn icacls");
+            assert!(out.status.success(), "icacls {change:?} failed: {out:?}");
+        }
 
         // Step 4: a path that does not exist must fail closed with Err.
         let missing = dir.path().join("does-not-exist.json");
