@@ -60,14 +60,6 @@ pub enum Fallback {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum TouchKeyboard {
-    Auto,
-    On,
-    Off,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum UrlDetail {
     Path,
     Host,
@@ -99,8 +91,6 @@ pub struct Content {
     #[serde(default)]
     pub allowlist: Vec<String>,
     #[serde(default)]
-    pub frame_allowlist: Option<Vec<String>>,
-    #[serde(default)]
     pub scheme_allowlist: Vec<String>,
     #[serde(default = "d_fallback")]
     pub fallback: Fallback,
@@ -108,16 +98,10 @@ pub struct Content {
     pub error_max_retries: u32,
     #[serde(default = "d_zoom")]
     pub zoom: f64,
-    #[serde(default)]
-    pub inject_css: String,
-    #[serde(default)]
-    pub inject_js: String,
     #[serde(default = "d_idle_reset")]
     pub idle_reset_seconds: u64,
     #[serde(default = "d_true")]
     pub clear_data_on_reset: bool,
-    #[serde(default)]
-    pub pdf_view: bool,
     #[serde(default)]
     pub permissions: Permissions,
     #[serde(flatten)]
@@ -169,10 +153,6 @@ pub enum GestureRegion {
 pub struct ExitGesture {
     pub taps: u8,
     pub region: GestureRegion,
-    #[serde(default)]
-    pub min_len: Option<u8>,
-    #[serde(default)]
-    pub alphanumeric: bool,
     pub pin_hash: String,
     #[serde(flatten)]
     pub unknown: Map<String, Value>,
@@ -180,20 +160,12 @@ pub struct ExitGesture {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Input {
-    #[serde(default = "d_touch_keyboard")]
-    pub touch_keyboard: TouchKeyboard,
-    #[serde(default)]
-    pub allow_context_menu: bool,
     #[serde(default)]
     pub allow_text_selection: bool,
     #[serde(default)]
     pub exit_gesture: Option<ExitGesture>,
     #[serde(flatten)]
     pub unknown: Map<String, Value>,
-}
-
-fn d_touch_keyboard() -> TouchKeyboard {
-    TouchKeyboard::Auto
 }
 
 impl Default for Input {
@@ -323,13 +295,10 @@ mod tests {
         assert_eq!(c.content.zoom, 1.0);
         assert_eq!(c.content.idle_reset_seconds, 180);
         assert!(c.content.clear_data_on_reset);
-        assert!(!c.content.pdf_view);
         assert!(!c.content.permissions.camera);
         assert_eq!(c.display.cursor_autohide_seconds, 5);
         assert_eq!(c.display.monitor, 0);
         assert!(c.display.keep_awake);
-        assert_eq!(c.input.touch_keyboard, TouchKeyboard::Auto);
-        assert!(!c.input.allow_context_menu);
         assert!(!c.input.allow_text_selection);
         assert_eq!(c.input.exit_gesture, None);
         assert_eq!(
@@ -361,8 +330,7 @@ mod tests {
             "zoom": 1.25,
             "idle_reset_seconds": 0
           },
-          "input": { "touch_keyboard": "off",
-                     "exit_gesture": { "taps": 5, "region": "top-right", "pin_hash": "$argon2id$x" } },
+          "input": { "exit_gesture": { "taps": 5, "region": "top-right", "pin_hash": "$argon2id$x" } },
           "logging": { "url_detail": "full" }
         }"#;
         let c: RemoteConfig = serde_json::from_str(json).expect("valid");
@@ -375,7 +343,6 @@ mod tests {
         assert_eq!(c.content.fallback, Fallback::ErrorPage);
         assert_eq!(c.content.zoom, 1.25);
         assert_eq!(c.content.idle_reset_seconds, 0);
-        assert_eq!(c.input.touch_keyboard, TouchKeyboard::Off);
         let g = c.input.exit_gesture.expect("gesture");
         assert_eq!(g.taps, 5);
         assert_eq!(g.region, GestureRegion::TopRight);
