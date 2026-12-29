@@ -304,6 +304,8 @@ def use(tablet, args):
     before = len(hits)
     tablet.touch(0.5, 0.22)
     wait("the keyboard opens again", lambda: "mInputShown=true" in shell("dumpsys input_method"), 20)
+    time.sleep(4)  # it slides in; a touch before that would hit the page and close it
+    expect("the keyboard stays open", "mInputShown=true" in shell("dumpsys input_method"))
     for _ in range(6):
         tablet.type()
         time.sleep(3)
