@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE="${KIOSK_DEB_STAGE:-$ROOT/packaging/linux/.stage}"
@@ -10,15 +11,16 @@ test -x "$ROOT/target/release/kiosk-main"
 test -x "$ROOT/target/release/kiosk-launcher"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/lib/kiosk" "$STAGE/usr/share/kiosk" \
-  "$STAGE/lib/systemd/system"
+  "$STAGE/usr/lib/systemd/system"
 
 install -m 0755 "$ROOT/target/release/kiosk-main" "$STAGE/usr/lib/kiosk/kiosk-main"
 install -m 0755 "$ROOT/target/release/kiosk-launcher" "$STAGE/usr/lib/kiosk/kiosk-launcher"
 install -m 0755 "$ROOT/target/release/examples/kioskctl" "$STAGE/usr/lib/kiosk/kioskctl"
+strip --strip-unneeded "$STAGE"/usr/lib/kiosk/{kiosk-main,kiosk-launcher,kioskctl}
 for page in offline.html pinpad.html safe.html splash.html; do
   install -m 0644 "$ROOT/crates/kiosk-main/bundled/$page" "$STAGE/usr/lib/kiosk/$page"
 done
-install -m 0644 "$ROOT/packaging/linux/kiosk.service" "$STAGE/lib/systemd/system/kiosk.service"
+install -m 0644 "$ROOT/packaging/linux/kiosk.service" "$STAGE/usr/lib/systemd/system/kiosk.service"
 install -m 0644 "$ROOT/dist-template/kiosk.ini" "$STAGE/usr/share/kiosk/kiosk.ini.example"
 install -m 0644 "$ROOT/dist-template/kiosk-config.json" \
   "$STAGE/usr/share/kiosk/kiosk-config.json.example"
@@ -47,7 +49,7 @@ kiosk ($VERSION) stable; urgency=medium
 
   * See https://github.com/ptrkhh/kiosk-browser/releases
 
- -- kiosk browser maintainers <maintainers@example.invalid>  $(date -R)
+ -- ptrkhh <ptrkhh@users.noreply.github.com>  $(date -R)
 CHANGELOG
 install -d "$STAGE/usr/share/doc/kiosk"
 gzip -9nc "$SHLIBDEPS_DIR/changelog" > "$STAGE/usr/share/doc/kiosk/changelog.gz"
@@ -55,6 +57,7 @@ gzip -9nc "$SHLIBDEPS_DIR/changelog" > "$STAGE/usr/share/doc/kiosk/changelog.gz"
   -c"$STAGE/DEBIAN/control" -l"$SHLIBDEPS_DIR/changelog" \
   -T"$STAGE/DEBIAN/substvars" -O"$STAGE/DEBIAN/control.generated")
 mv "$STAGE/DEBIAN/control.generated" "$STAGE/DEBIAN/control"
+rm "$STAGE/DEBIAN/substvars"
 if grep -q '${shlibs:Depends}' "$STAGE/DEBIAN/control"; then
   echo "refusing to package literal shlibs substvar" >&2
   exit 1
