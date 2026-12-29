@@ -104,6 +104,9 @@ pub struct Display {
     pub monitor: u32,
     #[serde(default = "d_true")]
     pub keep_awake: bool,
+    /// Time without input until the screen saver plays. 0: never.
+    #[serde(default)]
+    pub screensaver_seconds: u64,
     #[serde(flatten)]
     pub unknown: Map<String, Value>,
 }

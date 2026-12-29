@@ -117,6 +117,16 @@ pub fn validate(cfg: &RemoteConfig) -> Result<Vec<String>, ConfigError> {
         ));
     }
 
+    if cfg.display.screensaver_seconds != 0 {
+        range_u64(
+            cfg.display.screensaver_seconds,
+            10,
+            86_400,
+            "display.screensaver_seconds",
+            &mut errors,
+        );
+    }
+
     // logging
     range_u64(
         cfg.logging.health_sample_s,
@@ -198,6 +208,23 @@ mod tests {
     fn empty_config_is_valid_with_no_warnings() {
         let warnings = validate(&cfg("{}")).expect("defaults are valid");
         assert!(warnings.is_empty(), "got {warnings:?}");
+    }
+
+    #[test]
+    fn the_screensaver_is_off_or_starts_after_ten_seconds_to_a_day() {
+        for (seconds, ok) in [
+            (0, true),
+            (9, false),
+            (10, true),
+            (86_400, true),
+            (86_401, false),
+        ] {
+            let c = cfg(&format!(
+                r#"{{"display":{{"screensaver_seconds":{seconds}}}}}"#
+            ));
+            assert_eq!(validate(&c).is_ok(), ok, "{seconds}");
+        }
+        assert_eq!(cfg("{}").display.screensaver_seconds, 0);
     }
 
     #[test]
