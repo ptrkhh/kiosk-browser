@@ -1,0 +1,9 @@
+{
+  "revision": 1,
+  "content": {
+    "allowlist": [],
+    "idle_reset_seconds": 180,
+    "clear_data_on_reset": true,
+    "zoom": 1.0
+  }
+}

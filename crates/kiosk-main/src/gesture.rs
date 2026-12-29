@@ -84,7 +84,7 @@ pub struct EffectiveGesture {
 }
 
 /// Bootstrap's `[exit_gesture] region` is a free-form ini string (validated only at
-/// the point of use), not the typed `GestureRegion` remote config gets — parsed
+/// the point of use), not the typed `GestureRegion` `kiosk-config.json` gets — parsed
 /// here with the same default (`top-left`) `bootstrap.rs`'s own parser already
 /// falls back to when the key is absent, so an unrecognized value degrades to that
 /// default rather than panicking or silently disabling the whole gesture.

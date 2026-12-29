@@ -65,7 +65,7 @@ pub(crate) const ENFORCE_ALL_FRAMES: bool = true;
 /// caller (`main.rs`'s builder line) always passes [`ENFORCE_ALL_FRAMES`] (`true`), so on
 /// Linux every frame — sub-frames included — is covered here as the navigation-policy
 /// fallback; the WebKit content filter in `egress.rs` independently enforces resource
-/// egress for the same signed origin set.
+/// egress for the same origin set.
 pub(crate) fn should_block(
     policy: &NavPolicy,
     url: &str,

@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn a_signed_empty_config_leaves_scheme_allowlist_empty_and_blocks_by_default() {
+    fn an_empty_config_leaves_scheme_allowlist_empty_and_blocks_by_default() {
         // The `{}` document: `Content::default()` carries an empty scheme_allowlist.
         let content = crate::config::schema::Content::default();
         assert!(

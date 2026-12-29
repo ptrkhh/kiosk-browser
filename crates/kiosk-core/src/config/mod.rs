@@ -177,4 +177,19 @@ mod manager_tests {
         .unwrap();
         assert!(warnings.iter().any(|w| w.contains("opaque GUID")));
     }
+
+    /// The files we ship must work as they are: no errors, no warnings, no Google key.
+    #[test]
+    fn the_shipped_templates_load() {
+        let ini = include_str!("../../../../dist-template/kiosk.ini");
+        let settings = include_bytes!("../../../../dist-template/kiosk-config.json");
+        let bootstrap = bootstrap::BootstrapConfig::parse(ini).unwrap();
+        assert_eq!(bootstrap.credential, None);
+        assert_eq!(bootstrap.exit_gesture, None);
+
+        let (manager, warnings) =
+            ConfigManager::load(bootstrap, "device".to_string(), Some(settings)).unwrap();
+        assert_eq!(warnings, Vec::<String>::new());
+        assert_eq!(manager.home_url(), "https://example.com/");
+    }
 }

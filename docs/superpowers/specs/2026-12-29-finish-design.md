@@ -30,6 +30,7 @@ gets out of the app through something the app itself opened; a lost Android sign
 | Key storage | A plain file is accepted, with an encrypted disk and one write-only key per device. |
 | Typing on Windows | The app's own on-screen keyboard, opened by touch only, never by a mouse. |
 | Offline video | A calm silent loop with "We'll be right back". Replaceable. |
+| Screen saver (asked for on 2026-12-29, during the work) | A video of its own, not the offline one, after a time set in the local settings. |
 | Windows signing | None. The rule that blocks unsigned releases goes. |
 | Linux | Ubuntu 24.04 and 26.04. |
 | Android setup | A USB script and a QR code. |
@@ -48,6 +49,12 @@ gets out of the app through something the app itself opened; a lost Android sign
   not fit: tablets set up by QR code log on the device only, unless the key is added by USB.
 - Android updates by USB, or by opening the new file after a staff exit.
 - After a restart, the weak lock may need a tap on Android's own confirmation.
+- **Screen saver** (told to the owner on 2026-12-29): `kiosk-screensaver.mp4` in the kiosk's
+  folder plays after `display.screensaver_seconds` without input; `0`, the default, or no file
+  means no screen saver, and the shipped `kiosk-config.json` says 300. The first touch, click or
+  key only ends it and opens the start page; it never reaches the site. With
+  `clear_data_on_reset`, the visitor's data is deleted first. Without a connection the offline
+  video plays instead. Windows, Linux and Android.
 
 ## Android: approaches
 

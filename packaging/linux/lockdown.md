@@ -5,19 +5,33 @@ Run every command as root on a newly provisioned or disposable device.
 
 ## 1. Provision operator files
 
-The package deliberately ships no /etc/kiosk/kiosk.ini,
-kiosk-credential.json, or kiosk-offline.mp4.
+The package installs examples only. The settings themselves belong to the device, so an
+update never changes them:
 
     install -d -m 0750 -o root -g root /etc/kiosk /var/lib/kiosk
     install -m 0640 -o root -g root /usr/share/kiosk/kiosk.ini.example /etc/kiosk/kiosk.ini
-    /usr/lib/kiosk/kiosk-provision-credential /path/to/fleet-credential.json
+    install -m 0640 -o root -g root /usr/share/kiosk/kiosk-config.json.example /etc/kiosk/kiosk-config.json
     install -m 0644 /path/to/kiosk-offline.mp4 /etc/kiosk/kiosk-offline.mp4
+
+Set the address of the site in `/etc/kiosk/kiosk.ini`. The README lists every setting. Then:
+
     systemctl enable --now kiosk.service
+
+After a later change: `systemctl restart kiosk.service`.
+
+**Logs.** Without a Google key they stay in `/var/lib/kiosk/spool`: `main` has those of the
+app, `launcher` those of the watchdog. To send them to Google Cloud, use a key for this device
+only, with nothing but `logging.logWriter`, and turn on the `credential` line in `kiosk.ini`:
+
+    /usr/lib/kiosk/kiosk-provision-credential /path/to/device-key.json
+    stat -c '%a %U:%G' /etc/kiosk/kiosk-credential.json    # 600 root:root
+
+A key file that other users can read is not used: the site still shows, and the log has a
+`config.warn` for `kiosk.credential`.
 
 Verify:
 
     test -f /etc/kiosk/kiosk.ini
-    stat -c '%a %U:%G' /etc/kiosk/kiosk-credential.json
     test -s /etc/kiosk/kiosk-offline.mp4
     systemctl is-enabled kiosk.service
 

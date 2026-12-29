@@ -118,9 +118,7 @@ fn load_lockout(data_dir: &Path) -> Lockout {
         .unwrap_or_default()
 }
 
-/// Atomic persist: temp file + fsync-the-file + rename, the SAME idiom
-/// `kiosk_core::config::store::ConfigStore::save_last_good` uses (SEC-05) — reused
-/// verbatim, not hand-rolled, because a power cut mid-write must never leave a
+/// Atomic persist: temp file + fsync-the-file + rename (SEC-05), because a power cut mid-write must never leave a
 /// half-written lockout file that either bricks the pad or silently drops the
 /// backoff a technician has already earned by getting the PIN wrong.
 fn save_lockout(data_dir: &Path, lockout: &Lockout) -> std::io::Result<()> {

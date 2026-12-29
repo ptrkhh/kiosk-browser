@@ -233,7 +233,7 @@ fn resolve_config_dir(override_dir: Option<&str>) -> PathBuf {
     }
 }
 
-/// The data dir (cache, spool, last-good) — `%ProgramData%\kiosk\` on Windows,
+/// The data dir (cache, spool, PIN lockout) — `%ProgramData%\kiosk\` on Windows,
 /// `/var/lib/kiosk/` on Linux (spec §4). Never operator-overridden (unlike the install
 /// dir): this is not something a `kiosk.ini` deployment ever needs to relocate.
 ///

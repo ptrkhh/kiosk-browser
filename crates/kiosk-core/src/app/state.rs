@@ -32,7 +32,7 @@ use crate::net::prober::Link;
 pub enum AppState {
     /// Initial state, before any config has been resolved.
     Boot,
-    /// Attempting to load config (cached last-good or bootstrap).
+    /// Reading the settings.
     ConfigLoad,
     /// Showing the content site at `url`. `url` is always the current [`Machine::home`].
     Online { url: String },

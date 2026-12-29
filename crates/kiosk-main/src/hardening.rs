@@ -17,8 +17,8 @@
 //!    behind an unbounded stack of native dialogs.
 //! 3. **Permissions** (`PermissionRequested`, spec M9): every request is mapped to a
 //!    local [`crate::nav_policy::PermissionKind`] and decided by
-//!    [`crate::nav_policy::permission_allowed`] against the LIVE `NavPolicy` — default-
-//!    deny, same store Task 1 already built (no second `ArcSwap` cell).
+//!    [`crate::nav_policy::permission_allowed`] against the `NavPolicy` — default-
+//!    deny, the one the navigation guard uses.
 //!
 //! ## The `SetAreDefaultScriptDialogsEnabled(false)` ↔ `ScriptDialogOpening` interaction
 //!
