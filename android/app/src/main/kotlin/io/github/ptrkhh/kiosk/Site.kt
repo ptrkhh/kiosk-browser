@@ -154,7 +154,7 @@ class Site(
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             for (script in scripts) WebViewCompat.addDocumentStartJavaScript(view, script, setOf("*"))
         } else if (scripts.isNotEmpty()) {
-            Core.log("warn", "Android System WebView is too old for "zoom" and to delete all of a visitor's data")
+            Core.log("warn", "Android System WebView is too old for zoom and to delete all of a visitor's data")
         }
     }
 
