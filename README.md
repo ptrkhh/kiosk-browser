@@ -29,7 +29,7 @@ Tauri 2) and Android tablets (Rust + a small Kotlin app). Spec of record: [`docs
 - **On-screen keyboard** for Windows and Linux.
 - **Logs** stay on the device, and go to Google Cloud Logging if you add a key.
 
-Every change is tested with more than 600 unit tests, on Windows, in a virtual PC with both Ubuntu
+Every change is tested with more than 500 unit tests, on Windows, in a virtual PC with both Ubuntu
 versions and on simulated tablets with Android 10, 14, 15 and 16. Specs and plans are under
 [`docs/superpowers/`](docs/superpowers/).
 

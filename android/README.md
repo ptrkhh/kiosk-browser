@@ -10,21 +10,24 @@ view, so keep **Android System WebView** (or Chrome) up to date.
 
 Use the weak lock only for a trial or with staff nearby.
 
-Both ways need a folder with your settings: copy [`dist-template/`](../dist-template) and change
-`kiosk.ini`. The [project page](../README.md#settings) explains it. For the staff exit you need a PIN hash: `kioskctl hash-pin 4291`; `kioskctl` is in the Windows zip and in the
-Ubuntu package (`/usr/lib/kiosk/kioskctl`).
+Unpack `kiosk-android-setup.zip` from the
+[download page](https://github.com/ptrkhh/kiosk-browser/releases). Its folder `my-settings` is for
+your settings: change `kiosk.ini` in it, the
+[project page](https://github.com/ptrkhh/kiosk-browser#settings) explains how. For the staff exit you
+need a PIN hash: `kioskctl hash-pin 4291`; `kioskctl` is in the Windows zip and in the Ubuntu package
+(`/usr/lib/kiosk/kioskctl`).
 
 ## Full lock with USB
 
-You need a computer with [`adb`](https://developer.android.com/tools/releases/platform-tools) and the
-files in [`setup/`](setup).
+You need a computer with [`adb`](https://developer.android.com/tools/releases/platform-tools), and
+`kiosk-android.apk` in the unpacked folder.
 
 1. Reset the tablet to factory settings. In the first set-up connect to the Wi-Fi, but **skip adding
    an account**, and do not set a screen lock.
 2. Open **Settings > About tablet**, touch **Build number** seven times, then turn on **USB
    debugging** under **System > Developer options**.
 3. Connect the tablet with USB and allow the computer on the tablet.
-4. Run, with your own folder:
+4. Run this in the unpacked folder:
 
    ```bash
    ./setup-usb.sh kiosk-android.apk my-settings                                               # Linux, Mac
@@ -39,9 +42,9 @@ files in [`setup/`](setup).
 Good for many tablets, without a cable. The Google key does not fit in the code, so these tablets
 keep their logs to themselves unless you add the key with USB later.
 
-1. Open [`setup/make-qr.html`](setup/make-qr.html) in a browser on your computer, with `qrcode.js`
-   next to it. Paste your settings, type the Wi-Fi, and make the code. **The code contains the Wi-Fi
-   password.** Do not leave it lying around.
+1. Open `make-qr.html` in a browser on your computer; `qrcode.js` must stay next to it. Paste your
+   `kiosk.ini`, type the Wi-Fi, and make the code. **The code contains the Wi-Fi password.** Do not
+   leave it lying around.
 2. Reset the tablet to factory settings. On the first screen touch the same empty spot six times.
    The camera opens.
 3. Scan the code. The tablet downloads the app from this project's release page and locks itself.
@@ -89,8 +92,8 @@ A factory reset does the same.
 
 ## Build it yourself
 
-You need Rust, JDK 21, the Android SDK and the NDK version named in
-[`app/build.gradle.kts`](app/build.gradle.kts).
+You need Rust, JDK 21, the Android SDK and the NDK version named in `android/app/build.gradle.kts`. The
+set-up files are in `android/setup`, the settings in `dist-template`.
 
 ```bash
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
