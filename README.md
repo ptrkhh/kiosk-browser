@@ -7,10 +7,11 @@ displays. Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-desi
 > signed remote config (Ed25519, device-binding, anti-rollback), Cloud Logging telemetry
 > (trusted time, tiered spool), the connectivity prober + navigation allowlist, the full
 > §7 webview hardening set, the native idle-reset privacy gate + exit gesture + PIN pad
-> (exit 86), the launcher watchdog (heartbeat, READY arming, backoff, safe mode, Job-Object
-> kill-on-close), nightly reload, and the WiX MSI + §7.2 lockdown runbook. **Before a secure
-> production deploy:** hardware smoke validation, and two SEC-09 release blockers (a runtime
-> credential-DACL check + OS-keystore protection — see `packaging/windows/README.md`).
+> (exit 86), the app's own hang check, the launcher watchdog (restart, backoff, safe mode,
+> Job-Object kill-on-close), nightly reload, and the WiX MSI + §7.2 lockdown runbook. **Before
+> a secure production deploy:** hardware smoke validation, and two SEC-09 release blockers (the
+> credential check is switched off in new installs, and the credential is not in an OS keystore
+> — see [`packaging/windows/lockdown.md`](packaging/windows/lockdown.md) §7).
 > Linux (P2, WebKitGTK) and Android (P3) are later phases.
 
 ### What's in P1 (Windows MVP)
@@ -20,10 +21,10 @@ displays. Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-desi
 - **Connectivity + navigation** — damped online/offline prober, default-deny URLPattern allowlist + scheme guard (`nav::decide`).
 - **Webview hardening (§7)** — context-menu/devtools/zoom/pinch/autofill off, script-dialog + permission policy, egress containment (subresource allowlist), document-start injection, shortcut blocking, renderer crash/hang recovery.
 - **Native input (§3.5)** — idle-session reset with an async **profile-clear privacy gate**, tap + technician-chord exit gesture, **argon2id PIN pad** (exit code 86) with persisted lockout.
-- **Supervision** — `kiosk-launcher` watchdog: named-pipe heartbeat, READY arming, backoff, **safe mode + escalation**, Job-Object kill-on-close, single-instance mutex, orphan-spool drain.
-- **Lifecycle + security** — `--safe` page, DST-safe nightly reload, **SEC-09 fail-closed credential-DACL check**, WiX MSI + Authenticode + the §7.2 OS-lockdown runbook.
+- **Supervision** — `kiosk-main` checks itself and ends when it hangs; the `kiosk-launcher` watchdog starts it again: backoff, **safe mode + escalation**, Job-Object kill-on-close, single-instance mutex, orphan-spool drain.
+- **Lifecycle + security** — `--safe` page, DST-safe nightly reload, SEC-09 credential permission check (built, but `dist-template/kiosk.ini` switches it off), WiX MSI + Authenticode + the §7.2 OS-lockdown runbook.
 
-All subsystems host-tested where pure (700+ tests across the crates); the Windows layers are hardware-smoked (supervision + the security gates proven on a real device against real GCP). Design of record: the spec linked above; per-phase specs/plans live under [`docs/superpowers/`](docs/superpowers/).
+All subsystems host-tested where pure (600+ tests across the crates). The Windows layers were smoke-tested on a real device against real GCP, but the changes since 2026-12-29 (the app's own hang check, one offline screen) have not run on one yet. Design of record: the spec linked above; per-phase specs/plans live under [`docs/superpowers/`](docs/superpowers/).
 
 ## Workspace layout (spec §4)
 
@@ -124,7 +125,7 @@ Alongside Assigned Access / Shell Launcher, the imaging baseline (spec §7.2) mu
 
 > **Ctrl+Alt+Del** and a handful of other OS-reserved chords (Win+L, VT switch, etc.) are
 > outside *any* user-mode app's control; the baseline above is what closes them. See spec
-> §7.2 and the §7.2 deployment checklist (shipped as `packaging/windows/` in a later plan).
+> §7.2 and the deployment checklist in [`packaging/windows/lockdown.md`](packaging/windows/lockdown.md) §10.
 
 ### Linux / Android (summary — see spec §7.2)
 
