@@ -106,7 +106,7 @@ impl Watchdog {
                 events.push(WatchdogEvent::SafeModeFailed);
                 self.backoff_s = BACKOFF_CAP_S;
             }
-        } else {
+        } else if !retry_site {
             self.restarts.push(now);
             self.restarts.retain(|&t| now.saturating_sub(t) <= WINDOW_S);
             if self.restarts.len() > CRASH_LIMIT {
@@ -249,6 +249,13 @@ mod tests {
         assert_eq!(events, vec![restart(EXIT_SAFE_RETRY, 1, "safe_retry")]);
         assert_eq!(wait_s, 1);
         assert!(!w.safe());
+        // That restart was planned, so it does not count towards the next safe mode.
+        for now in 701..=705 {
+            w.on_exit(1, 1, now);
+        }
+        assert!(!w.safe());
+        w.on_exit(1, 1, 706);
+        assert!(w.safe());
 
         // The safe page itself keeps crashing.
         let (mut w, _) = crash(6);

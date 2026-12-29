@@ -1445,6 +1445,10 @@ async fn main() {
             if let tauri::RunEvent::Exit = event {
                 telem.app_stop();
                 cancel.cancel();
+                // Time for the logger thread to write that. Tauri would now exit normally,
+                // which can hang on Windows with the self-check already gone.
+                std::thread::sleep(Duration::from_millis(500));
+                selfwatch::end_process(0);
             }
         });
 }
