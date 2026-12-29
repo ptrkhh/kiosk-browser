@@ -75,9 +75,8 @@
           video.addEventListener("error", function () {
             fallback("error", video.currentTime, Date.now() - wrapAt);
           });
-          video.addEventListener("stalled", function () {
-            fallback("stalled", video.currentTime, Date.now() - wrapAt);
-          });
+          // No `stalled` handler: one slow read is normal on a slow disk. The watchdogs
+          // below decide when the video is really stuck.
           video.addEventListener("timeupdate", function () {
             if (video !== front || degraded) return;
             if (video.currentTime < lastT) wrapAt = Date.now();
@@ -109,7 +108,7 @@
           if (!degraded && ticks === 0) {
             fallback("no_progress", front.currentTime, Date.now() - wrapAt);
           }
-        }, 3000);
+        }, 10000);
 
         // Loop watchdog: count engine activity, not currentTime samples. This catches
         // the WebKit loop-boundary stall even when currentTime is repeatedly 0.0.

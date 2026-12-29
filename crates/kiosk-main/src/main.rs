@@ -1184,20 +1184,12 @@ async fn main() {
         // Linux/WebKitGTK serves the same scheme at its literal custom-scheme origin →
         // `kioskasset://localhost/kiosk-offline.mp4`. `offline.html` picks the mp4 URL by
         // `location.protocol` (page-local JS, no serve-time templating).
-        .register_uri_scheme_protocol("kioskasset", move |_ctx, _req| {
-            let mp4 = config_dir.join("kiosk-offline.mp4");
-            match std::fs::read(&mp4) {
-                Ok(bytes) => tauri::http::Response::builder()
-                    .header(tauri::http::header::CONTENT_TYPE, "video/mp4")
-                    .body(bytes)
-                    .expect("static video/mp4 response builds"),
-                // Absent/unreadable → 404; offline.html's arch-09 handlers degrade to
-                // the black splash rather than hanging.
-                Err(_) => tauri::http::Response::builder()
-                    .status(tauri::http::StatusCode::NOT_FOUND)
-                    .body(Vec::new())
-                    .expect("static 404 response builds"),
-            }
+        .register_uri_scheme_protocol("kioskasset", move |_ctx, req| {
+            let range = req.headers().get(tauri::http::header::RANGE);
+            media::offline_video(
+                &config_dir.join("kiosk-offline.mp4"),
+                range.and_then(|r| r.to_str().ok()),
+            )
         })
         .setup(move |app| {
             let mut builder = tauri::WebviewWindowBuilder::new(

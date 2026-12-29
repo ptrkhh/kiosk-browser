@@ -26,20 +26,20 @@ use kiosk_core::config::bootstrap::BootstrapExitGesture;
 use kiosk_core::config::schema::{ExitGesture, GestureRegion};
 use tauri::Manager;
 
-/// Quadrant/centre split of a `w`×`h` window, given a point already in
-/// window-relative coordinates (spec §5.2). `Center` is the middle half of each
-/// axis (the outer quarter on every edge is quadrant territory, not centre) — the
-/// spec names five regions but does not pin exact centre-box proportions, so this
-/// is a reasonable, documented choice rather than a guess left silent.
+/// Whether a point (window-relative) lies in `region` of a `w`×`h` window (spec §5.2): a
+/// square in that corner, or one in the middle. Its side is 15% of the window's short side,
+/// about 160 px at 1080p: easy to hit on purpose, and small enough that quick taps on a
+/// page's own buttons rarely land in it.
 pub fn in_region(x: f64, y: f64, w: f64, h: f64, region: GestureRegion) -> bool {
-    let (mid_x, mid_y) = (w / 2.0, h / 2.0);
-    match region {
-        GestureRegion::TopLeft => x < mid_x && y < mid_y,
-        GestureRegion::TopRight => x >= mid_x && y < mid_y,
-        GestureRegion::BottomLeft => x < mid_x && y >= mid_y,
-        GestureRegion::BottomRight => x >= mid_x && y >= mid_y,
-        GestureRegion::Center => x >= w * 0.25 && x < w * 0.75 && y >= h * 0.25 && y < h * 0.75,
-    }
+    let side = w.min(h) * 0.15;
+    let (left, top) = match region {
+        GestureRegion::TopLeft => (0.0, 0.0),
+        GestureRegion::TopRight => (w - side, 0.0),
+        GestureRegion::BottomLeft => (0.0, h - side),
+        GestureRegion::BottomRight => (w - side, h - side),
+        GestureRegion::Center => ((w - side) / 2.0, (h - side) / 2.0),
+    };
+    (left..left + side).contains(&x) && (top..top + side).contains(&y)
 }
 
 /// Rolling-window tap counter (pure, host-tested). `tap` pushes `now_ms`, retains
@@ -464,11 +464,51 @@ mod tests {
 
     // ---- in_region ------------------------------------------------------------
 
+    /// Quick taps on a page's own "+" button must not open the PIN pad.
     #[test]
-    fn top_left_quadrant() {
+    fn a_button_well_inside_the_page_is_in_no_region() {
+        for region in [
+            GestureRegion::TopLeft,
+            GestureRegion::TopRight,
+            GestureRegion::BottomLeft,
+            GestureRegion::BottomRight,
+            GestureRegion::Center,
+        ] {
+            for (x, y) in [(400.0, 300.0), (1500.0, 300.0), (400.0, 800.0)] {
+                assert!(
+                    !in_region(x, y, 1920.0, 1080.0, region),
+                    "{region:?} {x},{y}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_corner_is_big_enough_to_hit_on_a_portrait_screen_too() {
+        for (w, h) in [(1920.0, 1080.0), (1080.0, 1920.0)] {
+            assert!(in_region(100.0, 100.0, w, h, GestureRegion::TopLeft));
+            assert!(in_region(
+                w - 100.0,
+                h - 100.0,
+                w,
+                h,
+                GestureRegion::BottomRight
+            ));
+            assert!(in_region(
+                w / 2.0 + 60.0,
+                h / 2.0 - 60.0,
+                w,
+                h,
+                GestureRegion::Center
+            ));
+        }
+    }
+
+    #[test]
+    fn top_left_corner() {
         assert!(in_region(10.0, 10.0, 1000.0, 800.0, GestureRegion::TopLeft));
         assert!(!in_region(
-            900.0,
+            990.0,
             10.0,
             1000.0,
             800.0,
@@ -477,9 +517,9 @@ mod tests {
     }
 
     #[test]
-    fn top_right_quadrant() {
+    fn top_right_corner() {
         assert!(in_region(
-            900.0,
+            990.0,
             10.0,
             1000.0,
             800.0,
@@ -495,10 +535,10 @@ mod tests {
     }
 
     #[test]
-    fn bottom_left_quadrant() {
+    fn bottom_left_corner() {
         assert!(in_region(
             10.0,
-            700.0,
+            790.0,
             1000.0,
             800.0,
             GestureRegion::BottomLeft
@@ -513,10 +553,10 @@ mod tests {
     }
 
     #[test]
-    fn bottom_right_quadrant() {
+    fn bottom_right_corner() {
         assert!(in_region(
-            900.0,
-            700.0,
+            990.0,
+            790.0,
             1000.0,
             800.0,
             GestureRegion::BottomRight
@@ -531,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn center_region_is_the_middle_half_of_each_axis() {
+    fn center_region_is_in_the_middle() {
         assert!(in_region(
             500.0,
             400.0,
@@ -541,7 +581,7 @@ mod tests {
         ));
         assert!(!in_region(10.0, 10.0, 1000.0, 800.0, GestureRegion::Center));
         assert!(!in_region(
-            900.0,
+            990.0,
             10.0,
             1000.0,
             800.0,
