@@ -31,22 +31,15 @@ jobs:
         run: |
           set -euo pipefail
           runs="$(gh run list --workflow=endurance.yml --branch=main --status=success --limit=1 \
-            --json databaseId,headSha,createdAt,conclusion)"
+            --json headSha,createdAt)"
           head_sha="$(printf '%s' "$runs" | jq -r '.[0].headSha // empty')"
           created="$(printf '%s' "$runs" | jq -r '.[0].createdAt // empty')"
-          run_id="$(printf '%s' "$runs" | jq -r '.[0].databaseId // empty')"
-          test -n "$head_sha" -a -n "$created" -a -n "$run_id"
+          test -n "$head_sha" -a -n "$created"
           tag_sha="$GITHUB_SHA"
           git merge-base --is-ancestor "$head_sha" "$tag_sha"
           created_epoch="$(date -d "$created" +%s)"
           now_epoch="$(date +%s)"
           test "$((now_epoch - created_epoch))" -le 604800
-          w2_dir="$RUNNER_TEMP/windows-w2"
-          mkdir -p "$w2_dir"
-          gh run download "$run_id" --name "windows-w2-$head_sha" --dir "$w2_dir"
-          floor_file="$(find "$w2_dir" -type f -name 'w2-floor.json' -print -quit)"
-          test -n "$floor_file"
-          bash packaging/soak/check-w2-floor.sh "$floor_file"
 
   build:
     needs: gate

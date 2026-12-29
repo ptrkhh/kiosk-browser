@@ -4,10 +4,8 @@
 //! release artifacts. The helpers are deliberately stdlib-heavy: the smoke
 //! gate must not pull the kiosk-main dependency graph into its test binary.
 
-pub mod compositor;
 pub mod httpd;
 pub mod preflight;
-pub mod spool;
 
 use std::path::PathBuf;
 

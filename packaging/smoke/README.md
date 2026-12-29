@@ -1,8 +1,14 @@
-# Linux smoke harness — weston/cage headless
+# Linux smoke tests
 
-Scenarios 1–17. The shell driver owns the executable scenario bodies; CI and
-the Debian endurance job invoke them through the ignored tests in
-`crates/kiosk-smoke` (F owns A 1–7 · B 8–12 · C 13–15 · D 16–17).
+Scenarios 1–12 and 16 run the released programs in weston, without a screen, on Ubuntu 24.04 and
+26.04 for every pull request. `run-smoke.sh` has the scenarios; the ignored tests in
+`crates/kiosk-smoke` call it one by one.
+
+There is no touch screen, mouse or keyboard here, so the pages click their own links and buttons.
+Everything that needs a real start-up, screen or input runs in a virtual PC instead:
+[`test-vm.py`](../linux/test-vm.py) does the start at boot, touch, the on-screen keyboard, right
+click, the PIN pad, the staff shortcut and exit, a crashed app, a hung page, both videos and the
+package itself. Scenarios 13, 14, 15 and 17 used to do parts of that.
 
 ## Run it
 
@@ -13,34 +19,12 @@ cargo build --release -p kiosk-smoke --bin fixture-httpd
 SMOKE_TEST="$(cargo test --release -p kiosk-smoke --no-run --message-format=json |
   jq -r 'select(.target.name == "smoke_linux") | .executable // empty')"
 KIOSK_SMOKE_I_MEAN_IT=1 KIOSK_BIN=target/release/kiosk-main \
-  KIOSK_LAUNCHER=target/release/kiosk-launcher \
   KIOSK_HTTPD_BIN=target/release/fixture-httpd \
   KIOSK_SMOKE_DRIVER="$PWD/packaging/smoke/run-smoke.sh" \
   "$SMOKE_TEST" --ignored --exact scenario_1_boot_and_fullscreen
 ```
 
-The harness deliberately wipes `/var/lib/kiosk` between scenarios, so the
-explicit `KIOSK_SMOKE_I_MEAN_IT=1` acknowledgement is required.
-
-`KIOSK_BIN` (or the legacy `KIOSK_MAIN`) overrides the binary path.
-
-## Media harness
-
-The Linux smoke/soak environment installs the runtime decoder set used by the
-deployed offline page:
-
-\`\`\`text
-gstreamer1.0-plugins-base
-gstreamer1.0-plugins-good
-gstreamer1.0-plugins-bad
-gstreamer1.0-libav
-\`\`\`
-
-The deliberate missing-decoder variant is owned by
-\`packaging/soak/fixtures/no-libav.sh\`. It must run in an environment that
-does not contain \`avdec_h264\`; the wrapper refuses to remove packages from a
-developer host, then records the page's enumerated \`media.error\` kind while
-asserting the black fallback.
+It deletes `/var/lib/kiosk` between scenarios, which is why it wants `KIOSK_SMOKE_I_MEAN_IT=1`.
 
 ## What each scenario proves
 
@@ -55,45 +39,11 @@ asserting the black fallback.
 | 7 | A broken `kiosk.ini` or `kiosk-config.json` shows the safe page and never opens the site | `fixtures/kiosk-malformed.ini`, then a `kiosk-config.json` cut off after `{` |
 | 8 | Native egress filter and the filter-degrade path | `hardening.html` drives off-list image/CSS/fetch/beacon/service-worker requests; the regular-file filter variant must emit `config.error` |
 | 9 | Attachment downloads are cancelled before persistence | `download.html` reaches the attachment response, while the spool records `nav.blocked{reason:download}` and `/var/lib/kiosk` stays clear |
-| 10 | Dialog/chrome suppression, bundled keyboard, print and beforeunload | `controls.html` plus real XTest right-click on the Xwayland floor |
+| 10 | On-screen keyboard, print and beforeunload | `controls.html` drives itself |
 | 11 | Permission default-deny and the camera setting | `permissions.html` records geolocation/camera outcomes in denied and capability-enabled boots |
 | 12 | Bus-less keep-awake degradation is non-fatal | `systemd-inhibit` child failure becomes `config.warn{field:display.keep_awake}` |
-| 13 | cage → launcher → main chain and child restart | the real release launcher runs under cage; killing its main child must produce a fresh home load |
-| 14 | Technician exit through the real cage chain | Xwayland chord and pin pad drive exit status 86 through cage |
-| 15 | Page hang recovery and orphan reap | SIGSTOP of the page's `WebKitWebProcess` must make `kiosk-main` end itself, be restarted and be durably logged |
 | 16 | Idle expiry clears profile data once | `idle.html` sets a cookie, then observes it absent after the real clear completion |
-| 17 | Gesture/chord activity backstop | the Xwayland floor driver exercises corner taps, technician chord, ordinary input and idle suppression |
 
-## Why the pages drive themselves (no xdotool)
-
-The brief's scenario 2/5 language ("drive a link click") assumes real input.
-This container has **no `/dev/input`** — GDK itself confirms there is no seat
-(`gdk_seat_get_keyboard: assertion 'GDK_IS_SEAT (seat)' failed` on every launch).
-The only input-injection tool present, `xdotool`, speaks X11/XTest via Xwayland,
-and XTest input synthesis **reproducibly segfaults Xwayland** in this
-environment (confirmed twice, under both `desktop-shell` and `kiosk-shell`, on
-the very first `mousemove`/`click`/`windowactivate` call — see
-the input note below for the root cause: no
-input devices ⇒ weston's headless backend creates no seat capability ⇒
-Xwayland's XTest code dereferences it anyway).
-
-So the fixture pages drive their own navigation attempts via `.click()` /
-`location.reload()` on a `setTimeout` schedule. That is a genuine
-`decide-policy` request for ordinary top-level navigation (link clicks and
-reloads are not gesture-gated in WebKit) — not a simulation of the guard's
-logic — and the harness's `wait_until` polls for the resulting spool/httpd-log
-evidence rather than assuming a fixed timing.
-
-**The one thing this cannot reach**: `window.open()`/`target=_blank` new-window
-creation IS gesture-gated (`WebKitSettings:javascript-can-open-windows-automatically`,
-default off, untouched on Linux since `hardening.rs` is a no-op there in P2-A),
-and a script-dispatched click can never carry a trusted gesture (`isTrusted` is
-immutably `false` for any script-dispatched event, by browser design). Confirmed
-empirically: a scripted `.click()` on a `target=_blank` anchor produces zero
-`create`-signal activity — no httpd request, no `nav.blocked`, kiosk-main
-undisturbed. `on_new_window`/`handle_user_message`'s double-borrow question
-(the first carry-forward — see Concerns) is therefore **not settled** by this
-run; it needs a real input device.
 
 ## Fixtures
 
@@ -120,106 +70,17 @@ run; it needs a real input device.
   `oauth2.googleapis.com` — irrelevant either way, since every scenario
   assertion reads the on-disk spool, which `Logger::log` populates
   synchronously and independently of upload success).
-- `fixtures/kiosk-offline.mp4` — a placeholder byte blob, not a real decodable
-  video. Sufficient to exercise the wiring (the page opening the real file) — playback quality is explicitly
-  P2-E's scope, not P2-A's (design spec, Scope/defer).
+- `fixtures/kiosk-offline.mp4` — not a real video: only the opening of the file is checked here.
 
-## Compositor floor
+## What the scenarios can and cannot show
 
-`run-smoke.sh` uses weston's default `desktop-shell` for scenarios 1–12 and
-16–17. The geometry check tolerates its panel offset and asserts only the
-window's X coordinate and output width/height. Scenarios 13–15 stop weston and
-run the real launcher under `cage --` with `WLR_BACKENDS=headless`; scenario 14
-uses cage's Xwayland backend for the declared xdotool floor driver.
-
-## tao's observed monitor behavior under weston (closes the spec's open decision)
-
-Weston's headless backend advertises exactly one output at the configured
-`--width`/`--height` (1280×720 here). `content.display.monitor` defaults to 0,
-so `resolve_monitor_index(0, 1)` resolves to `Some(0)` and `main.rs` positions
-the window on that one monitor — the `config.warn{display.monitor}` fallback
-path (index ≥ count) is never exercised by this fixture set, since there is
-only one output to be out-of-range against. Two observations on top of that:
-
-- **This measurement was taken through Xwayland (`GDK_BACKEND=x11`), not GTK's
-  native Wayland backend.** No native-Wayland window-geometry introspection
-  tool was available in this container (no `wlr-randr`/similar; `weston-info`
-  is not installed) — Xwayland was the only way to make the window
-  externally inspectable at all, and it was used *only* for this read-only
-  geometry query (never for input — see "Why the pages drive themselves").
-  kiosk-main was also smoke-tested booting under genuinely native Wayland (no
-  `DISPLAY`, no `GDK_BACKEND`) during this task's exploration and it boots and
-  runs identically (same `app.start`/`config.applied` sequence) — but its window
-  geometry could not be independently measured in that mode with the tools at
-  hand. Xwayland's `available_monitors()` result comes from GDK's X11/XRandR
-  backend as exposed by Xwayland-under-weston, which is not necessarily
-  identical code inside tao to the native `wl_output`-enumeration path a real
-  deployment (no Xwayland at all) would take — both report "one monitor" here,
-  which is the only fact this fixture set can distinguish either way.
-- No multi-monitor headless output was tested (weston's headless backend takes
-  one `--width`/`--height` pair; multiple `--width`/`--height`-style outputs
-  were not attempted in this task, since neither the brief nor the design spec
-  asked for a specific multi-output configuration to verify the fallback path
-  against). A future task that wants the `config.warn{display.monitor}`
-  fallback genuinely exercised needs a headless setup with 2+ outputs.
-
-## Mutation evidence (what proves these scenarios are not vacuous)
-
-A green scenario only means something if it can go red. Two of the P2-A
-scenarios were found, in adversarial review, to pass for reasons that had
-nothing to do with what they were named for, and a third assertion turned out to
-prove less than its own source comment claimed. Each was checked by mutating the
-app and re-running; a scenario that stays green under its own mutation is not a
-test.
-
-| Mutation | Expected | Observed |
-|---|---|---|
-| delete `window.set_fullscreen(true)` (`kiosk-main/src/main.rs`) | scenario 1 RED | RED — window came up `800x600` at `(32,32)` against an asserted `1280x720` at `X=0`; three checks failed |
-| `PageTarget::Offline => {}` — offline page never shown (`kiosk-main/src/main.rs`) | scenario 3 RED | RED — but **only** on the offline-page check below |
-| force `is_policy_cancellation` to `false` (`kiosk-main/src/nav.rs`) | scenario 5 RED | **GREEN** — see below |
-
-Mutations were reverted; `main.rs` and `nav.rs` are unmodified.
-
-The third row is the interesting one, and it corrects a claim the source used to
-make about itself. `nav.rs` documents an assumption its failure latch rests on —
-that `load-changed`/`load-failed` track the main frame only — and said scenario 5
-pinned it observationally, on the grounds that a blocked off-allowlist iframe
-produces no `nav.error`. Disabling the policy-cancellation filter outright shows
-that reasoning does not hold: scenario 5 stays green with `nav.error == 0`, and
-so does scenario 2, whose block is a **main-frame** navigation. A guard-cancelled
-load raises no `load-failed` on the WebView at all on WebKitGTK 2.52.3, in either
-frame. "No `nav.error` from the blocked iframe" was therefore equally consistent
-with "the signal fired and was filtered" — it pinned nothing. `nav.rs`'s module
-doc now records what was actually measured, and marks the filter as defensive
-rather than load-bearing.
-
-**Scenario 1** previously ran weston with `--shell=kiosk-shell.so`, which forces
-every top-level surface to the output's full extent whether or not the client
-ever asked to be fullscreen. The geometry check therefore passed identically
-with the app's fullscreen request deleted — it was measuring the compositor.
-Running under the default `desktop-shell` (see "Compositor floor") is what makes
-it measure the app; the panel offset that costs us is why `Y` is logged rather
-than asserted.
-
-**Scenario 3** is the more instructive one. With the offline page disabled
-outright, every other assertion in the scenario still passed — `nav.error`,
-`net.offline`, the process staying alive, and the rule-4 re-navigate on
-reconnect. All of them are produced by paths that never touch the offline page,
-so the scenario would have passed on a device that black-screens on network
-loss. The check that closes it:
-
-```
-check "offline page rendered (it opened its video file)"
-```
-
-On Linux `offline.html` opens the video by its `file://` address, which the app
-passes in `?video=`. An inotify watch on the file is therefore external proof that
-the FSM really navigated to the bundled offline page and that WebKit let the page
-open the file. It does not prove that the video plays: the fixture is not a real one.
-
-This check needs `inotify-tools`. Without it the scenario records the sub-check
-as BLOCKED rather than passing silently — which matters, because without it
-scenario 3 passes even when the offline page is never shown at all.
+- **Scenario 1** uses weston's normal shell. The kiosk shell makes every window full screen, so the
+  check would pass without the app asking for it. It also uses Xwayland, only to measure the window.
+- **Scenario 3** needs `inotify-tools`: opening the video file is the only sign from outside that the
+  offline page is on the screen. Without the tool it says BLOCKED instead of passing.
+- **BLOCKED** means that this machine cannot do the check. **KNOWN GAP** means that it was done, and
+  the app does not do this. Neither fails the run, and both are in the scenario's last line.
+- **Links that open a new window** need a real click, so scenario 2 cannot try them.
 
 ## Egress: three measured residuals (P2-B)
 
@@ -277,8 +138,3 @@ the access log proves nothing. `http://127.0.0.1:8099/off-list-probe` is
 off-allowlist (the allowlist names host `localhost`) but *is* served, so its
 absence is real evidence. The two arms falsify each other: with the filter on the
 GET never lands, with the filter gone it does.
-
-## Concerns / carry-forwards
-
-The Xwayland/xdotool limitation is a declared floor-driver constraint; native
-touch validation remains a P2-G hardware checklist item.

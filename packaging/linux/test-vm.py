@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Install the package in a virtual Ubuntu PC and use the kiosk as a visitor and as staff would.
+With --soak it plays the offline video for that many minutes instead.
 
 Needs /dev/kvm, qemu-system-x86 and cloud-image-utils. Screenshots go to --screens.
 """
@@ -95,7 +96,7 @@ class Pc:
                 "-drive", f"file={work}/seed.img,if=virtio,format=raw",
                 "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22",
                 "-device", f"virtio-vga,xres={WIDTH},yres={HEIGHT}",
-                "-device", "virtio-multitouch-pci", "-device", "virtio-keyboard-pci",
+                "-device", "virtio-multitouch-pci", "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci",
                 "-display", "none", "-serial", f"file:{screens}/console.txt",
                 "-qmp", f"unix:{work}/qmp,server=on,wait=off",
             ]
@@ -166,6 +167,17 @@ class Pc:
         self.qmp("input-send-event", events=[contact("end", tracking=-1), pressed(False)])
         time.sleep(0.15)
 
+    def right_click(self, x, y):
+        button = lambda down: {"type": "btn", "data": {"button": "right", "down": down}}
+        position = {"x": x * 32767 // WIDTH, "y": y * 32767 // HEIGHT}
+        self.qmp("input-send-event", events=[
+            {"type": "abs", "data": {"axis": a, "value": v}} for a, v in position.items()])
+        self.qmp("input-send-event", events=[button(True)])
+        self.qmp("input-send-event", events=[button(False)])
+
+    def keys(self, *names):
+        self.qmp("send-key", keys=[{"type": "qcode", "data": name} for name in names])
+
     def screen(self, name):
         """Save the screen and return a function that gives the colour of a point."""
         picture = self.work / "screen.ppm"
@@ -218,13 +230,18 @@ def main():
     parser.add_argument("--image", type=pathlib.Path, required=True)
     parser.add_argument("--deb", type=pathlib.Path, required=True)
     parser.add_argument("--screens", type=pathlib.Path, required=True)
+    parser.add_argument("--soak", type=int, metavar="MINUTES")
     args = parser.parse_args()
     args.screens.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory() as work:
         pc = Pc(pathlib.Path(work), args.image, args.screens)
         try:
-            use(pc, args.deb)
+            install(pc, args.deb)
+            if args.soak:
+                soak(pc, args.soak)
+            else:
+                use(pc, args.deb)
         except BaseException:
             pc.screen("failed")
             subprocess.run(["ssh", "-i", pc.work / "key", "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no",
@@ -238,8 +255,7 @@ def main():
     print("PASSED")
 
 
-def use(pc, deb):
-    site = start_site()
+def install(pc, deb):
     wait("Ubuntu started", lambda: pc.run("cloud-init status --wait || true", check=False), 300)
     print(pc.run(". /etc/os-release; echo $PRETTY_NAME; uname -r"), flush=True)
     pc.copy(deb, HERE / "container-assertions.sh")
@@ -259,6 +275,34 @@ def use(pc, deb):
     pc.run(guide("1. Settings", 1).replace("4291", "1234"))
     pc.run(guide("2. Sleep and updates"))
     pc.run(guide("4. Screen and log-in"))
+
+
+def soak(pc, minutes):
+    """No site, so the offline video plays all the time."""
+    pc.restart()
+    wait("the offline video plays", lambda: is_offline_video(average(pc, "start")), 300)
+    # The program and its web processes, in MB.
+    memory = "ps -eo rss=,comm= | awk '/kiosk-main|WebKit/ {sum += $1} END {print int(sum / 1024)}'"
+    pid = pc.run("pgrep -x kiosk-main")
+    used = []
+    for minute in range(minutes):
+        time.sleep(56)
+        before = average(pc, "now")
+        time.sleep(2)
+        assert average(pc, "now") != before, f"the video stands still after {minute} minutes"
+        assert pc.run("pgrep -x kiosk-main") == pid, f"the app restarted after {minute} minutes"
+        used.append(int(pc.run(memory)))
+        (pc.screens / "memory.txt").write_text("\n".join(map(str, used)))
+    errors = pc.run("grep -rh media.error /var/lib/kiosk/spool || true")
+    assert not errors, errors
+    quarter = len(used) // 4
+    first, last = (sorted(part)[len(part) // 2] for part in (used[quarter : 2 * quarter], used[-quarter:]))
+    print(f"memory: {first} MB in the second quarter, {last} MB in the last", flush=True)
+    assert last < first * 1.1 + 20, "the memory grows"
+
+
+def use(pc, deb):
+    site = start_site()
     opens(pc, "after a restart of the PC", pc.restart, "1-start")
     assert pc.run("systemctl is-active gdm3 || true") == "inactive", "Ubuntu Desktop's log-in screen runs"
 
@@ -269,7 +313,20 @@ def use(pc, deb):
     pc.touch(int(x), int(y))
     wait("the keyboard types into the page", lambda: "/typed?a" in hits, 15)
 
+    pc.right_click(640, 600)
+    time.sleep(1)
+    at = pc.screen("2-right-click")
+    assert all(is_green(at(640 + x, 600 + y)) for x in (-60, 60) for y in (-40, 40)), "a menu opened"
+    print("ok: a right click opens no menu", flush=True)
+
     opens(pc, "after the app is killed", lambda: pc.run("pkill -9 -x kiosk-main"), "3-killed")
+    opens(pc, "after the page hangs", lambda: pc.run("pkill -STOP WebKitWebProces"), "3-hung")
+    wait("nothing is left of the hung page", lambda: pc.run("pgrep -c WebKitWebProces || true") == "1", 30)
+
+    pc.keys("ctrl", "alt", "shift", "k")
+    wait("the staff shortcut opens the PIN pad", lambda: not is_green(pc.screen("3-shortcut")(640, 600)), 15)
+    pc.touch(60, 760)
+    wait("Back returns to the site", lambda: is_green(pc.screen("3-back")(640, 600)), 15)
 
     config = "/etc/kiosk/kiosk-config.json"
     pc.run(f"sed -i 's/\"screensaver_seconds\": 300/\"screensaver_seconds\": 15/' {config}")
