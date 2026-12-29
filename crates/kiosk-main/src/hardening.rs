@@ -418,17 +418,16 @@ mod linux_impl {
             // offered by the page.
             webview.connect_context_menu(|_, _, _, _| true);
 
-            // WebKit has no Windows-style default-dialog setting. Close every
-            // ordinary dialog and explicitly accept BeforeUnload so navigation
-            // leaves the page without surfacing native chrome.
+            // WebKit has no Windows-style default-dialog setting. Returning true
+            // shows nothing, and WebKit then dismisses the dialog itself; calling
+            // `dialog.close()` here crashes the app (WebKitGTK 2.50). BeforeUnload is
+            // accepted so navigation leaves the page.
             webview.connect_script_dialog(|_, dialog| {
                 if matches!(
                     dialog.dialog_type(),
                     webkit2gtk::ScriptDialogType::BeforeUnloadConfirm
                 ) {
                     dialog.confirm_set_confirmed(true);
-                } else {
-                    dialog.close();
                 }
                 true
             });

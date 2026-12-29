@@ -49,6 +49,12 @@
         var late = new Image();
         late.src = 'http://127.0.0.1:8099/off-list-probe-late';
       }, 3000);
+      setTimeout(function () {
+        alert('smoke');
+        confirm('smoke');
+        prompt('smoke');
+        probe('dialogs=returned');
+      }, 3500);
       setTimeout(function () { probe('ready=1'); }, 4500);
     </script>
   </body>

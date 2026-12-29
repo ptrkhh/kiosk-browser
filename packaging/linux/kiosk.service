@@ -5,13 +5,15 @@ After=systemd-user-sessions.service
 
 [Service]
 Type=simple
-ExecStart=cage -- /usr/lib/kiosk/kiosk-launcher --config /etc/kiosk
+ExecStart=/usr/lib/kiosk/kiosk-session
 Restart=always
 RestartSec=30
 RestartPreventExitStatus=86
 SuccessExitStatus=86
 RuntimeDirectory=kiosk
 RuntimeDirectoryMode=0700
+# cage does not start without it, and systemd does not set it for a system service.
+Environment=XDG_RUNTIME_DIR=/run/kiosk
 KillMode=control-group
 
 [Install]

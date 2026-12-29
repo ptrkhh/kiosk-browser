@@ -18,6 +18,7 @@ for page in offline.html pinpad.html safe.html splash.html; do
 done
 install -m 0644 "$ROOT/packaging/linux/kiosk.service" "$STAGE/lib/systemd/system/kiosk.service"
 install -m 0644 "$ROOT/packaging/linux/kiosk.ini.example" "$STAGE/usr/share/kiosk/kiosk.ini.example"
+install -m 0755 "$ROOT/packaging/linux/kiosk-session" "$STAGE/usr/lib/kiosk/kiosk-session"
 install -m 0755 "$ROOT/packaging/linux/kiosk-provision-credential" \
   "$STAGE/usr/lib/kiosk/kiosk-provision-credential"
 install -m 0755 "$ROOT/packaging/linux/DEBIAN/postinst" "$STAGE/DEBIAN/postinst"

@@ -1070,6 +1070,8 @@ scenario_8() {
     "$([ "$(httpd_probe_count data-image=rendered)" -ge 1 ] && echo yes || echo no)" yes
   check "service-worker fixture was installed" \
     "$([ "$(httpd_get_count /sw.js)" -ge 1 ] && echo yes || echo no)" yes
+  check "alert, confirm and prompt return without crashing the app" \
+    "$(httpd_probe_count dialogs=returned)" 1
   check "kiosk-main survives healthy egress enforcement" "$(kiosk_alive && echo yes || echo no)" yes
   stop_kiosk
 
