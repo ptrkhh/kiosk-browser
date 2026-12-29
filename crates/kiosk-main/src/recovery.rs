@@ -40,7 +40,7 @@ pub enum RecoveryAction {
     /// why this stands in for "recreate the webview").
     NavigateHome,
     /// The browser process is gone and took the control with it: exit, so the launcher
-    /// starts a new app. Its heartbeat cannot see this, the app itself is still alive.
+    /// starts a new app. The self-check cannot see this, the UI thread still answers.
     ExitForRestart,
     /// WebView2 replaces the process itself; navigating would only lose the user's place.
     Nothing,

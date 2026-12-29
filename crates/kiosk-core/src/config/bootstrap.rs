@@ -24,7 +24,6 @@ pub struct BootstrapConfig {
     pub credential: String,
     pub startup_grace_s: u64,
     pub healthy_run_s: u64,
-    pub channel_grace_s: u64,
     /// Android-only, local-only. NEVER settable from remote config (spec §5.1).
     pub demo_mode: bool,
     /// MVP-only escape hatch for devices that do not preserve the credential DACL.
@@ -119,12 +118,6 @@ impl BootstrapConfig {
             120u64,
             &mut errors,
         );
-        let channel_grace_s = number(
-            get("channel_grace_s"),
-            "kiosk.channel_grace_s",
-            30u64,
-            &mut errors,
-        );
 
         let demo_mode = match optional(get("demo_mode")) {
             None => false,
@@ -188,7 +181,6 @@ impl BootstrapConfig {
             credential: credential.expect("checked above"),
             startup_grace_s,
             healthy_run_s,
-            channel_grace_s,
             demo_mode,
             allow_insecure_credential_permissions,
             bootstrap_url: bootstrap_url.expect("checked above"),
@@ -211,7 +203,6 @@ project_id    = my-gcp-project
 credential    = kiosk-credential.json
 startup_grace_s = 90
 healthy_run_s   = 120
-channel_grace_s = 30
 demo_mode       = false
 
 [bootstrap]
@@ -238,7 +229,6 @@ region   = top-left
         assert_eq!(c.credential, "kiosk-credential.json");
         assert_eq!(c.startup_grace_s, 90);
         assert_eq!(c.healthy_run_s, 120);
-        assert_eq!(c.channel_grace_s, 30);
         assert!(!c.demo_mode);
         // Trailing comment must not leak into the URL.
         assert_eq!(c.bootstrap_url, "https://app.example.com/kiosk");
@@ -279,7 +269,6 @@ url = https://app.example.com/
         let c = BootstrapConfig::parse(ini).expect("must parse");
         assert_eq!(c.startup_grace_s, 90);
         assert_eq!(c.healthy_run_s, 120);
-        assert_eq!(c.channel_grace_s, 30);
         assert!(!c.demo_mode);
         assert_eq!(
             c.exit_gesture, None,

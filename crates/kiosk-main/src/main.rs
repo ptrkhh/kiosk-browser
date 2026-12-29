@@ -11,7 +11,6 @@ mod fetch;
 mod gesture;
 mod hardening;
 mod health;
-mod heartbeat;
 mod idle;
 mod inject;
 mod maintenance;
@@ -22,6 +21,7 @@ mod pinpad;
 mod probe;
 mod recovery;
 mod scheme_guard;
+mod selfwatch;
 mod shortcuts;
 mod telemetry;
 
@@ -812,6 +812,12 @@ async fn main() {
     // ---- Extract-before-move: every field this main needs from `booted.manager` is
     // read out HERE, before `booted.manager` moves into `fetch::run` below. ----
     let bootstrap = booted.manager.bootstrap().clone();
+    let ready = selfwatch::Ready::default();
+    selfwatch::spawn(
+        ready.clone(),
+        Duration::from_secs(bootstrap.startup_grace_s),
+        args.safe,
+    );
     let device_id = booted.manager.device_id().to_string();
     // SEC-09 reload gate: cloned before `device_id` moves into the telemetry
     // thread's closure below — needed to build the `safe.html?device=` url if a
@@ -924,7 +930,7 @@ async fn main() {
     // polling, because `AppState::Safe` is entered out-of-band (no `Event`
     // transitions into it, by design — see `kiosk_core::app::state`) and neither
     // task was ever told to stop. A CHILD of `cancel` scoped to exactly
-    // `probe`/`fetch` (never `driver`, and never `idle`/`health`/`heartbeat`,
+    // `probe`/`fetch` (never `driver`, and never `idle`/`health`,
     // which must keep running and reporting regardless of safe mode) lets the
     // credential-violation handler in `.setup()` (below) permanently silence the
     // only two tasks that can PRODUCE a navigating `AppEvent`, without touching
@@ -1092,24 +1098,6 @@ async fn main() {
         cancel.clone(),
         max_webview_mem_mb,
     ));
-
-    // P1-E2 Task 5: heartbeat client. `ready` is pulsed by `nav::install` on the
-    // first committed navigation (arch-03); the client then sends `Frame::Ready`
-    // and pings the launcher. No `KIOSK_HEARTBEAT_PIPE` → nobody is supervising
-    // us (developer / direct launch) → no heartbeat, kiosk runs unchanged.
-    let ready = Arc::new(Notify::new());
-    let heartbeat_pipe = heartbeat::pipe_name_from_env();
-    #[cfg(windows)]
-    if let Some(pipe_name) = heartbeat_pipe.clone() {
-        tokio::spawn(heartbeat::run(pipe_name, ready.clone(), cancel.clone()));
-    }
-    #[cfg(target_os = "linux")]
-    if heartbeat_pipe.is_none() {
-        eprintln!(
-            "kiosk-main: {} unset; running standalone with no launcher heartbeat",
-            heartbeat::PIPE_ENV
-        );
-    }
 
     // Keep-awake (spec §7, display.keep_awake): asserted once at startup, for the
     // life of the process — WebView2/tao has no per-window "don't sleep" flag, so
@@ -1305,16 +1293,6 @@ async fn main() {
             }
 
             let window = builder.build()?;
-
-            #[cfg(target_os = "linux")]
-            if let Some(pipe_name) = heartbeat_pipe {
-                tokio::spawn(heartbeat::run(
-                    pipe_name,
-                    ready_setup.clone(),
-                    cancel_setup.clone(),
-                    window.clone(),
-                ));
-            }
 
             // display.monitor (spec §5.2): an out-of-range index must never
             // leave the kiosk without a window or panic at startup — a

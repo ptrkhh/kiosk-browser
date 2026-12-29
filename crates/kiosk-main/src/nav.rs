@@ -119,21 +119,14 @@ fn cancelled_load_outcome(
 /// out. Also enforces `nav_policy` (P1-D2b Task 2): a main-frame navigation `decide`s
 /// against is cancelled before it ever starts, and reported as `nav.blocked`. Call once,
 /// right after the webview is built.
-/// `ready` is pulsed on the FIRST successful `NavigationCompleted` of ANY
-/// origin — including a bundled app-origin page such as the offline error page —
-/// not just remote/content navigations (arch-03: webview initialized + first
-/// nav committed; the watchdog only needs to know the app is alive and
-/// rendering, not that a remote site was reachable). `NavigationCompleted`
-/// fires on every navigation, so the pulse is latched to the first success
-/// only. This is the heartbeat client's cue to send `Frame::Ready` to the
-/// launcher.
+/// `ready` is set on the first page that loads, whichever page that is.
 #[cfg(windows)]
 pub fn install(
     window: &tauri::WebviewWindow,
     tx: mpsc::Sender<AppEvent>,
     telem: Telemetry,
     nav_policy: SharedNavPolicy,
-    ready: std::sync::Arc<tokio::sync::Notify>,
+    ready: crate::selfwatch::Ready,
 ) {
     windows_impl::install(window, tx, telem, nav_policy, ready);
 }
@@ -144,7 +137,7 @@ pub fn install(
     tx: mpsc::Sender<AppEvent>,
     telem: Telemetry,
     nav_policy: SharedNavPolicy,
-    ready: std::sync::Arc<tokio::sync::Notify>,
+    ready: crate::selfwatch::Ready,
 ) {
     linux_impl::install(window, tx, telem, nav_policy, ready);
 }
@@ -173,8 +166,9 @@ mod windows_impl {
         tx: mpsc::Sender<AppEvent>,
         telem: Telemetry,
         nav_policy: SharedNavPolicy,
-        ready: std::sync::Arc<tokio::sync::Notify>,
+        ready: crate::selfwatch::Ready,
     ) {
+        let ready_window = window.clone();
         let result = window.with_webview(move |platform_webview| unsafe {
             use webview2_com::Microsoft::Web::WebView2::Win32::{
                 ICoreWebView2, ICoreWebView2ContentLoadingEventArgs,
@@ -300,7 +294,6 @@ mod windows_impl {
                 eprintln!("nav: add_NewWindowRequested failed, popups may open a second window: {e}");
             }
 
-            let ready_latch = std::sync::atomic::AtomicBool::new(false);
             let completed_handler = NavigationCompletedEventHandler::create(Box::new(
                 move |sender: Option<ICoreWebView2>, args: Option<ICoreWebView2NavigationCompletedEventArgs>| -> windows::core::Result<()> {
                     let Some(args) = args else { return Ok(()) };
@@ -311,22 +304,11 @@ mod windows_impl {
                     let mut is_success = windows::core::BOOL(0);
                     args.IsSuccess(&mut is_success)?;
 
-                    // Readiness pulse fires on the FIRST successful commit of ANY
-                    // origin — including the bundled app-origin offline page — not
-                    // just remote/content navigations. The watchdog is asking "is
-                    // the app alive and rendering", not "is the site reachable": a
-                    // device that boots offline still renders the offline page
-                    // successfully and must arm the launcher, or `startup_grace_s`
-                    // expires and the launcher restart-loops a working kiosk into
-                    // safe mode on `cause: "no_ready"`. This must run BEFORE the
-                    // `feeds_fsm` filter below, which exists only to scope the
-                    // navigation FSM and must not gate readiness.
-                    if is_success.as_bool()
-                        && ready_latch
-                            .compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst)
-                            .is_ok()
-                    {
-                        ready.notify_one();
+                    // Any page counts, also the bundled offline page: the self-check asks "is
+                    // the app alive and rendering", not "is the site reachable". So this must
+                    // run BEFORE the `feeds_fsm` filter below.
+                    if is_success.as_bool() {
+                        let _ = ready.set(ready_window.clone());
                     }
 
                     // C1: only genuine remote/content navigations reach the FSM. An
@@ -456,14 +438,14 @@ mod linux_impl {
         tx: mpsc::Sender<AppEvent>,
         telem: Telemetry,
         _nav_policy: SharedNavPolicy,
-        ready: std::sync::Arc<tokio::sync::Notify>,
+        ready: crate::selfwatch::Ready,
     ) {
+        let ready_window = window.clone();
         let result = window.with_webview(move |platform_webview| {
             let webview = platform_webview.inner();
 
             // One latch, GTK-main-thread-only, so `Rc<Cell<..>>` is sufficient.
             let failed = Rc::new(Cell::new(false));
-            let ready_latch = Rc::new(Cell::new(false));
 
             let failed_changed = failed.clone();
             let tx_changed = tx.clone();
@@ -479,13 +461,10 @@ mod linux_impl {
                         if failed_changed.get() {
                             return;
                         }
-                        // READY pulses on the first successful load of ANY origin,
-                        // including the bundled offline page: the watchdog asks "is the
-                        // app alive and rendering", not "is the site reachable". Must run
-                        // BEFORE the feeds_fsm filter.
-                        if !ready_latch.replace(true) {
-                            ready.notify_one();
-                        }
+                        // Any page counts, also the bundled offline page: the self-check
+                        // asks "is the app alive and rendering", not "is the site
+                        // reachable". Must run BEFORE the feeds_fsm filter.
+                        let _ = ready.set(ready_window.clone());
                         // `uri()` is read at signal time and is post-redirect (the Windows
                         // navId→uri map is pre-redirect); both classify identically for
                         // `is_remote_origin`, since a redirect cannot cross into our own

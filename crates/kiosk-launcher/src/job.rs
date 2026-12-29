@@ -6,8 +6,7 @@
 //! a panic, a fast shutdown — `kiosk-main.exe` SURVIVES: full-screen,
 //! unsupervised, on a device with no keyboard and nobody in front of it. A
 //! relaunched launcher then spawns a SECOND one and two webviews fight for the
-//! display, and because `pipe::serve` authenticates heartbeats by PID, the
-//! orphan is never even noticed. That is the one field failure P1-E2 left open.
+//! display.
 //!
 //! A Job Object carrying `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` makes the KERNEL
 //! kill every process in the job when the last handle to it closes — which
@@ -25,17 +24,12 @@
 //! not a failure at all.
 //!
 //! # Style
-//! Raw `extern "system"` declarations against kernel32, matching `spawn.rs` and
-//! `pipe.rs`. All five entry points used here live in kernel32.lib, which is
-//! already linked into every Windows Rust binary, so this needs no new
-//! dependency (the crate has none for Win32 today and gains none here).
+//! Raw `extern "system"` declarations against kernel32: all five entry points used here live
+//! in kernel32.lib, which is already linked into every Windows Rust binary.
 
-#[cfg(unix)]
-use crate::spawn::ChildHandle;
 use std::io;
 #[cfg(unix)]
 use std::path::Path;
-#[cfg(windows)]
 use std::process::Child;
 
 /// The mutex name. `Global\` is the machine-wide namespace, so a launcher
@@ -138,7 +132,7 @@ mod win32 {
 /// WebView2's process tree) down the instant this handle closes.
 ///
 /// **Must outlive every supervised child.** Dropping it early does not disable
-/// the feature, it FIRES it: the kiosk dies on the spot. `LauncherSink` owns
+/// the feature, it FIRES it: the kiosk dies on the spot. `Supervisor` owns
 /// the only instance and lives for the whole of `main`.
 ///
 /// The launcher itself is deliberately NOT in the job — a self-assigned
@@ -232,7 +226,7 @@ impl Job {
             ))
         }
     }
-    pub fn assign(&self, _child: &ChildHandle) -> io::Result<()> {
+    pub fn assign(&self, _child: &Child) -> io::Result<()> {
         Ok(())
     }
 }

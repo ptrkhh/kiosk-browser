@@ -34,7 +34,7 @@ pub async fn run(
 ) {
     let mut tick = interval(Duration::from_secs(period_s.clamp(10, 3600)));
     let mut mem_cap = kiosk_core::memory::MemCap::default();
-    // A heartbeat wants a steady cadence, not catch-up: after a suspend/resume or
+    // A sample wants a steady cadence, not catch-up: after a suspend/resume or
     // runtime stall, fire one tick and resync rather than bursting every missed one.
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {

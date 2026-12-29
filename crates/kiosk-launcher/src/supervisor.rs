@@ -1,7 +1,6 @@
-//! `LauncherSink` — the real `ActionSink`: it executes the `Action`s the E1
-//! watchdog FSM returns and nothing else. Every restart/backoff/safe-mode/
-//! exit-86 decision belongs to `kiosk_core::watchdog`; this module only spawns
-//! processes, drains a dead main's orphaned spool, logs `watchdog.*` and exits.
+//! Runs kiosk-main: starts it, waits for it to end, and starts it again. When to wait and
+//! when to use safe mode is decided by `kiosk_core::watchdog`; that a hung app ends at all is
+//! up to the app itself (`kiosk-main/src/selfwatch.rs`).
 //!
 //! It also owns the launcher's Logger stack (the same P1-B primitives kiosk-main
 //! wires in its `telemetry` module, over the launcher's OWN spool partition —
@@ -10,12 +9,11 @@
 //! failure is swallowed, never propagated, and never takes down the supervisor.
 
 use std::io;
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::process::{Command, ExitStatus};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kiosk_core::config::bootstrap::BootstrapConfig;
 use kiosk_core::config::schema::Logging;
@@ -26,18 +24,16 @@ use kiosk_core::logging::spool::{Spool, SpoolConfig};
 use kiosk_core::logging::time::TrustedClock;
 use kiosk_core::logging::transport::{ReqwestTransport, Transport};
 use kiosk_core::logging::{Logger, MAX_BATCH};
-use kiosk_core::watchdog::{Action, Event, WatchdogEvent};
+use kiosk_core::watchdog::{Watchdog, WatchdogEvent, EXIT_STAFF};
 use serde_json::{Map, Value};
 
 use crate::clock::{now, wall_clock};
 use crate::credential_acl;
 use crate::job::Job;
-use crate::loop_::ActionSink;
-use crate::spawn::{spawn_main, ChildHandle};
 
 /// The exact message SEC-09's launcher gate reports (mirrors kiosk-main's boot
 /// gate — same wording, same fault, two separate binaries reading the same
-/// credential). Surfaces via `build_telemetry`'s `Err`, which `LauncherSink::new`
+/// credential). Surfaces via `build_telemetry`'s `Err`, which `Supervisor::new`
 /// already treats exactly like any other degraded-telemetry start: breadcrumb,
 /// `telemetry: None`, supervision continues unaffected.
 const CREDENTIAL_PERMISSIONS_MESSAGE: &str =
@@ -68,7 +64,7 @@ const ORPHAN_DIRS: [&str; 2] = ["spool.orphaned", "spool.orphaned.1"];
 /// abstraction across the two binaries: the two stacks differ in partition,
 /// context and lifecycle, and one of them is a Tauri app.
 ///
-/// `Err` is not fatal to the launcher — see [`LauncherSink::new`].
+/// `Err` is not fatal to the launcher — see [`Supervisor::new`].
 fn build_telemetry(
     bootstrap: &BootstrapConfig,
     config_dir: &Path,
@@ -81,10 +77,9 @@ fn build_telemetry(
 
     // SEC-09 launcher gate: verify the DACL before ever reading the credential's
     // contents. `Ok(false)`/`Err` (fail closed) surfaces as an `Err` here, which
-    // `LauncherSink::new` already treats exactly like a missing/malformed
-    // credential — `telemetry: None`, a breadcrumb, and supervision (spawn/
-    // watch/restart, all in `dispatch`) is untouched because it never reads
-    // `self.telemetry` in the first place. The explicit local MVP bypass flag
+    // `Supervisor::new` already treats exactly like a missing/malformed
+    // credential — `telemetry: None`, a breadcrumb, and supervision is untouched because
+    // it never needs `self.telemetry`. The explicit local MVP bypass flag
     // skips only this gate; file reading and JSON parsing still apply.
     if bootstrap.allow_insecure_credential_permissions {
         eprintln!(
@@ -103,7 +98,7 @@ fn build_telemetry(
         kiosk_core::identity::effective_device_id(bootstrap.device_id.as_deref(), machine_id)?;
 
     let clock = TrustedClock::new();
-    // 3s, deliberately SHORTER than kiosk-main's 10s. `LauncherSink::log`
+    // 3s, deliberately SHORTER than kiosk-main's 10s. `Supervisor::log`
     // calls `Logger::flush` synchronously on the single supervise thread, and
     // `flush` does not honour the `retry_after` backoff that `Logger::tick`
     // does — so an OFFLINE device would pay the full timeout twice (token +
@@ -198,11 +193,7 @@ pub const DEGRADED_FILE: &str = "startup-degraded.txt";
 /// last-writer-wins. The supervision-hardening warnings (`job`, `mutex`) are
 /// the LEAST severe things that write it — a device that cannot read its
 /// `kiosk.ini` has no telemetry at all and no way to be told so — and must not
-/// bury a louder one that a `config`/`telemetry`/`pipe` failure already left.
-///
-/// Best-effort, like everything on this path: the check and the write are not
-/// atomic against `pipe::serve`'s own breadcrumb on another thread. Losing that
-/// race costs one diagnostic line, never correctness.
+/// bury a louder one that a `config`/`telemetry` failure already left.
 pub fn breadcrumb_if_absent(data_dir: &Path, reason: &str, detail: &str) {
     if !data_dir.join(DEGRADED_FILE).exists() {
         breadcrumb(data_dir, reason, detail);
@@ -214,9 +205,6 @@ pub fn breadcrumb_if_absent(data_dir: &Path, reason: &str, detail: &str) {
 pub fn fields_for(e: &WatchdogEvent) -> Map<String, Value> {
     let mut f = Map::new();
     match e {
-        WatchdogEvent::Arm { time_to_ready_s } => {
-            f.insert("time_to_ready_s".into(), Value::from(*time_to_ready_s));
-        }
         WatchdogEvent::Restart {
             code,
             backoff_s,
@@ -226,10 +214,7 @@ pub fn fields_for(e: &WatchdogEvent) -> Map<String, Value> {
             f.insert("backoff_s".into(), Value::from(*backoff_s));
             f.insert("cause".into(), Value::from(*cause));
         }
-        WatchdogEvent::Hang
-        | WatchdogEvent::ChannelReset
-        | WatchdogEvent::SafeMode
-        | WatchdogEvent::SafeModeFailed => {}
+        WatchdogEvent::Hang | WatchdogEvent::SafeMode | WatchdogEvent::SafeModeFailed => {}
     }
     f
 }
@@ -319,56 +304,43 @@ fn spawn_uploader(data_dir: PathBuf, mut client: GclClient) -> Sender<()> {
     tx
 }
 
-/// Executes the FSM's `Action`s: spawn, drain, log, exit.
-pub struct LauncherSink {
+/// What `run_main` reports when there was no process, or no way to wait for it.
+const NOT_STARTED: i32 = -1;
+
+/// Terminated by signal N -> `128 + N`, the shell convention, so an operator reading
+/// `watchdog.restart` can tell SIGKILL (137) from SIGSEGV (139).
+fn exit_code_of(status: ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + signal;
+    }
+    status.code().unwrap_or(NOT_STARTED)
+}
+
+pub struct Supervisor {
     exe: PathBuf,
     config_dir: PathBuf,
     data_dir: PathBuf,
-    pipe_name: String,
-    tx: Sender<Event>,
-    /// The supervised child's handle, so a still-live predecessor can be killed
-    /// before it is replaced (dropping a `Child` does NOT kill a Windows process,
-    /// and an orphan keeps holding the heartbeat pipe — `nMaxInstances` is 1, so
-    /// the new child could never connect). Two kiosk-mains from two LAUNCHERS is
-    /// now prevented upstream, by `job::acquire_single_instance` in `main`.
-    child: Option<ChildHandle>,
-    /// The kill-on-close Job Object every spawned child is assigned to, so an
-    /// unexpected launcher death (taskkill, panic, fast shutdown) takes
-    /// kiosk-main with it instead of leaving an unsupervised full-screen orphan.
-    ///
-    /// Owned HERE because this struct lives for the launcher's whole run: the
-    /// job fires when its last handle closes, so a `Job` dropped early kills the
-    /// kiosk on the spot rather than merely disabling the feature.
-    ///
-    /// `None` only when `job::create` failed at startup (WARNING + continue —
-    /// see `main`): supervision still works, the child just outlives an
-    /// unexpected launcher death, i.e. exactly the pre-P1-F1 behaviour.
+    /// The kill-on-close Job Object every child is assigned to, so an unexpected launcher
+    /// death (taskkill, panic, fast shutdown) takes kiosk-main with it instead of leaving an
+    /// unsupervised full-screen orphan. Owned here because it fires when its last handle
+    /// closes: a `Job` dropped early kills the kiosk on the spot. `None` when it could not be
+    /// created at startup.
     job: Option<Job>,
-    /// Shared with `pipe::serve`; 0 means "no live child". This sink is its only
-    /// writer — see `pipe`'s module docs for what it gates.
-    child_pid: Arc<AtomicU32>,
     /// `None` when the credential/config could not be read: the supervisor runs
     /// blind rather than refusing to start (a black screen is worse than a
     /// telemetry gap — the same trade kiosk-main makes with `Telemetry::disabled`).
     telemetry: Option<Telemetry>,
 }
 
-impl LauncherSink {
-    // 8 flat arguments, one over clippy's threshold. They are the launcher's
-    // whole wiring, every one is a distinct type, and there is exactly ONE
-    // production caller (`main`) plus the test harnesses — a params struct here
-    // would be a second name for `LauncherSink`'s own fields and nothing else.
-    #[allow(clippy::too_many_arguments)]
+impl Supervisor {
     pub fn new(
         exe: PathBuf,
         config_dir: PathBuf,
         data_dir: PathBuf,
-        pipe_name: String,
-        tx: Sender<Event>,
-        child_pid: Arc<AtomicU32>,
         bootstrap: Option<&BootstrapConfig>,
         job: Option<Job>,
-    ) -> LauncherSink {
+    ) -> Supervisor {
         let machine_id = crate::machine_id::machine_id();
         let telemetry = bootstrap.and_then(|b| {
             match build_telemetry(b, &config_dir, &data_dir, machine_id.as_deref()) {
@@ -387,93 +359,84 @@ impl LauncherSink {
                 }
             }
         });
-        LauncherSink {
+        Supervisor {
             exe,
             config_dir,
             data_dir,
-            pipe_name,
-            tx,
-            child: None,
-            child_pid,
-            telemetry,
             job,
+            telemetry,
         }
     }
 
-    /// Kill whatever child is still held, so a hang-restart never leaves an
-    /// orphaned kiosk-main holding the heartbeat pipe's single instance.
-    ///
-    /// Kills AND WAITS (bounded — see `spawn::kill_and_wait`): `TerminateProcess`
-    /// returns before the kernel closes the dying process's handles, and the very
-    /// next thing the `DrainOrphanedSpool` arm does is rename `spool/main` out
-    /// from under it. Without the wait that rename races kiosk-main's cached
-    /// spool segment file and fails `ERROR_SHARING_VIOLATION`, silently dropping
-    /// the dead child's pre-death telemetry (TEL-10) on exactly the hang /
-    /// no_ready / channel restarts whose diagnostics matter most. Waiting also
-    /// closes the `ChannelFault`-after-kill race: the pipe reader's read error
-    /// can no longer beat the `child_pid.store(0)` that follows.
-    fn kill_child(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            crate::spawn::kill_and_wait(&mut child);
-        }
-    }
-
-    fn spawn(&mut self, safe: bool) {
-        self.kill_child();
-        match spawn_main(
-            &self.exe,
-            &self.config_dir,
-            safe,
-            &self.pipe_name,
-            self.tx.clone(),
-        ) {
-            Ok(child) => {
-                // Assign to the job FIRST, before anything else this arm does.
-                //
-                // ACCEPTED RACE (P1): `std::process::Command` starts the child
-                // running, so between `spawn_main` returning and this call there
-                // is a window — one syscall wide — in which the child is not yet
-                // in the job and would survive a launcher death. Closing it
-                // properly means CREATE_SUSPENDED plus a resume, and
-                // `std::process::Child` exposes no thread handle to resume
-                // (`ResumeThread` needs one; the alternatives are undocumented
-                // `NtResumeProcess` or a thread-table walk). Not worth that for
-                // a window whose worst case is the pre-P1-F1 status quo — an
-                // orphaned kiosk-main — rather than a regression. Revisit if the
-                // spawn path ever moves to raw `CreateProcessW`.
-                if let Some(job) = self.job.as_ref() {
-                    if let Err(e) = job.assign(&child) {
-                        // WARNING + continue: assignment can legitimately fail
-                        // under some CI/container/debugger job configurations,
-                        // and a supervised-but-unkillable kiosk still beats no
-                        // kiosk. Same operator channel as every other degraded
-                        // start — there is no console on a deployed device.
-                        eprintln!(
-                            "kiosk-launcher: could not assign kiosk-main (pid {}) to the job object ({e}); it will survive an unexpected launcher death",
-                            child.id()
-                        );
-                        breadcrumb_if_absent(&self.data_dir, "job", &e.to_string());
-                    }
+    /// Keeps kiosk-main running until staff leave the kiosk. Returns the launcher's exit code.
+    pub fn run(&mut self, mut watchdog: Watchdog) -> i32 {
+        loop {
+            let started = now();
+            let code = self.run_main(watchdog.safe());
+            let ended = Instant::now();
+            if code == EXIT_STAFF {
+                if let Some(t) = self.telemetry.as_mut() {
+                    let _ = t.logger.flush();
                 }
-                // Publish the PID BEFORE storing the handle: `pipe::serve` may
-                // already be waiting for it to authenticate the child's connect.
-                self.child_pid.store(child.id(), Ordering::Relaxed);
-                self.child = Some(child);
+                return code;
             }
+            let (events, wait_s) = watchdog.on_exit(code, now() - started, now());
+            self.upload_dead_spool();
+            for event in &events {
+                self.log(event);
+            }
+            // Logging can take seconds on a bad network. That time counts as waiting.
+            std::thread::sleep(Duration::from_secs(wait_s).saturating_sub(ended.elapsed()));
+        }
+    }
+
+    /// Runs kiosk-main once and returns its exit code.
+    fn run_main(&self, safe: bool) -> i32 {
+        let mut cmd = Command::new(&self.exe);
+        cmd.arg("--config").arg(&self.config_dir);
+        if safe {
+            cmd.arg("--safe");
+        }
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
             Err(e) => {
                 eprintln!(
                     "kiosk-launcher: spawning {} failed: {e}",
                     self.exe.display()
                 );
-                // `spawn_main`'s `Err` contract: it sent no exit event and no
-                // supervised child exists. EXACTLY ONE synthetic exit per `Err`,
-                // so the FSM's backoff governs the retry and never busy-loops.
-                self.child_pid.store(0, Ordering::Relaxed);
-                let _ = self.tx.send(Event::ChildExited {
-                    code: -1,
-                    at: now(),
-                });
+                return NOT_STARTED;
             }
+        };
+        // ACCEPTED RACE (P1): the child already runs, so a launcher death right here would
+        // leave it behind. Closing that needs CREATE_SUSPENDED plus a resume, and
+        // `std::process::Child` exposes no thread handle to resume.
+        if let Some(job) = self.job.as_ref() {
+            if let Err(e) = job.assign(&child) {
+                // WARNING + continue: assignment can legitimately fail under some
+                // CI/container/debugger job configurations.
+                eprintln!(
+                    "kiosk-launcher: could not assign kiosk-main (pid {}) to the job object ({e}); it will survive an unexpected launcher death",
+                    child.id()
+                );
+                breadcrumb_if_absent(&self.data_dir, "job", &e.to_string());
+            }
+        }
+        match child.wait() {
+            Ok(status) => exit_code_of(status),
+            Err(e) => {
+                eprintln!("kiosk-launcher: waiting for kiosk-main failed: {e}");
+                let _ = child.kill(); // never two of them on one screen
+                NOT_STARTED
+            }
+        }
+    }
+
+    fn upload_dead_spool(&self) {
+        if let Some(t) = self.telemetry.as_ref() {
+            if let Err(e) = set_aside(&self.data_dir) {
+                eprintln!("kiosk-launcher: moving the dead spool aside failed: {e}");
+            }
+            let _ = t.uploads.send(());
         }
     }
 
@@ -488,46 +451,6 @@ impl LauncherSink {
         // loop it is living through. Add a tick thread if the launcher ever logs
         // anything high-volume.
         let _ = t.logger.flush();
-    }
-}
-
-impl ActionSink for LauncherSink {
-    fn dispatch(&mut self, action: Action) -> ControlFlow<i32> {
-        match action {
-            Action::SpawnMain => self.spawn(false),
-            Action::SpawnSafe => self.spawn(true),
-            Action::DrainOrphanedSpool => {
-                // `Watchdog::restart` emits this for ALL FOUR causes, and only
-                // `exit` means the child is already dead: on `hang`, `no_ready`
-                // and `channel` it is still running and still WRITING to
-                // `spool/main`. Renaming and deleting a live partition would
-                // destroy the one-writer-per-partition invariant arch-01 exists
-                // to provide, so the child dies here, before the PID is zeroed
-                // and before anything is moved. On the `exit` path this kills an
-                // already-exited `Child` — a no-op that emits nothing (the
-                // waiter thread already sent its one `ChildExited`).
-                self.kill_child();
-                // The child that owned that partition is gone: nothing lives on
-                // the shared PID until the next spawn publishes one.
-                self.child_pid.store(0, Ordering::Relaxed);
-                if let Some(t) = self.telemetry.as_ref() {
-                    if let Err(e) = set_aside(&self.data_dir) {
-                        eprintln!("kiosk-launcher: moving the dead spool aside failed: {e}");
-                    }
-                    let _ = t.uploads.send(());
-                }
-            }
-            Action::Log(e) => self.log(&e),
-            Action::ExitLauncher { code } => {
-                self.kill_child();
-                self.child_pid.store(0, Ordering::Relaxed);
-                if let Some(t) = self.telemetry.as_mut() {
-                    let _ = t.logger.flush();
-                }
-                return ControlFlow::Break(code);
-            }
-        }
-        ControlFlow::Continue(())
     }
 }
 
@@ -959,20 +882,16 @@ mod tests {
         )
         .expect("valid ini");
 
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let sink = LauncherSink::new(
+        let supervisor = Supervisor::new(
             PathBuf::from("kiosk-main.exe"),
             config_dir,
             data_dir.clone(),
-            "test-pipe".into(),
-            tx,
-            Arc::new(AtomicU32::new(0)),
             Some(&bootstrap),
             None, // no job object: these tests only exercise the breadcrumb lifecycle
         );
 
         assert!(
-            sink.telemetry.is_some(),
+            supervisor.telemetry.is_some(),
             "telemetry must have built successfully for this to be the healthy path under test"
         );
         assert!(
@@ -1000,20 +919,16 @@ mod tests {
         )
         .expect("valid ini");
 
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let sink = LauncherSink::new(
+        let supervisor = Supervisor::new(
             PathBuf::from("kiosk-main.exe"),
             config_dir,
             data_dir.clone(),
-            "test-pipe".into(),
-            tx,
-            Arc::new(AtomicU32::new(0)),
             Some(&bootstrap),
             None, // no job object: these tests only exercise the breadcrumb lifecycle
         );
 
         assert!(
-            sink.telemetry.is_none(),
+            supervisor.telemetry.is_none(),
             "telemetry must have failed to build for this to be the degraded path under test"
         );
         assert!(
@@ -1195,11 +1110,10 @@ mod tests {
         assert!(build(Some("machine-1")).is_ok());
     }
 
-    /// The same bad-DACL credential, driven through `LauncherSink::new` (not just
+    /// The same bad-DACL credential, driven through `Supervisor::new` (not just
     /// `build_telemetry` directly): telemetry degrades to `None` and a breadcrumb
     /// is written — the launcher itself starts and would keep supervising exactly
-    /// as the missing-credential path already does (`dispatch`'s `spawn`/
-    /// `kill_child` never touch `self.telemetry`).
+    /// as the missing-credential path already does.
     #[cfg(windows)]
     #[test]
     fn a_bad_credential_dacl_degrades_telemetry_but_still_constructs_the_sink() {
@@ -1230,20 +1144,16 @@ mod tests {
         )
         .expect("valid ini");
 
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let sink = LauncherSink::new(
+        let supervisor = Supervisor::new(
             PathBuf::from("kiosk-main.exe"),
             config_dir,
             data_dir.clone(),
-            "test-pipe".into(),
-            tx,
-            Arc::new(AtomicU32::new(0)),
             Some(&bootstrap),
             None,
         );
 
         assert!(
-            sink.telemetry.is_none(),
+            supervisor.telemetry.is_none(),
             "a bad credential DACL must skip building the GCL client"
         );
         assert!(
@@ -1265,6 +1175,27 @@ mod tests {
         .to_string()
     }
 
+    #[test]
+    fn a_missing_program_counts_as_a_failed_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let supervisor = Supervisor::new(
+            dir.path().join("no-such-program"),
+            dir.path().to_path_buf(),
+            dir.path().to_path_buf(),
+            None,
+            None,
+        );
+        assert_eq!(supervisor.run_main(false), NOT_STARTED);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_killed_by_a_signal_reports_which_one() {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(exit_code_of(ExitStatus::from_raw(9)), 137);
+        assert_eq!(exit_code_of(ExitStatus::from_raw(7 << 8)), 7);
+    }
+
     /// `fields_for` shapes the enumerated payload the taxonomy expects.
     #[test]
     fn fields_for_carries_the_restart_triple_and_nothing_else() {
@@ -1278,10 +1209,6 @@ mod tests {
         assert_eq!(f["cause"], Value::from("hang"));
         assert_eq!(f.len(), 3);
 
-        assert_eq!(
-            fields_for(&WatchdogEvent::Arm { time_to_ready_s: 4 })["time_to_ready_s"],
-            Value::from(4u64)
-        );
         assert!(fields_for(&WatchdogEvent::SafeMode).is_empty());
     }
 }

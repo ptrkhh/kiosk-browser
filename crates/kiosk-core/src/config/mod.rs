@@ -325,7 +325,6 @@ mod manager_tests {
             credential: "cred.json".into(),
             startup_grace_s: 90,
             healthy_run_s: 120,
-            channel_grace_s: 30,
             demo_mode: false,
             allow_insecure_credential_permissions: false,
             bootstrap_url: "https://boot.example.com/".into(),

@@ -43,8 +43,6 @@ pub enum Event {
     MediaError,
     WatchdogRestart,
     WatchdogHang,
-    WatchdogChannelReset,
-    WatchdogArm,
     WatchdogSafeMode,
     WatchdogSafeModeFailed,
     FocusLost,
@@ -72,8 +70,6 @@ impl Event {
             Event::MediaError => "media.error",
             Event::WatchdogRestart => "watchdog.restart",
             Event::WatchdogHang => "watchdog.hang",
-            Event::WatchdogChannelReset => "watchdog.channel_reset",
-            Event::WatchdogArm => "watchdog.arm",
             Event::WatchdogSafeMode => "watchdog.safe_mode",
             Event::WatchdogSafeModeFailed => "watchdog.safe_mode_failed",
             Event::FocusLost => "focus.lost",
@@ -90,7 +86,6 @@ impl Event {
             | Event::AppStop
             | Event::ConfigApplied
             | Event::NetOnline
-            | Event::WatchdogArm
             | Event::HealthSample => Severity::Info,
 
             Event::ConfigWarn
@@ -99,7 +94,6 @@ impl Event {
             | Event::NavError
             | Event::NavBlocked
             | Event::MediaError
-            | Event::WatchdogChannelReset
             | Event::FocusLost
             | Event::ClockSkew
             | Event::TokenError => Severity::Warning,
@@ -138,12 +132,6 @@ mod tests {
         (Event::WatchdogRestart, "watchdog.restart", Severity::Error),
         (Event::WatchdogHang, "watchdog.hang", Severity::Error),
         (
-            Event::WatchdogChannelReset,
-            "watchdog.channel_reset",
-            Severity::Warning,
-        ),
-        (Event::WatchdogArm, "watchdog.arm", Severity::Info),
-        (
             Event::WatchdogSafeMode,
             "watchdog.safe_mode",
             Severity::Critical,
@@ -169,14 +157,13 @@ mod tests {
     }
 
     #[test]
-    fn taxonomy_table_still_covers_all_23_spec_events() {
+    fn the_table_covers_all_21_events() {
         // Adding an Event variant is already caught by the compiler: name() and
         // severity() match exhaustively with no catch-all arm, so a new variant
         // fails to compile (E0004). This test covers the other direction — a row
         // silently deleted from TAXONOMY would shrink the loop above's coverage
-        // without any compile error, so the table's size is pinned to the spec's
-        // 23 rows. Update it only when the spec's §6 table changes.
-        assert_eq!(TAXONOMY.len(), 23, "spec §6 defines 23 events");
+        // without any compile error, so the table's size is pinned.
+        assert_eq!(TAXONOMY.len(), 21);
     }
 
     #[test]
