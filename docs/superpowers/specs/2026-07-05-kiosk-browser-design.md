@@ -701,8 +701,9 @@ Event taxonomy (`jsonPayload.event`):
 ## 7. Webview hardening
 
 > **Changed 2026-12-29:** the `WH_KEYBOARD_LL` hook described in this document is gone. It did
-> not stop the Windows key or Alt+F4 in the P0 test. Global shortcuts and touch edge swipes are
-> blocked by Windows settings only (`packaging/windows/lockdown.md` §3).
+> not stop the Windows key or Alt+F4 in the P0 test. Global shortcuts are
+> blocked by Windows settings only (`packaging/windows/lockdown.md` §3). Touch edge swipes are
+> blocked there too, and the app also asks Windows to ignore them while it is full screen.
 
 The full control set ships with P1 on Windows; Linux and Android columns land with
 their platform phases (P2, P3). **The document-start injection engine ships in P1**

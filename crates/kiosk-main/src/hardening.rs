@@ -102,6 +102,12 @@ fn classify_user_media(audio: bool, video: bool) -> Verdict {
 #[cfg(windows)]
 mod windows_impl {
     use windows::core::Interface;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Storage::EnhancedStorage::PKEY_EdgeGesture_DisableTouchWhenFullscreen;
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::UI::Shell::PropertiesSystem::{
+        IPropertyStore, SHGetPropertyStoreForWindow,
+    };
 
     use crate::nav_policy::{permission_allowed, SharedNavPolicy};
     use crate::telemetry::Telemetry;
@@ -112,6 +118,14 @@ mod windows_impl {
         zoom: f64,
         telem: Telemetry,
     ) {
+        if let Err(e) = window
+            .hwnd()
+            .map_err(|e| e.to_string())
+            .and_then(|hwnd| block_edge_swipes(hwnd).map_err(|e| e.to_string()))
+        {
+            telem.config_warn("hardening.edge_swipes", &e);
+        }
+
         let result = window.with_webview(move |platform_webview| unsafe {
             use webview2_com::Microsoft::Web::WebView2::Win32::{
                 ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2ScriptDialogOpeningEventArgs,
@@ -297,6 +311,59 @@ mod windows_impl {
             eprintln!(
                 "hardening: with_webview failed, settings/script-dialog/permission policy will never apply: {e}"
             );
+        }
+    }
+
+    /// Asks Windows to ignore touch swipes from the screen edges while this window is full
+    /// screen and in front. Microsoft documents it up to Windows 10 only, so lockdown.md §3
+    /// still has to switch them off in Windows too.
+    fn block_edge_swipes(hwnd: HWND) -> windows::core::Result<()> {
+        // Safety: plain COM calls; Windows checks the window handle itself.
+        unsafe {
+            let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd)?;
+            store.SetValue(
+                &PKEY_EdgeGesture_DisableTouchWhenFullscreen,
+                &PROPVARIANT::from(true),
+            )
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows::core::w;
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_POPUP};
+
+        #[test]
+        fn edge_swipes_are_blocked_for_the_window() {
+            unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap();
+                let (class, name) = (w!("STATIC"), w!("edge swipe test"));
+                let hwnd = CreateWindowExW(
+                    Default::default(),
+                    class,
+                    name,
+                    WS_POPUP,
+                    0,
+                    0,
+                    10,
+                    10,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                let blocked = || {
+                    let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).unwrap();
+                    let value = store.GetValue(&PKEY_EdgeGesture_DisableTouchWhenFullscreen);
+                    bool::try_from(&value.unwrap())
+                };
+                assert!(!matches!(blocked(), Ok(true)), "on before the call");
+                block_edge_swipes(hwnd).unwrap();
+                assert!(blocked().unwrap());
+            }
         }
     }
 }

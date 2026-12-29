@@ -152,7 +152,8 @@ WebView2 window. Full results and evidence:
 - ➡️ The app no longer has this hook. **Alt+F4 / Alt+Tab / Win / edge-gesture containment must come from Assigned
   Access / Shell Launcher** and the settings in
   [`packaging/windows/lockdown.md`](packaging/windows/lockdown.md) §3, not from the app
-  (spec §12/OD-5).
+  (spec §12/OD-5). The app also asks Windows to ignore edge swipes while it is full screen,
+  but that is not tested on a touch device yet.
 - ✅ **Pointer capture works:** the native corner-tap exit gesture (spec §3.5) is seen over
   the focused webview. A keyboard-chord trigger ships alongside it as belt-and-suspenders
   (spec §3.5), so a locked device is never unexitable even where tap-capture is unreliable.
