@@ -12,7 +12,9 @@ displays. Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-desi
 > a secure production deploy:** hardware smoke validation, and two SEC-09 release blockers (the
 > credential check is switched off in new installs, and the credential is not in an OS keystore
 > — see [`packaging/windows/lockdown.md`](packaging/windows/lockdown.md) §7).
-> Linux (P2, WebKitGTK) and Android (P3) are later phases.
+> Linux (P2, WebKitGTK) is built too: a `.deb` for Debian 12, with its own guide in
+> [`packaging/linux/lockdown.md`](packaging/linux/lockdown.md). It has not run on a real kiosk
+> yet. Android (P3) is a later phase.
 
 ### What's in P1 (Windows MVP)
 
