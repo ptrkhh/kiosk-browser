@@ -703,14 +703,13 @@ async fn main() {
         }
     }
 
-    // Linux defense-in-depth: the packaged image masks the sleep targets and
-    // keeps logind idle actions disabled, so this inhibitor is not the primary
-    // keep-awake control. It remains useful if an operator unmasks a target.
+    // Linux defense-in-depth: kiosk-setup masks the sleep targets and turns logind's
+    // idle action off. Only `idle`: an account without a log-in may not block `sleep`.
     #[cfg(target_os = "linux")]
     if display.keep_awake {
         match std::process::Command::new("systemd-inhibit")
             .args([
-                "--what=idle:sleep",
+                "--what=idle",
                 "--who=kiosk-browser",
                 "--why=kiosk display",
                 "--mode=block",
