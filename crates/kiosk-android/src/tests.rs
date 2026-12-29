@@ -73,13 +73,13 @@ fn only_allowed_addresses_open_and_load() {
 /// The idle timer stands still while the tablet sleeps, so the next visitor would see the last one's page.
 #[test]
 fn a_sleeping_tablet_forgets_the_visitor_unless_the_reset_is_off() {
-    let started = start("{}");
+    let started = start("");
     assert_eq!(started.next().0, "site");
     started.kiosk.event("slept");
     assert_eq!(started.next().0, "blank");
     assert_eq!(started.next().0, "clear");
 
-    let started = start(r#"{"content": {"idle_reset_seconds": 0}}"#);
+    let started = start("idle_reset_seconds = 0");
     assert_eq!(started.next().0, "site");
     started.kiosk.event("slept");
     let command = started.commands.recv_timeout(Duration::from_millis(500));
