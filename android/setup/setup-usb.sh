@@ -15,7 +15,21 @@ app=io.github.ptrkhh.kiosk
 door=content://$app.setup
 temporary=/data/local/tmp/kiosk-setup
 
-is_owner() { adb shell content call --uri "$door" --method state | grep -q lock=full; }
+# Android's `content` tool ends with 0 even when it failed, such as while the app starts again after
+# an update. The tablet would keep its old settings and nobody would know.
+tell() {
+  local answer
+  for _ in 1 2 3 4 5; do
+    if answer=$(adb shell "content $1 2>&1") && ! grep -qi error <<<"$answer"; then
+      echo "$answer"
+      return
+    fi
+    sleep 2
+  done
+  echo "The tablet did not take it: $answer" >&2
+  return 1
+}
+is_owner() { tell "call --uri $door --method state" | grep -q lock=full; }
 
 adb wait-for-device
 adb install -r "$1"
@@ -29,9 +43,9 @@ trap 'adb shell rm -rf $temporary' EXIT
 for name in kiosk.ini kiosk-config.json kiosk-credential.json kiosk-offline.mp4 kiosk-screensaver.mp4; do
   if [ -f "$2/$name" ]; then
     adb push "$2/$name" "$temporary/$name"
-    adb shell "content write --uri $door/$name < $temporary/$name"
+    tell "write --uri $door/$name < $temporary/$name" >/dev/null
   else
-    adb shell content delete --uri "$door/$name"
+    tell "delete --uri $door/$name" >/dev/null
   fi
 done
 
@@ -48,7 +62,7 @@ fi
 # Android's hint "Viewing full screen" would cover the site until somebody touches it.
 adb shell settings put secure immersive_mode_confirmations confirmed
 # It reads the settings when it starts.
-adb shell content call --uri "$door" --method stop >/dev/null
+tell "call --uri $door --method stop" >/dev/null
 sleep 2
 adb shell am start -n "$app/.OpenActivity" >/dev/null
 if [ $lock = full ]; then

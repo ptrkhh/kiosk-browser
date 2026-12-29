@@ -326,7 +326,8 @@ def use(tablet, args):
     expect("the other server never got a request", not other_hits)
     if full:
         shell(f"content call --uri {DOOR} --method release")
-        expect("the tablet can be given back", "lock=weak" in tablet.state())
+        # Android starts the app again, so the first answer can be missing.
+        wait("the tablet can be given back", lambda: "lock=weak" in tablet.state(), 20)
 
 
 def main():

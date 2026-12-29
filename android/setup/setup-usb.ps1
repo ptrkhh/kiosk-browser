@@ -15,7 +15,17 @@ $app = 'io.github.ptrkhh.kiosk'
 $door = "content://$app.setup"
 $temporary = '/data/local/tmp/kiosk-setup'
 function Invoke-Adb { adb @args; if ($LASTEXITCODE) { throw "adb $args failed" } }
-function Test-Owner { [bool](adb shell content call --uri $door --method state | Select-String -SimpleMatch "lock=full") }
+# Android's `content` tool ends with 0 even when it failed, such as while the app starts again after
+# an update. The tablet would keep its old settings and nobody would know.
+function Invoke-Content([string]$Command) {
+    foreach ($try in 1..5) {
+        $answer = (adb shell "content $Command 2>&1") -join "`n"
+        if (-not $LASTEXITCODE -and $answer -notmatch 'error') { return $answer }
+        Start-Sleep 2
+    }
+    throw "The tablet did not take it: $answer"
+}
+function Test-Owner { (Invoke-Content "call --uri $door --method state") -match 'lock=full' }
 
 Invoke-Adb wait-for-device
 Invoke-Adb install -r $Apk
@@ -27,9 +37,9 @@ try {
     foreach ($name in 'kiosk.ini', 'kiosk-config.json', 'kiosk-credential.json', 'kiosk-offline.mp4', 'kiosk-screensaver.mp4') {
         if (Test-Path -LiteralPath "$Folder\$name") {
             Invoke-Adb push "$Folder\$name" "$temporary/$name"
-            Invoke-Adb shell "content write --uri $door/$name < $temporary/$name"
+            $null = Invoke-Content "write --uri $door/$name < $temporary/$name"
         } else {
-            Invoke-Adb shell "content delete --uri $door/$name"
+            $null = Invoke-Content "delete --uri $door/$name"
         }
     }
 } finally {
@@ -47,7 +57,7 @@ if (-not $full) {
 # Android's hint "Viewing full screen" would cover the site until somebody touches it.
 Invoke-Adb shell 'settings put secure immersive_mode_confirmations confirmed'
 # It reads the settings when it starts.
-Invoke-Adb shell "content call --uri $door --method stop >/dev/null"
+$null = Invoke-Content "call --uri $door --method stop"
 Start-Sleep 2
 Invoke-Adb shell "am start -n $app/.OpenActivity >/dev/null"
 if ($full) {
