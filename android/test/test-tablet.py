@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Sets up a simulated tablet with setup-usb.sh and uses it the way visitors and staff do.
+
+Needs adb and one started, empty emulator without a Google account and with `adb root`.
+"""
+import argparse
+import http.server
+import pathlib
+import re
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.parse
+import zlib
+
+HERE = pathlib.Path(__file__).resolve().parent
+APP = "io.github.ptrkhh.kiosk"
+DOOR = f"content://{APP}.setup"
+SITE, OTHER = 8099, 8098
+# "1234"; the same hash as in the tests of kiosk-core.
+PIN_HASH = ("$argon2id$v=19$m=19456,t=2,p=1$fsrz9R8cQjyfR0fI1Unrsg"
+            "$yP77kmD/LziluK9uN0QEZSSJDOlEYGSeb2X9qkT1dDI")
+
+# Green, so that a screenshot shows whether it is there. It tells the server what the last visitor
+# left behind, and then leaves everything a page can leave behind.
+PAGE = """<!doctype html><meta name="viewport" content="width=device-width">
+<style>body{margin:0;background:#00a000;height:100vh} a,input{position:absolute;left:30%;width:40%;font-size:24px}</style>
+<input id="field" style="top:20%">
+<a id="link" style="top:50%" href="http://localhost:OTHER/link">other site</a>
+<script>
+const tell = (path) => fetch(path);
+const db = () => new Promise((ok) => { const r = indexedDB.open('d'); r.onupgradeneeded = () => r.result.createObjectStore('s');
+  r.onsuccess = () => ok(r.result); });
+(async () => {
+  const d = await db();
+  const kept = await new Promise((ok) => { const r = d.transaction('s').objectStore('s').get('k'); r.onsuccess = () => ok(r.result); });
+  const found = [document.cookie && 'cookie', localStorage.k && 'local', kept && 'database',
+    window.caches && (await caches.keys()).length && 'cache',
+    navigator.serviceWorker && (await navigator.serviceWorker.getRegistrations()).length && 'worker'];
+  await tell('/found?' + found.filter(Boolean).join(','));
+  document.cookie = 'k=1;max-age=99999'; localStorage.k = 1;
+  d.transaction('s', 'readwrite').objectStore('s').put(1, 'k');
+  if (window.caches) await (await caches.open('c')).put('/x', new Response('x'));
+  if (navigator.serviceWorker) await navigator.serviceWorker.register('/worker.js').catch(() => tell('/no-worker'));
+  await tell('/cached.js');
+  await tell('/stored');
+  fetch('http://localhost:OTHER/fetch', { mode: 'no-cors' });
+  new Image().src = 'http://localhost:OTHER/image';
+  alert('box'); tell('/no-box');
+})();
+document.getElementById('field').addEventListener('input', (e) => tell('/typed?' + e.target.value));
+if (location.search === '?hang') setTimeout(() => { for (;;); }, 500);
+</script>""".replace("OTHER", str(OTHER))
+
+hits, other_hits = [], []
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        other = self.server.server_port == OTHER
+        (other_hits if other else hits).append(self.path)
+        kind = "text/javascript" if self.path.endswith(".js") else "text/html"
+        body = b"" if kind != "text/html" else PAGE.encode() if self.path.partition("?")[0] == "/" else b"ok"
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "max-age=99999" if self.path == "/cached.js" else "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+def adb(*command, check=True):
+    done = subprocess.run(["adb", *command], capture_output=True, timeout=180)
+    if check and done.returncode:
+        raise RuntimeError(f"adb {command}: {done.stdout.decode()}{done.stderr.decode()}")
+    return done.stdout.decode(errors="replace").replace("\r", "")
+
+
+def shell(command, check=True):
+    return adb("shell", command, check=check).strip()
+
+
+def wait(what, test, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        result = test()
+        if result:
+            print(f"ok: {what}", flush=True)
+            return result
+        time.sleep(1)
+    raise SystemExit(f"FAILED: {what} (waited {seconds} s; the site got {hits[-12:]})")
+
+
+def expect(what, ok):
+    if not ok:
+        raise SystemExit(f"FAILED: {what}")
+    print(f"ok: {what}", flush=True)
+
+
+class Tablet:
+    def __init__(self, screens, full):
+        self.screens, self.full = screens, full
+        self.width, self.height = map(int, re.findall(r"(\d+)x(\d+)", shell("wm size"))[-1])
+
+    def pixel(self, x, y, name="last"):
+        """The colour at x, y (from 0 to 1) of a new screenshot, which is also saved."""
+        png = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=60).stdout
+        (self.screens / f"{name}.png").write_bytes(png)
+        width, height, _, kind = (*[int.from_bytes(png[i:i + 4], "big") for i in (16, 20)], png[24], png[25])
+        size = {2: 3, 6: 4}[kind]
+        data, at = b"", 8
+        while at < len(png):
+            length = int.from_bytes(png[at:at + 4], "big")
+            if png[at + 4:at + 8] == b"IDAT":
+                data += png[at + 8:at + 8 + length]
+            at += length + 12
+        raw, line = zlib.decompress(data), bytearray(width * size)
+        for row in range(int(y * height) + 1):
+            start = row * (width * size + 1)
+            method, new = raw[start], bytearray(raw[start + 1:start + 1 + width * size])
+            if method:
+                for i in range(len(new)):
+                    left = new[i - size] if i >= size else 0
+                    corner = line[i - size] if i >= size else 0
+                    if method == 1:
+                        guess = left
+                    elif method == 2:
+                        guess = line[i]
+                    elif method == 3:
+                        guess = (left + line[i]) // 2
+                    else:
+                        p = left + line[i] - corner
+                        guess = min((abs(p - left), 0, left), (abs(p - line[i]), 1, line[i]), (abs(p - corner), 2, corner))[2]
+                    new[i] = (new[i] + guess) & 255
+            line = new
+        i = int(x * width) * size
+        return tuple(line[i:i + 3])
+
+    def shows_site(self, name="last"):
+        red, green, blue = self.pixel(0.1, 0.35, name)
+        return green > 120 and red < 60 and blue < 60
+
+    def touch(self, x, y):
+        shell(f"input tap {int(x * self.width)} {int(y * self.height)}")
+
+    def press(self, text, tries=5):
+        """Touch the button with this text."""
+        for _ in range(tries):
+            shell("uiautomator dump /sdcard/view.xml", check=False)
+            view = shell("cat /sdcard/view.xml", check=False)
+            found = re.search(rf'text="{re.escape(text)}"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', view, re.I)
+            if found:
+                left, top, right, bottom = map(int, found.groups())
+                shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+                return True
+            time.sleep(1)
+        return False
+
+    def text(self):
+        shell("uiautomator dump /sdcard/view.xml", check=False)
+        return " ".join(re.findall(r'text="([^"]+)"', shell("cat /sdcard/view.xml", check=False)))
+
+    def front(self):
+        line = re.search(r"(?:topResumedActivity|ResumedActivity)\S*[:=].*", shell("dumpsys activity activities"))
+        return line.group(0) if line else ""
+
+    def state(self):
+        return shell(f"content call --uri {DOOR} --method state")
+
+    def ready(self, name):
+        """The site is on the screen. With the weak lock Android asks first."""
+        if "Not Responding" in shell("dumpsys window windows", check=False):
+            self.press("Wait", 1)  # the emulator is slow, not the kiosk
+        if not self.full and "locked=true" not in self.state():
+            for x, y in ((0.592, 0.954), (0.626, 0.872)):  # "Got it" on Android 14 and up, and on 10
+                self.touch(x, y)
+        return self.shows_site(name)
+
+    def ask_for_pin(self):
+        x, y = int(self.width * 0.03), int(self.height * 0.03)
+        shell("; ".join([f"input tap {x} {y}"] * 3))
+
+
+def connect():
+    for port in (SITE, OTHER):
+        adb("reverse", f"tcp:{port}", f"tcp:{port}")
+
+
+def started():
+    adb("wait-for-device")
+    wait("Android started", lambda: shell("getprop sys.boot_completed", check=False) == "1", 400)
+    time.sleep(15)
+
+
+def opens(tablet, what, action, name, seconds=90):
+    before = len(hits)
+    action()
+    wait(f"{what}: the kiosk asks for the site", lambda: "/stored" in hits[before:], seconds)
+    wait(f"{what}: the site is on the screen", lambda: tablet.ready(name), 30)
+    return next(hit for hit in hits[before:] if hit.startswith("/found"))
+
+
+def use(tablet, args):
+    settings = pathlib.Path(tempfile.mkdtemp())
+    (settings / "kiosk.ini").write_text(
+        f"[bootstrap]\nurl = http://localhost:{SITE}/\n[kiosk]\ndevice_id = simulated\n"
+        f"[exit_gesture]\npin_hash = {PIN_HASH}\ntaps = 3\nregion = top-left\n")
+    config = ('{"content": {"idle_reset_seconds": %s}, "display": {"screensaver_seconds": %s},'
+              ' "network": {"connectivity_check_url": "http://localhost:%s/check", "probe_online_s": 5, "probe_offline_s": 5}}')
+    write = lambda idle, saver: (settings / "kiosk-config.json").write_text(config % (idle, saver, SITE))
+    set_up = lambda: print(subprocess.run([HERE.parent / "setup/setup-usb.sh", args.apk, settings], check=True,
+                                          capture_output=True, text=True, timeout=300).stdout[-600:], flush=True)
+    open_icon = lambda: shell("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
+                              f" -n {APP}/.OpenActivity")
+    full = args.lock == "full"
+    if not full:
+        shell("pm create-user somebody")  # as with an account: no full lock
+
+    write(0, 0)
+    found = opens(tablet, "after the USB set-up", set_up, "1-start")
+    expect("a new kiosk has no data", found == "/found?")
+    expect(f"the lock is {args.lock}", f"lock={args.lock}" in tablet.state())
+    wait("the tablet is locked", lambda: "locked=true" in tablet.state(), 60)
+
+    for key in ("HOME", "APP_SWITCH", "BACK"):
+        shell(f"input keyevent {key}")
+        time.sleep(2)
+        expect(f"{key} does nothing", APP in tablet.front() and tablet.shows_site())
+    shell(f"input swipe {tablet.width // 2} 1 {tablet.width // 2} {tablet.height // 2}")
+    time.sleep(1)
+    expect("a swipe from the top opens nothing", tablet.shows_site("2-swipe"))
+    shell("am start -a android.settings.SETTINGS", check=False)
+    time.sleep(3)
+    expect("no other app comes up", APP in tablet.front())
+
+    wait("a box from the page does not stay", lambda: "/no-box" in hits, 10)
+    before = len(hits)
+    tablet.touch(0.4, 0.52)
+    shell(f"input swipe {tablet.width // 2} {tablet.height * 52 // 100} {tablet.width // 2} {tablet.height * 52 // 100} 1500")
+    time.sleep(2)
+    expect("a link to another server does nothing", not other_hits and tablet.shows_site("3-link"))
+    tablet.touch(0.5, 0.22)
+    wait("the tablet's keyboard opens", lambda: "mInputShown=true" in shell("dumpsys input_method"), 20)
+    shell("input text hi")
+    wait("typing works", lambda: "/typed?hi" in hits, 10)
+    tablet.pixel(0.1, 0.35, "4-keyboard")
+
+    found = opens(tablet, "after the app is killed", lambda: shell(f"kill -9 $(pidof {APP})"), "5-killed")
+    expect(f"without an idle reset the data stays: {found}", "local,database" in found)  # Android saves cookies only every 30 s
+    wait("it is locked again", lambda: "locked=true" in tablet.state(), 60)
+    opens(tablet, "after the page crashes", lambda: shell("pkill -9 -f sandboxed_process"), "6-crashed")
+
+    def hang():
+        time.sleep(60)  # after two crashes in a minute the offline video plays for a while
+        shell("pkill -STOP -f sandboxed_process")
+        for _ in range(8):
+            tablet.touch(0.8, 0.8)
+            time.sleep(2)
+    opens(tablet, "after the page hangs", hang, "7-hung", 60)
+
+    adb("reverse", "--remove", f"tcp:{SITE}")
+    wait("without a connection the offline video plays",
+         lambda: not tablet.shows_site() and max(tablet.pixel(0.1, 0.1, "8-offline")) > 20, 60)
+    cached = hits.count("/cached.js")
+    opens(tablet, "with the connection back", connect, "9-online")
+    expect("the browser keeps files", hits.count("/cached.js") == cached)
+
+    write(15, 30)
+    opens(tablet, "after new settings", set_up, "10-settings")
+    cached = hits.count("/cached.js")
+    before = len(hits)
+    wait("after 15 s without a touch the site opens again", lambda: "/stored" in hits[before:], 40)
+    found = next(hit for hit in hits[before:] if hit.startswith("/found"))
+    # The web view Android 10 came with cannot do better; see "Known limitations".
+    clean = ("/found?", "/found?cache") if shell("getprop ro.build.version.sdk") == "29" else ("/found?",)
+    expect(f"and nothing is left of the last visitor: {found}", found in clean)
+    expect("not even a kept file", hits.count("/cached.js") == cached + 1)
+    wait("after 30 s the screen saver plays", lambda: not tablet.shows_site("11-screensaver"), 40)
+    time.sleep(2)
+    expect("it is a picture, not black", max(tablet.pixel(0.1, 0.1, "11-screensaver")) > 20)
+    found = opens(tablet, "after a touch on the screen saver", lambda: tablet.touch(0.4, 0.52), "12-touched")
+    expect(f"without the last visitor's data: {found}", found in clean)
+
+    write(0, 0)
+
+    def update():
+        adb("install", "-r", str(args.apk))
+        if not full:
+            open_icon()
+    opens(tablet, "after an update", update, "13-update")
+    (settings / "kiosk-config.json").write_text("{")
+    set_up()
+    wait("broken settings show what is wrong", lambda: "kiosk-config.json" in tablet.text(), 60)
+    tablet.pixel(0.1, 0.35, "14-broken")
+    write(0, 0)
+    opens(tablet, "after the settings are right again", set_up, "15-right")
+
+    def restart():
+        adb("reboot")
+        time.sleep(10)
+        started()
+        connect()
+    opens(tablet, "after a restart of the tablet", restart, "16-restart", 200)
+    wait("it is locked again", lambda: "locked=true" in tablet.state(), 90)
+
+    tablet.ask_for_pin()
+    expect("three taps in the corner ask for the PIN", all(tablet.press(key) for key in ("4", "3", "2", "1")))
+    tablet.pixel(0.1, 0.35, "17-pin")
+    tablet.press("OK")
+    wait("a wrong PIN is refused", lambda: "Wrong PIN" in tablet.text(), 20)
+    expect("the staff exit", all(tablet.press(key) for key in ("1", "2", "3", "4", "OK")))
+    wait("the PIN opens the tablet", lambda: APP not in tablet.front(), 30)
+    shell("input keyevent HOME")
+    time.sleep(3)
+    expect("the home button does not bring the kiosk back", APP not in tablet.front())
+    opens(tablet, "the kiosk's icon", open_icon, "18-icon")
+
+    logs = shell(f"content read --uri {DOOR}/logs")
+    for event in ("app.start", "config.applied", "config.error", "nav.blocked", "webview.crash", "net.offline", "health.sample"):
+        expect(f"the log has {event}", f'"{event}"' in logs)
+    expect("the app itself never failed", "crash.panic" not in logs)
+    expect("the other server never got a request", not other_hits)
+    if full:
+        shell(f"content call --uri {DOOR} --method release")
+        expect("the tablet can be given back", "lock=weak" in tablet.state())
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--apk", type=pathlib.Path, required=True)
+    parser.add_argument("--screens", type=pathlib.Path, required=True)
+    parser.add_argument("--lock", choices=("full", "weak"), required=True)
+    args = parser.parse_args()
+    args.screens.mkdir(parents=True, exist_ok=True)
+    for port in (SITE, OTHER):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Site)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    started()
+    adb("root")
+    adb("wait-for-device")
+    connect()
+    shell("settings put global hide_error_dialogs 1")  # a slow emulator: "System UI isn't responding"
+    tablet = Tablet(args.screens, args.lock == "full")
+    try:
+        use(tablet, args)
+    except BaseException:
+        tablet.pixel(0.5, 0.5, "failed")
+        print(tablet.front(), tablet.state(), sep="\n")
+        print(shell(f"content read --uri {DOOR}/logs | tail -20", check=False))
+        print(shell("logcat -d -t 4000 | grep -E 'kiosk|AndroidRuntime|chromium|DEBUG|LockTask' | tail -80", check=False))
+        raise
+    print("PASSED")
+
+
+if __name__ == "__main__":
+    main()

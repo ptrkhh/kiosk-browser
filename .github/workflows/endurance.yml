@@ -16,6 +16,7 @@ env:
 jobs:
   build:
     uses: ./.github/workflows/build.yml
+    secrets: inherit # the Android signing key
 
   offline-video:
     needs: build

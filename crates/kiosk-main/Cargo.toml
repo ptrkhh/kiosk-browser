@@ -8,11 +8,10 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 kiosk-core.workspace = true
+kiosk-runtime.workspace = true
 tauri = { version = "2", features = [] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tokio-util = "0.7"                      # CancellationToken
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] } # Utc::now() for maintenance::run
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sysinfo = "0.32.1"
@@ -58,12 +57,4 @@ webkit2gtk = { version = "2.0.2", features = ["v2_32"] }
 webkit2gtk-sys = { version = "2.0.2", features = ["v2_24"] }
 
 [dev-dependencies]
-# `start_paused` in the retry timer's test.
-tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
-# Test-only: the RSA keypair for telemetry's Logger/TokenSource tests is
-# generated at run time, mirroring kiosk-core's own auth.rs tests — never a
-# committed fixture (a `-----BEGIN PRIVATE KEY-----` in the repo is the
-# highest-signal pattern secret scanners hunt for).
-rsa = { version = "0.9", features = ["pem"] }
-rand = "0.8"

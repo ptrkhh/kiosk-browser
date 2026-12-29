@@ -24,8 +24,10 @@ All subsystems host-tested where pure (600+ tests across the crates). The Window
 | Crate | Role |
 |---|---|
 | `kiosk-core` | platform-agnostic library (config, telemetry, …); host-testable; never depends on Tauri or any per-OS API |
+| `kiosk-runtime` | what every app shares above `kiosk-core`: timers, connection check, sending logs, idle time, PIN lockout |
 | `kiosk-main` | the Tauri 2 app — the fullscreen kiosk window; it checks itself and ends when it hangs, so a device must start `kiosk-launcher` |
 | `kiosk-launcher` | the watchdog — starts `kiosk-main` and starts it again when it ends (backoff, safe mode, Job-Object kill-on-close, single-instance mutex) |
+| `kiosk-android` | the same for Android, as a library for the small Kotlin app in [`android/`](android) |
 
 ## Build & run
 
@@ -67,7 +69,7 @@ identically (the P0 gate below was validated this way).
 
 Both files are read once, when the app starts, so restart the kiosk after a change. Copy them
 from [`dist-template/`](dist-template). On Windows they stay next to the programs, on Linux
-they go in `/etc/kiosk`.
+they go in `/etc/kiosk`, and on Android [the set-up](android/README.md) copies them into the app.
 
 **`kiosk.ini`** — this device:
 
@@ -108,6 +110,7 @@ With `clear_data_on_reset`, the last visitor's data is deleted before it starts.
 Windows it opens when a field is touched, never by a mouse click, so turn off
 [Windows' own keyboard](packaging/windows/README.md#touch-keyboard). On Linux it opens for every
 field. It does not open for fields inside a frame from another page or in a closed web component.
+Android uses the tablet's own keyboard.
 
 The files are not signed: whoever can change them decides what the kiosk shows. Make sure the
 kiosk account can read but not change them. The few settings that are not listed here, such as
@@ -173,8 +176,9 @@ Alongside Assigned Access / Shell Launcher, the imaging baseline (spec §7.2) mu
   window manager for one program, with no desktop behind it. Set the PC up with
   [`packaging/linux/lockdown.md`](packaging/linux/lockdown.md): no log-in screen, no text
   log-ins, no sleep.
-- **Android:** **device-owner provisioning** (QR/zero-touch) is required; screen pinning is
-  demo-only.
+- **Android:** tablets with **Android 10 or newer**. Set them up with a USB cable or a QR code
+  ([`android/README.md`](android/README.md)). Only an empty tablet can be locked completely. On a
+  tablet that already has an account the screen is just pinned, which people can undo.
 
 ### Why this is mandatory — the P0 input-capture gate
 
@@ -226,6 +230,24 @@ the browser engine, so cover them with the setup named here.
 - **Frozen display:** if cage itself freezes, nothing restarts it. Power-cycle the device.
 - **Root:** the kiosk runs as root unless you give it an account of its own, which is safer
   ([how](packaging/linux/lockdown.md#3-an-account-of-its-own)).
+
+**Android**
+
+- **Weak lock:** without the full lock people can leave the kiosk, and after a restart Android may
+  ask to confirm the pinned screen.
+- **Allowed addresses:** Android does not show the app where a request inside a page is redirected
+  to, nor WebSocket connections. Those can reach servers that are not in the allowlist. The page
+  itself cannot leave it.
+- **Memory:** there is no limit for the page (`maintenance.max_webview_mem_mb` does nothing). If
+  Android ends the page to free memory, the site opens again.
+- **Old web view:** if Android System WebView cannot delete everything at once, a site cannot use
+  service workers or cache storage while `content.clear_data_on_reset` is on. The web view that
+  Android 10 came with cannot block cache storage either, so files a site keeps there stay. Update it.
+- **Settings without effect:** `display.monitor`, `display.cursor_autohide_seconds`,
+  `content.scheme_allowlist`, `input.allow_text_selection`, and the permissions `notifications` and
+  `clipboard_read`. Links never open another app.
+- **Google key:** it is only in the app's private storage, which other apps cannot read. It does not
+  fit in the QR code.
 
 **All platforms**
 

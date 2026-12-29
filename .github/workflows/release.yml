@@ -44,6 +44,7 @@ jobs:
   build:
     needs: gate
     uses: ./.github/workflows/build.yml
+    secrets: inherit # the Android signing key
 
   publish:
     needs: [gate, build]

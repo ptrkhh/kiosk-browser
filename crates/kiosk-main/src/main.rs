@@ -1,29 +1,21 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
-mod boot;
 mod clear;
 mod cli;
 mod credential_acl;
-mod driver;
 mod effect;
 mod egress;
 mod gesture;
 mod hardening;
-mod health;
-mod idle;
 mod inject;
-mod maintenance;
+mod input;
 mod media;
 mod nav;
-mod nav_policy;
 mod pinpad;
-mod probe;
 mod recovery;
-mod retry;
 mod scheme_guard;
 mod selfwatch;
 mod shortcuts;
-mod telemetry;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,6 +28,7 @@ use kiosk_core::logging::auth::ServiceAccount;
 use kiosk_core::logging::time::TrustedClock;
 use kiosk_core::net::prober::Prober;
 use kiosk_core::net::reach::resolve_probe_url;
+use kiosk_runtime::{boot, driver, health, idle, maintenance, nav_policy, probe, retry, telemetry};
 use nav_policy::{NavPolicy, SharedNavPolicy};
 use sysinfo::{Disks, System};
 use tauri::{AppHandle, Manager};
@@ -583,8 +576,6 @@ async fn main() {
     let maintenance_timezone = booted.manager.current().maintenance.timezone.clone();
     let health_sample_s = booted.manager.current().logging.health_sample_s;
     let max_webview_mem_mb = booted.manager.current().maintenance.max_webview_mem_mb;
-    let logging = booted.manager.current().logging.clone();
-    let logging_level = logging.level.clone();
     // `input.exit_gesture` wins over `kiosk.ini`'s `[exit_gesture]` (cfg-12). Both trigger
     // paths get the result: `shortcuts::install`'s chord and `gesture::install`'s taps.
     let exit_gesture = gesture::effective_gesture(
@@ -618,66 +609,16 @@ async fn main() {
     let (tx, rx) = event_channel(first_event);
     let cancel = CancellationToken::new();
     let prober = Prober::new(clock.clone());
-    // The P1-B logger `Transport` is `reqwest::blocking`, which panics if it is built
-    // OR driven inside a tokio runtime (it stands up and drops its own internal
-    // runtime, forbidden in an async context). So the ENTIRE logger stack — `build`
-    // (which constructs the blocking client) and the drain loop `run` — lives on a
-    // DEDICATED OS THREAD, off this `#[tokio::main]` runtime, talking over a
-    // `std::sync::mpsc` channel. The thread hands the `Telemetry` handle back for the
-    // async tasks to clone.
-    //
-    // A setup fault degrades to `Telemetry::disabled()` without replacing the visible page.
-    let app_version = kiosk_core::app_version().to_string();
-    let cancel_log = cancel.clone();
-    // Published by `telemetry::run` on the logger thread, read by `health::run`
-    // (spawned below) — see `telemetry::run`'s doc comment for why this atomic,
-    // rather than a direct cross-thread `Logger::dropped_expired()` call, is the
-    // plumbing: the `Logger` lives on this dedicated OS thread and is never `Sync`
-    // across it.
-    let dropped_expired = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let dropped_expired_log = dropped_expired.clone();
-    let (handle_tx, handle_rx) = std::sync::mpsc::channel::<Option<telemetry::Telemetry>>();
-    let panic_hook_data_dir = data_dir.clone();
-    let telemetry_data_dir = data_dir.clone();
     let key_problem = account.as_ref().err().cloned();
-    let account = account.unwrap_or(None);
-    let spawned = std::thread::Builder::new()
-        .name("telemetry".into())
-        .spawn(move || {
-            match telemetry::build(
-                &bootstrap,
-                account,
-                &device_id,
-                clock,
-                app_version,
-                revision,
-                &telemetry_data_dir,
-                &logging,
-            ) {
-                Ok((telem, logger, log_rx)) => {
-                    let _ = handle_tx.send(Some(telem));
-                    telemetry::run(logger, log_rx, cancel_log, dropped_expired_log);
-                }
-                Err(e) => {
-                    eprintln!("kiosk-main: telemetry disabled ({e}); continuing without it");
-                    let _ = handle_tx.send(None);
-                }
-            }
-        });
-    // A thread-spawn failure must not black-screen the kiosk either: the moved
-    // `handle_tx` drops with the un-spawned closure, so `handle_rx.recv()` below fails
-    // through to `Telemetry::disabled()`. Same degrade as a build failure.
-    if let Err(e) = spawned {
-        eprintln!("kiosk-main: telemetry thread spawn failed ({e}); continuing without it");
-    }
-    let telem = handle_rx
-        .recv()
-        .ok()
-        .flatten()
-        .unwrap_or_else(telemetry::Telemetry::disabled);
-    telem.set_level(&logging_level);
+    let (telem, dropped_expired, _logger) = telemetry::spawn(
+        &booted.manager,
+        account.unwrap_or(None),
+        clock,
+        &data_dir,
+        cancel.clone(),
+    );
 
-    install_panic_hook(telem.clone(), panic_hook_data_dir);
+    install_panic_hook(telem.clone(), data_dir.clone());
     telem.app_start();
     telem.config_applied(revision, &warnings);
     if let Some(error) = &config_error {
@@ -717,9 +658,14 @@ async fn main() {
         }
         seconds => seconds,
     };
+    // Idle time counts from app start: after a restart the profile still holds the last
+    // visitor's session, and nobody may ever touch the screen.
+    #[cfg(not(windows))]
+    input::note_activity();
     tokio::spawn(idle::run(
         idle_reset_seconds,
         screensaver_seconds,
+        input::idle_secs,
         tx.clone(),
         cancel.clone(),
     ));
@@ -741,6 +687,7 @@ async fn main() {
         telem.clone(),
         cancel.clone(),
         max_webview_mem_mb,
+        || selfwatch::end_process(80),
     ));
 
     // Keep-awake (spec §7, display.keep_awake): asserted once at startup, for the
