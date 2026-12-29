@@ -41,6 +41,10 @@ impl ConfigManager {
             device_id,
             current,
         };
+        if manager.current.content.url.is_some() {
+            validate::web_address("content.url", &manager.home_url())
+                .map_err(|e| ConfigError::Invalid { errors: vec![e] })?;
+        }
         Ok((manager, warnings))
     }
 
@@ -123,6 +127,27 @@ mod manager_tests {
         let (m, _) = load(Some(br#"{"content":{"zoom":1.5}}"#)).unwrap();
         assert_eq!(m.home_url(), "https://boot.example.com/");
         assert_eq!(m.current().content.zoom, 1.5);
+    }
+
+    /// The usual typos: the safe page names them, instead of a black screen or a site that
+    /// is blocked for no visible reason.
+    #[test]
+    fn addresses_without_a_scheme_are_refused() {
+        for (field, file) in [
+            ("content.url", r#"{"content":{"url":"www.example.com"}}"#),
+            (
+                "content.allowlist",
+                r#"{"content":{"allowlist":["https://a.test/*","cdn.example.com/*"]}}"#,
+            ),
+        ] {
+            let error = load(Some(file.as_bytes())).err().unwrap().to_string();
+            assert!(error.contains(field), "{error}");
+            assert!(error.contains("example.com"), "{error}");
+        }
+        assert!(load(Some(
+            br#"{"content":{"url":"https://{device_id}.a.test/"}}"#
+        ))
+        .is_ok());
     }
 
     /// Windows Notepad can put one in front of the text.

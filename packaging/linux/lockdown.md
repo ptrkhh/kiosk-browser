@@ -13,7 +13,7 @@ update never changes them:
     install -m 0640 -o root -g root /usr/share/kiosk/kiosk-config.json.example /etc/kiosk/kiosk-config.json
     install -m 0644 /path/to/kiosk-offline.mp4 /etc/kiosk/kiosk-offline.mp4
 
-Set the address of the site in `/etc/kiosk/kiosk.ini`. The README lists every setting. Then:
+Set the address of the site in `/etc/kiosk/kiosk.ini`. The README explains the settings. Then:
 
     systemctl enable --now kiosk.service
 

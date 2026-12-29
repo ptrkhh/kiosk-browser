@@ -93,7 +93,8 @@ fn number<T: std::str::FromStr>(
 
 impl BootstrapConfig {
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
-        let ini = ini::Ini::load_from_str(text)
+        // Notepad can put a byte order mark in front.
+        let ini = ini::Ini::load_from_str(text.trim_start_matches('\u{feff}'))
             .map_err(|e| ConfigError::Parse(format!("kiosk.ini: {e}")))?;
         let mut errors: Vec<FieldError> = Vec::new();
 
@@ -135,6 +136,10 @@ impl BootstrapConfig {
             "bootstrap.url",
             &mut errors,
         );
+
+        if let Some(url) = &bootstrap_url {
+            errors.extend(super::validate::web_address("bootstrap.url", url).err());
+        }
 
         let exit_gesture = ini.section(Some("exit_gesture")).and_then(|s| {
             let pin_hash = optional(s.get("pin_hash"))?;
@@ -260,6 +265,32 @@ url = https://app.example.com/
     fn an_old_ini_still_loads() {
         assert!(FULL.contains("config_url"));
         assert!(BootstrapConfig::parse(FULL).is_ok());
+    }
+
+    /// The usual typo. Without this check the screen would just stay black.
+    #[test]
+    fn a_url_that_is_not_a_web_address_is_rejected() {
+        for url in [
+            "example.com",
+            "htps://example.com/",
+            "file:///etc/passwd",
+            "https://",
+        ] {
+            let err = BootstrapConfig::parse(&format!("[bootstrap]\nurl = {url}\n"));
+            assert!(
+                err.as_ref()
+                    .is_err_and(|e| e.to_string().contains("bootstrap.url")),
+                "{url}: {err:?}"
+            );
+        }
+    }
+
+    /// Windows Notepad can put one in front of the text.
+    #[test]
+    fn a_byte_order_mark_is_accepted() {
+        let ini = "\u{feff}[kiosk]\ndevice_id = lobby\n[bootstrap]\nurl = https://e/\n";
+        let c = BootstrapConfig::parse(ini).unwrap();
+        assert_eq!(c.device_id.as_deref(), Some("lobby"));
     }
 
     #[test]

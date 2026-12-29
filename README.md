@@ -9,7 +9,7 @@ displays. Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-desi
 
 ### What it does
 
-- **Settings** — two files next to the app: `kiosk.ini` for the device and `kiosk-config.json` for the site. No server and no account needed. With a mistake in them the kiosk shows a page with the error, never the site with the wrong rules.
+- **Settings** — two files next to the app: `kiosk.ini` for the device and `kiosk-config.json` for the site. No server and no account needed. With a wrong value in them the kiosk shows a page with the error instead of the site; a misspelled name only gives a warning in the log.
 - **Logs** — kept on the device, and sent to Google Cloud Logging if you add a key.
 - **Connectivity + navigation** — damped online/offline prober, default-deny URLPattern allowlist + scheme guard (`nav::decide`). A video plays while the site cannot be reached.
 - **Webview hardening (§7)** — context-menu/devtools/zoom/pinch/autofill off, script-dialog + permission policy, egress containment (subresource allowlist), document-start injection, shortcut blocking, renderer crash/hang recovery.
@@ -85,7 +85,7 @@ they go in `/etc/kiosk`.
 | Setting | Default | Meaning |
 |---|---|---|
 | `content.url` | — | an address that replaces the one in `kiosk.ini`; `{device_id}` in it becomes the device's name |
-| `content.allowlist` | `[]` | other addresses the site may open or load, such as `"https://cdn.example.com/*"`; with an empty list, only the site's own server |
+| `content.allowlist` | `[]` | what the site may open and load. Empty: everything on the site's own server and nothing else. If you fill it in, list the site's own server too: `["https://example.com/*", "https://cdn.example.com/*"]` |
 | `content.idle_reset_seconds` | `180` | go back to the start page after this long without a touch; `0`: never |
 | `content.clear_data_on_reset` | `true` | also delete cookies, forms and logins at that moment |
 | `content.zoom` | `1.0` | page size |
@@ -95,9 +95,11 @@ they go in `/etc/kiosk`.
 | `maintenance.max_webview_mem_mb` | `1500` | reload when the page uses more memory than this |
 | `network.connectivity_check_url` | Google's | the address used to check the connection |
 | `logging.level`, `logging.url_detail` | `"info"`, `"path"` | how much to log; `url_detail`: `"host"`, `"path"` or `"full"` |
+| `logging.spool_max_mb` | `50` | how much space the logs may use on the device; the oldest are deleted first |
 
 The files are not signed: whoever can change them decides what the kiosk shows. Make sure the
-kiosk account can read but not change them.
+kiosk account can read but not change them. The few settings that are not listed here, such as
+timings of the connection check, are in [`schema.rs`](crates/kiosk-core/src/config/schema.rs).
 
 ## Runtime controls (spec §3.5, §7)
 

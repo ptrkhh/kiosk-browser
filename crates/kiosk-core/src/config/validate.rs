@@ -3,6 +3,8 @@
 
 use crate::config::schema::RemoteConfig;
 use crate::error::{ConfigError, FieldError};
+use crate::nav::allowlist::Allowlist;
+use url::Url;
 
 /// The schema MAJOR version this build supports (spec cfg-03).
 pub const SCHEMA_MAJOR: u32 = 1;
@@ -17,6 +19,18 @@ fn range_u64(value: u64, lo: u64, hi: u64, field: &str, errors: &mut Vec<FieldEr
             format!("out of range [{lo}, {hi}]"),
             value.to_string(),
         ));
+    }
+}
+
+/// Anything else would leave the screen black, because the site cannot open.
+pub fn web_address(field: &str, url: &str) -> Result<(), FieldError> {
+    match Url::parse(url) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => Ok(()),
+        _ => Err(FieldError::new(
+            field,
+            "must be a web address with https:// or http:// in front",
+            url,
+        )),
     }
 }
 
@@ -36,6 +50,13 @@ pub fn validate(cfg: &RemoteConfig) -> Result<Vec<String>, ConfigError> {
             "content.zoom",
             "out of range [0.5, 3.0]",
             cfg.content.zoom.to_string(),
+        ));
+    }
+    for pattern in Allowlist::new(&cfg.content.allowlist, "").invalid_patterns() {
+        errors.push(FieldError::new(
+            "content.allowlist",
+            "must be a web address, such as https://example.com/*",
+            pattern,
         ));
     }
 

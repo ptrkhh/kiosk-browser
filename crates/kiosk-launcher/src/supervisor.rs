@@ -208,10 +208,8 @@ fn drain_dir(dir: &Path, client: &mut GclClient) -> io::Result<usize> {
         let committed = spool.commit_drained(&batch).map_err(spool_err)?;
         delivered += committed;
         if committed == 0 {
-            // A blocked commit prefix (see `Logger::flush`'s poison-entry notes)
-            // would otherwise re-drain the same batch forever. Return WITHOUT
-            // removing the directory: everything behind the poison prefix is
-            // still undelivered, and the next restart retries the partition.
+            // Never send the same batch forever. Keep the directory: what is left is
+            // undelivered, and the next restart tries again.
             return Ok(delivered);
         }
     }
@@ -720,16 +718,10 @@ mod tests {
         assert_eq!(inner.insert_ids().len(), 1, "still delivered, only later");
     }
 
-    /// A poisoned commit prefix must NOT cost the operator the entries behind it.
-    ///
-    /// The poison is built the way `Spool` actually produces one: `drain_batch`
-    /// takes up to `MAX_BATCH` from EACH ring, merges, sorts by `(timestamp,
-    /// insert_id)` and truncates back to `MAX_BATCH`. Give each ring 100 entries
-    /// whose FIRST on-disk line is the newest, and the global truncate cuts both
-    /// heads — so `Ring::commit` stops dead at line 0 in both rings and
-    /// `commit_drained` returns 0 for a full 100-entry batch.
+    /// The clock can jump, so the first entry on the disk can be the newest. With that in
+    /// both rings no batch could be confirmed, and nothing was ever uploaded again.
     #[test]
-    fn a_blocked_commit_prefix_keeps_the_partition_and_reports_zero_delivered() {
+    fn a_partition_that_starts_with_its_newest_entry_is_still_delivered() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path();
         {
@@ -755,7 +747,7 @@ mod tests {
                     let mut e = LogEntry::new(event, &ctx, seq, &clock, Map::new());
                     seq += 1;
                     e.timestamp = Some(if i == 0 {
-                        "2026-07-12T09:00:00+00:00".into() // the head: newest, so it sorts out of the batch
+                        "2026-07-12T09:00:00+00:00".into()
                     } else {
                         format!("2026-07-12T08:30:{:02}+00:00", i % 60)
                     });
@@ -769,19 +761,9 @@ mod tests {
         set_aside(data).expect("rename succeeds");
         let n = drain_orphans(data, &mut client);
 
-        assert_eq!(
-            n, 0,
-            "the count must reflect committed entries only, not the batch that was posted"
-        );
-        assert!(
-            data.join(ORPHAN_DIRS[0]).exists(),
-            "a partition with undelivered entries behind a poison prefix must survive"
-        );
-        assert_eq!(
-            transport.insert_ids().len(),
-            MAX_BATCH,
-            "one batch was posted, then the drain stopped instead of re-posting it forever"
-        );
+        assert_eq!(n, 2 * MAX_BATCH);
+        assert_eq!(transport.insert_ids().len(), 2 * MAX_BATCH);
+        assert!(!data.join(ORPHAN_DIRS[0]).exists());
     }
 
     /// The degraded-start breadcrumb: one line, `<unix_seconds> <reason>: <detail>`,

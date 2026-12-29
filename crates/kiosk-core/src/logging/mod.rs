@@ -507,7 +507,7 @@ impl Logger {
 
     fn report_refused_key(&mut self, e: &ClientError) {
         let refused = match e {
-            ClientError::Unauthorized => true,
+            ClientError::Unauthorized | ClientError::Http { status: 403, .. } => true,
             // No answer, or none with the time in it: that is the network, not the key.
             ClientError::Auth(e) => {
                 !matches!(e, AuthError::Transport(_) | AuthError::NoTrustedTime)
@@ -935,9 +935,17 @@ mod tests {
     /// The operator sees in the log file why nothing arrives, once and not at every retry.
     #[test]
     fn a_refused_key_is_logged_once_until_it_works_again() {
+        // 401 is tried again at once with a new token. 403: the key may not write logs.
+        for (status, answers) in [(401, 4), (403, 2)] {
+            refused_key(status, answers);
+        }
+    }
+
+    fn refused_key(status: u16, answers: usize) {
         let dir = tempfile::tempdir().unwrap();
-        let refused = || resp(401, "{}");
-        let t = FakeTransport::new(vec![refused(), refused(), refused(), refused(), ok(200)]);
+        let mut responses: Vec<_> = (0..answers).map(|_| resp(status, "{}")).collect();
+        responses.push(ok(200));
+        let t = FakeTransport::new(responses);
         let mut l = logger_with(dir.path(), t.clone());
         l.log(Event::AppStart, Map::new());
         let token_errors = |dir: &std::path::Path| {

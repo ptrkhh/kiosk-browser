@@ -13,7 +13,7 @@ kiosk account can read it but not change it:
 | `kiosk-credential.json` | optional: a Google key, to send the logs to Google Cloud |
 
 Start from the files in [`dist-template`](../../dist-template). The
-[README](../../README.md#settings) lists every setting.
+[README](../../README.md#settings) explains the settings.
 
 Build the two programs with `cargo build --release -p kiosk-main -p kiosk-launcher`. Only
 64-bit Intel and AMD PCs are supported. The kiosk needs Microsoft's WebView2 Runtime, which
