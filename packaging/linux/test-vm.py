@@ -295,6 +295,10 @@ def soak(pc, minutes):
     for minute in range(minutes):
         time.sleep(56)
         before = average(pc, "now")
+        if not is_offline_video(before):
+            # Every 5 minutes the kiosk tries the site. Then the video starts again, after a moment of black.
+            time.sleep(3)
+            before = average(pc, "now")
         assert is_offline_video(before), f"something else plays after {minute} minutes"
         time.sleep(2)
         assert average(pc, "now") != before, f"the video stands still after {minute} minutes"
