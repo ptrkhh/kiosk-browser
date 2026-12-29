@@ -9,12 +9,12 @@ displays. Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-desi
 > §7 webview hardening set, the native idle-reset privacy gate + exit gesture + PIN pad
 > (exit 86), the app's own hang check, the launcher watchdog (restart, backoff, safe mode,
 > Job-Object kill-on-close), nightly reload, and the WiX MSI + §7.2 lockdown runbook. **Before
-> a secure production deploy:** hardware smoke validation, and two SEC-09 release blockers (the
-> credential check is switched off in new installs, and the credential is not in an OS keystore
-> — see [`packaging/windows/lockdown.md`](packaging/windows/lockdown.md) §7).
+> a secure production deploy:** hardware smoke validation, and one SEC-09 release blocker (the
+> credential check is switched off in new installs — see [`packaging/windows/lockdown.md`](packaging/windows/lockdown.md) §7).
 > Linux (P2, WebKitGTK) is built too: a `.deb` for Debian 12, with its own guide in
 > [`packaging/linux/lockdown.md`](packaging/linux/lockdown.md). It has not run on a real kiosk
-> yet. Android (P3) is a later phase.
+> yet. Android (P3) is a later phase. What the app will not do, on purpose, is under
+> [Known limitations](#known-limitations).
 
 ### What's in P1 (Windows MVP)
 
@@ -160,3 +160,43 @@ WebView2 window. Full results and evidence:
 - ✅ **Pointer capture works:** the native corner-tap exit gesture (spec §3.5) is seen over
   the focused webview. A keyboard-chord trigger ships alongside it as belt-and-suspenders
   (spec §3.5), so a locked device is never unexitable even where tap-capture is unreliable.
+
+## Known limitations
+
+These are accepted, not open work. Closing them would mean fighting the operating system or
+the browser engine, so cover them with the setup named here.
+
+**Windows**
+
+- **System shortcuts:** the app cannot block Alt+Tab, Alt+F4, the Windows key or Ctrl+Alt+Del.
+  The keyboard hook that tried to was removed because it did not work (see the gate above).
+- **Home and Pro:** they have no Shell Launcher or Keyboard Filter, so they cannot meet the
+  secure baseline above. Use them only where the public cannot reach a keyboard or a USB port.
+- **Touch gestures:** the app can only ask Windows to ignore edge swipes, and not swipes with
+  three or four fingers. Turn both off in Windows. On Home there is no switch for the bottom
+  edge, so there only the app's request covers it.
+- **Printing:** WebView2 has no switch to turn it off. The app blocks `window.print()` and
+  Ctrl+P.
+
+**Linux**
+
+- **First page load:** WebKitGTK installs the network filter in the background, so a request
+  to a server that is not allowed can get out during the first load after a start.
+- **Blocked requests are not logged:** WebKitGTK does not report what the filter blocked. If the
+  filter is missing, nothing is blocked and the log says `egress.filter_absent`: set an alert on it.
+- **Frozen display:** if cage itself freezes, nothing restarts it. Power-cycle the device.
+
+**All platforms**
+
+- **Google key:** on Windows and Linux it is a plain file that only the kiosk account and the
+  system may read, not an entry in protected system storage. Accepted on 2026-12-29 on two
+  conditions: the disk is encrypted, and each device has its own key that may only write logs.
+- **Settings file:** the app downloads it without a login, so anyone who knows the address can read
+  it. Accepted on 2026-12-29. Use an address that is hard to guess, and keep secrets out of the
+  file: leave `input.exit_gesture` out of it and set the PIN in `[exit_gesture]` in the device's
+  `kiosk.ini`. Nobody can change the settings this way, because they are signed.
+- **Suspended app:** the hang check runs inside the app, so it does not notice when the whole
+  process is suspended.
+- **PDFs:** they are not blocked. Do not link to them from the kiosk site.
+- **Old settings:** someone who can delete files in the app's data folder can make a device accept
+  an older settings file that was signed for it. Disk encryption and Secure Boot guard against this.
