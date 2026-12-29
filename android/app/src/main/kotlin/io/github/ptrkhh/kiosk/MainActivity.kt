@@ -57,6 +57,7 @@ class MainActivity : Activity(), SiteEvents {
             return
         }
         Lock.prepare(this)
+        if (Lock.isFirstStart(this)) startActivity(Intent(this, CurtainActivity::class.java))
         Thread.setDefaultUncaughtExceptionHandler { _, error ->
             Core.log("panic", error.stackTraceToString())
             Core.stop()
@@ -299,4 +300,19 @@ class MainActivity : Activity(), SiteEvents {
             Process.killProcess(Process.myPid())
         }
     }
+}
+
+/**
+ * A black page over the kiosk, for a moment after every start of the tablet. When Android's System UI
+ * hangs during the start, Android 15 and 16 never show the home screen, so the kiosk stays black. It
+ * shows it again when another app was in front. (Seen on slow tablets.)
+ */
+class CurtainActivity : Activity() {
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        Handler(Looper.getMainLooper()).postDelayed(::finish, 10_000)
+    }
+
+    /** From here on the kiosk behind it counts as hidden. */
+    override fun onEnterAnimationComplete() = finish()
 }

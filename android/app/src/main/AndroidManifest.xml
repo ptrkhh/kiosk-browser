@@ -62,6 +62,15 @@
             </intent-filter>
         </activity>
 
+        <!-- A task of its own: only then Android sees it as another app. -->
+        <activity
+            android:name=".CurtainActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:taskAffinity=".curtain"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
         <!-- Set-up with a QR code on Android 12 and newer. -->
         <activity
             android:name=".ProvisioningActivity"

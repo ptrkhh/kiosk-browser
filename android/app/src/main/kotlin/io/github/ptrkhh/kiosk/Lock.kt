@@ -97,6 +97,14 @@ object Lock {
     private fun state(context: Context) = context.getSharedPreferences("exit", Context.MODE_PRIVATE)
     private fun boot(context: Context) = Global.getInt(context.contentResolver, Global.BOOT_COUNT, 0)
 
+    /** Only once after every start of the tablet. */
+    fun isFirstStart(context: Context): Boolean {
+        val boot = boot(context)
+        if (state(context).getInt("seen", -1) == boot) return false
+        state(context).edit().putInt("seen", boot).commit()
+        return true
+    }
+
     /** Written at once: the process often ends right after. */
     fun setExited(context: Context, exited: Boolean) {
         state(context).edit().putInt("boot", if (exited) boot(context) else -1).commit()
