@@ -27,6 +27,13 @@
     }
   }
 
+  // React puts its own `value` property on a field and ignores changes made through it, so
+  // use the browser's own setter.
+  function setValue(el, value) {
+    var type = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement;
+    Object.getOwnPropertyDescriptor(type.prototype, 'value').set.call(el, value);
+  }
+
   function insertText(el, text) {
     if (el.isContentEditable) {
       document.execCommand('insertText', false, text);
@@ -36,7 +43,7 @@
     var value = String(el.value || '');
     var start = typeof el.selectionStart === 'number' ? el.selectionStart : value.length;
     var end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
-    el.value = value.slice(0, start) + text + value.slice(end);
+    setValue(el, value.slice(0, start) + text + value.slice(end));
     var caret = start + text.length;
     try { el.setSelectionRange(caret, caret); } catch (_) {}
     dispatchInput(el, text);
@@ -53,7 +60,7 @@
     var end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
     if (start === end && start > 0) start -= 1;
     if (start === end) return;
-    el.value = value.slice(0, start) + value.slice(end);
+    setValue(el, value.slice(0, start) + value.slice(end));
     try { el.setSelectionRange(start, start); } catch (_) {}
     dispatchInput(el, null);
   }

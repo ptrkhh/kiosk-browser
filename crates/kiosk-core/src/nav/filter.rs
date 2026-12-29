@@ -1,4 +1,4 @@
-//! WebKit content-rule compilation for the Linux egress belt.
+//! WebKit content-rule compilation for the Linux egress content filter.
 
 use serde_json::json;
 use url::Url;
@@ -81,43 +81,6 @@ fn origin_source_from_url(url: &Url) -> Option<String> {
     host_source(url.scheme(), host, url.port())
 }
 
-pub(crate) fn origin_from_pattern(pattern: &str) -> Option<String> {
-    let (scheme, authority) = split_authority(pattern)?;
-    let (host, port) = split_host_port(authority)?;
-    let wildcard = host.starts_with("*.");
-    let host = host.strip_prefix("*.").unwrap_or(host);
-    if host.is_empty() || host.contains('*') || !valid_host(host) {
-        return None;
-    }
-    let authority = format!("{host}{}", port_suffix(port));
-    let parsed = Url::parse(&format!("{scheme}://{authority}/")).ok()?;
-    let canonical_host = parsed.host_str()?;
-    Some(format!(
-        "{}://{}{}",
-        parsed.scheme(),
-        if wildcard { "*." } else { "" },
-        canonical_host_with_port(canonical_host, parsed.port())
-    ))
-}
-
-pub(crate) fn origin_from_url(url: &Url) -> Option<String> {
-    if !is_network_scheme(url.scheme()) {
-        return None;
-    }
-    let host = url.host_str()?;
-    let host = if host.contains(':') {
-        format!("[{host}]")
-    } else {
-        host.to_string()
-    };
-    Some(format!(
-        "{}://{}{}",
-        url.scheme(),
-        host,
-        url.port().map(|p| format!(":{p}")).unwrap_or_default()
-    ))
-}
-
 fn split_authority(pattern: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = pattern.split_once("://")?;
     if !is_network_scheme(scheme) || scheme.contains('*') {
@@ -191,17 +154,6 @@ fn escape_literal(value: &str) -> String {
             }
         })
         .collect()
-}
-
-fn port_suffix(port: Option<u16>) -> String {
-    port.map(|p| format!(":{p}")).unwrap_or_default()
-}
-
-fn canonical_host_with_port(host: &str, port: Option<u16>) -> String {
-    match port {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_string(),
-    }
 }
 
 fn is_network_scheme(scheme: &str) -> bool {

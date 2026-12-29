@@ -118,7 +118,7 @@ mod unix_tests {
             "kiosk-credential-acl-{}-{}-{}.json",
             std::process::id(),
             mode,
-            crate::clock::now()
+            crate::clock::wall_clock()
         ));
         std::fs::write(&path, b"{}\n").expect("fixture");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
@@ -147,7 +147,7 @@ mod unix_tests {
         let path = std::env::temp_dir().join(format!(
             "kiosk-credential-acl-missing-{}-{}",
             std::process::id(),
-            crate::clock::now()
+            crate::clock::wall_clock()
         ));
         let check = credential_is_owner_only(&path);
         assert!(check.is_err());

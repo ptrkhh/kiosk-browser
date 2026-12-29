@@ -152,7 +152,8 @@ available displays"}` at `config_revision:11`. That was taken while the external
 physically **unplugged** — `available_monitors()` correctly reported 1. Not a bug; discard
 that reading.
 
-**Open finding — steady-state `config.error` noise.** A poll that returns the *already
+**Fixed 2026-12-29 — steady-state `config.error` noise.** (A poll that returns the document
+already in use is now silent.) Original finding: A poll that returns the *already
 applied* revision logs `severity:ERROR` `config.error{"anti-rollback: revision 10 <= last
 applied 10"}`. Anti-rollback rejecting an equal revision is correct, but a device sitting on
 the current config will emit an ERROR every `config_poll_s` (300 s ⇒ ~288/day/device) for a

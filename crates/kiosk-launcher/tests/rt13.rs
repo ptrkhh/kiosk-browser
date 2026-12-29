@@ -331,11 +331,9 @@ fn healthy_child_arms_the_watchdog_and_is_never_restarted() {
 /// Scenario 2 — hang: `Ready`, then silence while staying alive and connected.
 ///
 /// The FSM must log `watchdog.hang` and restart with cause `hang` inside the
-/// miss window. It then ALSO logs a `watchdog.restart{cause:"exit"}`: the sink's
-/// own deliberate kill of the hung child comes back as `Event::ChildExited`,
-/// which carries no PID and so is indistinguishable from a crash. That is the
-/// known, accepted behaviour recorded in Task 4's review, asserted here as what
-/// actually happens rather than papered over.
+/// miss window, exactly once: the sink's own deliberate kill of the hung child
+/// comes back as `Event::ChildExited`, and counting that as a crash too would put
+/// a kiosk in safe mode after 3 hangs instead of 6.
 #[test]
 fn a_hung_child_is_detected_and_restarted_within_the_miss_window() {
     let h = Harness::start("hang", "hang");
@@ -350,12 +348,17 @@ fn a_hung_child_is_detected_and_restarted_within_the_miss_window() {
     h.wait_for("a hang restart", Duration::from_secs(5), |a| {
         matches!(a, Action::Log(WatchdogEvent::Restart { cause: "hang", .. }))
     });
-    h.wait_for(
-        "the follow-on exit restart from the sink's own kill",
-        Duration::from_secs(20),
-        |a| matches!(a, Action::Log(WatchdogEvent::Restart { cause: "exit", .. })),
-    );
+    // The replacement child arming proves the killed child's exit has been seen by now.
+    h.wait_for_count("a second watchdog.arm", Duration::from_secs(20), 2, |a| {
+        matches!(a, Action::Log(WatchdogEvent::Arm { .. }))
+    });
+    let observed = h.snapshot();
     h.stop();
+    assert_eq!(
+        observed.iter().filter(|a| is_restart(a)).count(),
+        1,
+        "one hang is one restart; saw {observed:?}"
+    );
 }
 
 /// Scenario 3 — crash: the child exits 7 after `Ready`. The restart carries the

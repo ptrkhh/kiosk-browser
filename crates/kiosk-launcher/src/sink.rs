@@ -29,7 +29,7 @@ use kiosk_core::logging::{Logger, MAX_BATCH};
 use kiosk_core::watchdog::{Action, Event, WatchdogEvent};
 use serde_json::{Map, Value};
 
-use crate::clock::now;
+use crate::clock::{now, wall_clock};
 use crate::credential_acl;
 use crate::job::Job;
 use crate::loop_::ActionSink;
@@ -44,14 +44,12 @@ const CREDENTIAL_PERMISSIONS_MESSAGE: &str =
     "credential file permissions are not owner-only — refusing to load";
 
 /// The launcher's telemetry: its own `Logger` (spooling to `spool/launcher`) plus
-/// a second `GclClient` used only to drain a dead main's orphaned spool. Both share
+/// a second `GclClient`, on its own thread, used only to drain a dead main's orphaned spool. Both share
 /// one `TrustedClock` so a skew observed on either path is known to both.
 struct Telemetry {
     logger: Logger,
-    /// Deliberately NOT the Logger's client: `Logger` owns its own, and the orphan
-    /// drain writes entries kiosk-main already stamped (its device/site context,
-    /// its insertIds) rather than anything this process authored.
-    drain_client: GclClient,
+    /// Wakes the thread that uploads a dead main's logs (see [`spawn_uploader`]).
+    uploads: Sender<()>,
 }
 
 /// The launcher's spool partition (spec arch-01). `Spool::open` appends its own
@@ -60,8 +58,10 @@ const LAUNCHER_PARTITION: &str = "launcher";
 /// kiosk-main's live partition. NEVER drained in place — it is renamed first, so
 /// each partition keeps exactly one writer and one drainer.
 const MAIN_PARTITION: &str = "main";
-/// Where a dead main's partition is moved to before it is drained.
-const ORPHAN_DIR: &str = "spool.orphaned";
+/// Where a dead main's partition is moved to before it is drained. Two names, because the
+/// next main can die too while the previous upload still runs; no more, because each folder
+/// can hold `spool_max_mb` and a device that keeps crashing offline must not fill its disk.
+const ORPHAN_DIRS: [&str; 2] = ["spool.orphaned", "spool.orphaned.1"];
 
 /// Assembles the launcher's Logger stack. Mirrors kiosk-main's `telemetry::build`
 /// (same P1-B primitives, same spec defaults) rather than extracting a shared
@@ -73,6 +73,7 @@ fn build_telemetry(
     bootstrap: &BootstrapConfig,
     config_dir: &Path,
     data_dir: &Path,
+    machine_id: Option<&str>,
 ) -> Result<Telemetry, Box<dyn std::error::Error>> {
     // The ini's `credential` names a file next to `kiosk.ini` (spec §4), not
     // inline JSON — same resolution kiosk-main does.
@@ -99,7 +100,7 @@ fn build_telemetry(
     let credential_json = std::fs::read_to_string(&credential_path)?;
     let service_account = ServiceAccount::from_json(&credential_json)?;
     let device_id =
-        kiosk_core::identity::effective_device_id(bootstrap.device_id.as_deref(), None)?;
+        kiosk_core::identity::effective_device_id(bootstrap.device_id.as_deref(), machine_id)?;
 
     let clock = TrustedClock::new();
     // 3s, deliberately SHORTER than kiosk-main's 10s. `LauncherSink::log`
@@ -115,6 +116,9 @@ fn build_telemetry(
     let transport: Arc<dyn Transport> = Arc::new(ReqwestTransport::new(Duration::from_secs(3))?);
     let token_source = TokenSource::new(service_account, transport.clone(), clock.clone());
     let client = GclClient::new(token_source, transport.clone(), clock.clone());
+    // Deliberately NOT the Logger's client: `Logger` owns its own, and the orphan
+    // drain writes entries kiosk-main already stamped (its device/site context,
+    // its insertIds) rather than anything this process authored.
     let drain_client = GclClient::new(
         TokenSource::new(
             ServiceAccount::from_json(&credential_json)?,
@@ -151,10 +155,10 @@ fn build_telemetry(
         kiosk_core::logging::ratelimit::RateLimiter::new(clock.clone()),
         clock,
     );
-    Ok(Telemetry {
-        logger,
-        drain_client,
-    })
+    let uploads = spawn_uploader(data_dir.to_path_buf(), drain_client);
+    // Whatever the previous launcher did not finish uploading.
+    let _ = uploads.send(());
+    Ok(Telemetry { logger, uploads })
 }
 
 /// Operator-facing breadcrumb file for a degraded start (`<data>/startup-degraded.txt`).
@@ -180,7 +184,7 @@ pub fn breadcrumb(data_dir: &Path, reason: &str, detail: &str) {
     let _ = std::fs::create_dir_all(data_dir);
     if let Ok(mut f) = std::fs::File::create(data_dir.join(DEGRADED_FILE)) {
         use std::io::Write;
-        let _ = writeln!(f, "{} {reason}: {detail}", now());
+        let _ = writeln!(f, "{} {reason}: {detail}", wall_clock());
         let _ = f.sync_all();
     }
 }
@@ -264,31 +268,55 @@ fn drain_dir(dir: &Path, client: &mut GclClient) -> io::Result<usize> {
     Ok(delivered)
 }
 
-/// Move kiosk-main's dead spool partition aside and deliver whatever it still
-/// holds (spec arch-01 / TEL-10: main's pre-death context reaches Cloud Logging
-/// even though main is gone).
+/// Move kiosk-main's dead spool partition aside, so the next main starts a fresh one and
+/// the upload never touches a live partition: every partition keeps exactly one writer and
+/// one drainer, and no cross-process lock is needed (spec arch-01).
 ///
-/// `<data>/spool/main` is kiosk-main's LIVE partition and is never drained in
-/// place — it is renamed to `<data>/spool.orphaned` first, so every partition
-/// keeps exactly one writer and one drainer and no cross-process lock is needed.
-/// A leftover `spool.orphaned` (a previous drain that failed midway) is drained
-/// first, before the rename can need its name.
-///
-/// A missing partition is `Ok(0)`, not an error.
-pub fn drain_orphan(data_dir: &Path, client: &mut GclClient) -> io::Result<usize> {
+/// A missing partition is fine. With every orphan name taken the partition stays where it
+/// is, and the next main appends to it under its normal size limit.
+fn set_aside(data_dir: &Path) -> io::Result<()> {
     let live = data_dir.join("spool").join(MAIN_PARTITION);
-    let orphan = data_dir.join(ORPHAN_DIR);
-
-    let mut delivered = 0usize;
-    if orphan.exists() {
-        delivered += drain_dir(&orphan, client)?;
-    }
     if !live.exists() {
-        return Ok(delivered);
+        return Ok(());
     }
-    std::fs::rename(&live, &orphan)?;
-    delivered += drain_dir(&orphan, client)?;
-    Ok(delivered)
+    match ORPHAN_DIRS
+        .iter()
+        .map(|name| data_dir.join(name))
+        .find(|orphan| !orphan.exists())
+    {
+        Some(orphan) => std::fs::rename(&live, &orphan),
+        None => Ok(()),
+    }
+}
+
+/// Deliver every partition [`set_aside`] left behind, one at a time (spec TEL-10: main's
+/// pre-death context reaches Cloud Logging even though main is gone). Returns the number of
+/// entries delivered. A partition that fails is kept for the next attempt.
+fn drain_orphans(data_dir: &Path, client: &mut GclClient) -> usize {
+    let mut delivered = 0;
+    for orphan in ORPHAN_DIRS.iter().map(|name| data_dir.join(name)) {
+        if !orphan.exists() {
+            continue;
+        }
+        match drain_dir(&orphan, client) {
+            Ok(n) => delivered += n,
+            // A lost drain is not fatal (design.md, "Error handling").
+            Err(e) => eprintln!("kiosk-launcher: orphan spool drain failed: {e}"),
+        }
+    }
+    delivered
+}
+
+/// The upload runs on its own thread: after days offline it can take minutes, and the screen
+/// is black until the supervise loop gets to the respawn.
+fn spawn_uploader(data_dir: PathBuf, mut client: GclClient) -> Sender<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while rx.recv().is_ok() {
+            drain_orphans(&data_dir, &mut client);
+        }
+    });
+    tx
 }
 
 /// Executes the FSM's `Action`s: spawn, drain, log, exit.
@@ -341,19 +369,22 @@ impl LauncherSink {
         bootstrap: Option<&BootstrapConfig>,
         job: Option<Job>,
     ) -> LauncherSink {
-        let telemetry = bootstrap.and_then(|b| match build_telemetry(b, &config_dir, &data_dir) {
-            Ok(t) => {
-                // Bootstrap parsed AND telemetry built: this boot took no
-                // degraded path, so any breadcrumb left by a PAST degraded boot
-                // is now stale. Best-effort, same as `breadcrumb` itself — a
-                // failed delete must never affect startup.
-                let _ = std::fs::remove_file(data_dir.join(DEGRADED_FILE));
-                Some(t)
-            }
-            Err(e) => {
-                eprintln!("kiosk-launcher: telemetry disabled ({e}); supervising without it");
-                breadcrumb(&data_dir, "telemetry", &e.to_string());
-                None
+        let machine_id = crate::machine_id::machine_id();
+        let telemetry = bootstrap.and_then(|b| {
+            match build_telemetry(b, &config_dir, &data_dir, machine_id.as_deref()) {
+                Ok(t) => {
+                    // Bootstrap parsed AND telemetry built: this boot took no
+                    // degraded path, so any breadcrumb left by a PAST degraded boot
+                    // is now stale. Best-effort, same as `breadcrumb` itself — a
+                    // failed delete must never affect startup.
+                    let _ = std::fs::remove_file(data_dir.join(DEGRADED_FILE));
+                    Some(t)
+                }
+                Err(e) => {
+                    eprintln!("kiosk-launcher: telemetry disabled ({e}); supervising without it");
+                    breadcrumb(&data_dir, "telemetry", &e.to_string());
+                    None
+                }
             }
         });
         LauncherSink {
@@ -479,11 +510,11 @@ impl ActionSink for LauncherSink {
                 // The child that owned that partition is gone: nothing lives on
                 // the shared PID until the next spawn publishes one.
                 self.child_pid.store(0, Ordering::Relaxed);
-                if let Some(t) = self.telemetry.as_mut() {
-                    if let Err(e) = drain_orphan(&self.data_dir, &mut t.drain_client) {
-                        // A lost drain is not fatal (design.md, "Error handling").
-                        eprintln!("kiosk-launcher: orphan spool drain failed: {e}");
+                if let Some(t) = self.telemetry.as_ref() {
+                    if let Err(e) = set_aside(&self.data_dir) {
+                        eprintln!("kiosk-launcher: moving the dead spool aside failed: {e}");
                     }
+                    let _ = t.uploads.send(());
                 }
             }
             Action::Log(e) => self.log(&e),
@@ -652,7 +683,8 @@ mod tests {
 
         let transport = FakeTransport::new();
         let mut client = fake_client(transport.clone());
-        let n = drain_orphan(data, &mut client).expect("drain succeeds");
+        set_aside(data).expect("rename succeeds");
+        let n = drain_orphans(data, &mut client);
 
         assert_eq!(n, 3, "every spooled entry must be delivered");
         assert!(
@@ -669,7 +701,7 @@ mod tests {
             "the entries that reached the wire must be main's own, insertIds intact"
         );
         assert!(
-            !data.join(ORPHAN_DIR).exists(),
+            !data.join(ORPHAN_DIRS[0]).exists(),
             "a fully drained orphan partition is removed"
         );
     }
@@ -681,8 +713,84 @@ mod tests {
         let transport = FakeTransport::new();
         let mut client = fake_client(transport.clone());
 
-        assert_eq!(drain_orphan(dir.path(), &mut client).unwrap(), 0);
+        set_aside(dir.path()).unwrap();
+        assert_eq!(drain_orphans(dir.path(), &mut client), 0);
         assert!(transport.insert_ids().is_empty());
+    }
+
+    /// The upload runs while the next main is already logging: it must deliver every waiting
+    /// partition and leave the live one alone.
+    #[test]
+    fn waiting_partitions_are_all_delivered_and_the_live_one_is_not_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        for entries in [2, 1] {
+            spool_main_entries(data, entries);
+            set_aside(data).unwrap();
+        }
+        spool_main_entries(data, 5); // the restarted main
+
+        let transport = FakeTransport::new();
+        let n = drain_orphans(data, &mut fake_client(transport.clone()));
+
+        assert_eq!(n, 3);
+        assert_eq!(transport.insert_ids().len(), 3);
+        assert!(data.join("spool").join(MAIN_PARTITION).exists());
+        assert!(ORPHAN_DIRS.iter().all(|name| !data.join(name).exists()));
+    }
+
+    /// Offline and crashing for days must not fill the disk: past the cap, main keeps its
+    /// own size-limited partition.
+    #[test]
+    fn a_dead_partition_stays_in_place_once_too_many_are_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        for _ in 0..ORPHAN_DIRS.len() + 1 {
+            spool_main_entries(data, 1);
+            set_aside(data).unwrap();
+        }
+        assert!(ORPHAN_DIRS.iter().all(|name| data.join(name).exists()));
+        assert!(data.join("spool").join(MAIN_PARTITION).exists());
+    }
+
+    /// The screen is black until the respawn, so a slow upload must not hold it up.
+    #[test]
+    fn a_restart_does_not_wait_for_the_upload() {
+        struct SlowTransport(Arc<FakeTransport>);
+        impl Transport for SlowTransport {
+            fn post(
+                &self,
+                url: &str,
+                headers: &[(&str, &str)],
+                body: &str,
+            ) -> Result<HttpResponse, TransportError> {
+                std::thread::sleep(Duration::from_secs(1));
+                self.0.post(url, headers, body)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        spool_main_entries(data, 1);
+        let inner = FakeTransport::new();
+        let slow = Arc::new(SlowTransport(inner.clone()));
+        let clock = established_clock();
+        let client = GclClient::new(
+            TokenSource::new(test_service_account(), slow.clone(), clock.clone()),
+            slow,
+            clock,
+        );
+        let uploads = spawn_uploader(data.to_path_buf(), client);
+
+        let started = std::time::Instant::now();
+        set_aside(data).unwrap();
+        uploads.send(()).unwrap();
+        assert!(started.elapsed() < Duration::from_millis(500));
+
+        let deadline = started + Duration::from_secs(20);
+        while inner.insert_ids().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(inner.insert_ids().len(), 1, "still delivered, only later");
     }
 
     /// A poisoned commit prefix must NOT cost the operator the entries behind it.
@@ -731,14 +839,15 @@ mod tests {
 
         let transport = FakeTransport::new();
         let mut client = fake_client(transport.clone());
-        let n = drain_orphan(data, &mut client).expect("drain succeeds");
+        set_aside(data).expect("rename succeeds");
+        let n = drain_orphans(data, &mut client);
 
         assert_eq!(
             n, 0,
             "the count must reflect committed entries only, not the batch that was posted"
         );
         assert!(
-            data.join(ORPHAN_DIR).exists(),
+            data.join(ORPHAN_DIRS[0]).exists(),
             "a partition with undelivered entries behind a poison prefix must survive"
         );
         assert_eq!(
@@ -980,7 +1089,7 @@ mod tests {
         .expect("valid ini");
 
         assert!(
-            build_telemetry(&bootstrap, &config_dir, &data_dir).is_ok(),
+            build_telemetry(&bootstrap, &config_dir, &data_dir, None).is_ok(),
             "explicit permission bypass must allow telemetry with a valid credential"
         );
     }
@@ -1020,7 +1129,7 @@ mod tests {
         )
         .expect("valid ini");
 
-        match build_telemetry(&bootstrap, &config_dir, &data_dir) {
+        match build_telemetry(&bootstrap, &config_dir, &data_dir, None) {
             Err(e) => assert_eq!(e.to_string(), CREDENTIAL_PERMISSIONS_MESSAGE),
             Ok(_) => panic!("a bad credential DACL must refuse to build telemetry"),
         }
@@ -1062,9 +1171,26 @@ mod tests {
         .expect("valid ini");
 
         assert!(
-            build_telemetry(&bootstrap, &config_dir, &data_dir).is_ok(),
+            build_telemetry(&bootstrap, &config_dir, &data_dir, None).is_ok(),
             "explicit permission bypass must allow telemetry with valid credential JSON"
         );
+    }
+
+    /// Both shipped sample configs leave `device_id` empty; the launcher must still log.
+    #[test]
+    fn an_empty_device_id_falls_back_to_the_machine_id() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cred.json"), test_service_account_json()).unwrap();
+        let bootstrap = BootstrapConfig::parse(
+            "[kiosk]\nconfig_url = https://e/c.json\nsite = hq\nproject_id = p\n\
+             credential = cred.json\ndevice_id =\n\
+             allow_insecure_credential_permissions = true\n\n[bootstrap]\n\
+             url = https://app.example.com/\n",
+        )
+        .expect("valid ini");
+        let build = |id| build_telemetry(&bootstrap, dir.path(), &dir.path().join("data"), id);
+        assert!(build(None).is_err(), "premise: no id at all is refused");
+        assert!(build(Some("machine-1")).is_ok());
     }
 
     /// The same bad-DACL credential, driven through `LauncherSink::new` (not just

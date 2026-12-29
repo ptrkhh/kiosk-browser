@@ -33,8 +33,6 @@ pub fn install(
     nav_policy: SharedNavPolicy,
     _policy_updates: PolicyUpdates,
     _data_dir: PathBuf,
-    _app_origin: &'static str,
-    _asset_origin: &'static str,
 ) {
     windows_impl::install(window, telem, nav_policy);
 }
@@ -46,18 +44,8 @@ pub fn install(
     nav_policy: SharedNavPolicy,
     policy_updates: PolicyUpdates,
     data_dir: PathBuf,
-    app_origin: &'static str,
-    asset_origin: &'static str,
 ) {
-    linux_impl::install(
-        window,
-        telem,
-        nav_policy,
-        policy_updates,
-        data_dir,
-        app_origin,
-        asset_origin,
-    );
+    linux_impl::install(window, telem, nav_policy, policy_updates, data_dir);
 }
 
 #[cfg(windows)]
@@ -70,8 +58,9 @@ mod windows_impl {
     pub fn install(window: &tauri::WebviewWindow, telem: Telemetry, nav_policy: SharedNavPolicy) {
         let result = window.with_webview(move |platform_webview| unsafe {
             use webview2_com::Microsoft::Web::WebView2::Win32::{
-                ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2_2,
+                ICoreWebView2WebResourceRequestedEventArgs, ICoreWebView2_2, ICoreWebView2_22,
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
             };
             use webview2_com::WebResourceRequestedEventHandler;
 
@@ -110,16 +99,32 @@ mod windows_impl {
                 }
             };
 
-            // `AddWebResourceRequestedFilter("*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)`
-            // (bindings.rs:1708) is required before `WebResourceRequested` fires for
-            // anything — an unfiltered subscription sees no events at all.
-            if let Err(e) = webview2
-                .AddWebResourceRequestedFilter(&HSTRING::from("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
-            {
-                eprintln!(
-                    "egress: AddWebResourceRequestedFilter failed, subresource egress will never be blocked: {e}"
+            // A filter is required before `WebResourceRequested` fires for anything — an
+            // unfiltered subscription sees no events at all. Only the source-kinds call
+            // (`ICoreWebView2_22`) covers frames from another site, service workers and
+            // shared workers; the original call sees the main page and same-site frames.
+            // On a WebView2 too old for it, the original call is still better than nothing.
+            let all = HSTRING::from("*");
+            let full_filter = webview2.cast::<ICoreWebView2_22>().and_then(|w| {
+                w.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    &all,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                )
+            });
+            if let Err(e) = full_filter {
+                telem.config_warn(
+                    "egress.filter_partial",
+                    &format!("WebView2 too old; frames from other sites and workers are not filtered: {e}"),
                 );
-                return;
+                if let Err(e) = webview2
+                    .AddWebResourceRequestedFilter(&all, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+                {
+                    eprintln!(
+                        "egress: AddWebResourceRequestedFilter failed, subresource egress will never be blocked: {e}"
+                    );
+                    return;
+                }
             }
 
             let handler = WebResourceRequestedEventHandler::create(Box::new(
@@ -198,10 +203,7 @@ mod linux_impl {
     use kiosk_core::nav::filter::FilterOutput;
     use webkit2gtk::glib::translate::{from_glib_full, ToGlibPtr};
     use webkit2gtk::{gio, glib};
-    use webkit2gtk::{
-        URIRequestExt, UserContentInjectedFrames, UserContentManagerExt, UserScript,
-        UserScriptInjectionTime, WebResourceExt, WebViewExt,
-    };
+    use webkit2gtk::{URIRequestExt, UserContentManagerExt, WebResourceExt, WebViewExt};
 
     use super::PolicyUpdates;
     use crate::nav_policy::{NavPolicy, SharedNavPolicy};
@@ -236,8 +238,6 @@ mod linux_impl {
         nav_policy: SharedNavPolicy,
         policy_updates: PolicyUpdates,
         data_dir: PathBuf,
-        app_origin: &'static str,
-        asset_origin: &'static str,
     ) {
         let telem_for_webview = telem.clone();
         let result = window.with_webview(move |platform_webview| {
@@ -258,18 +258,6 @@ mod linux_impl {
                     false
                 }
             };
-
-            // CSP is a belt only. It is replaced/removed on every policy update;
-            // a refused pattern never leaves an older, tighter CSP behind.
-            let csp_script = Rc::new(RefCell::new(None));
-            install_csp(
-                &manager,
-                &csp_script,
-                &nav_policy.load(),
-                &telem,
-                app_origin,
-                asset_origin,
-            );
 
             // Layer 1: compile and queue the initial native filter.
             let filter_state = Rc::new(RefCell::new(FilterState {
@@ -307,7 +295,6 @@ mod linux_impl {
 
             let manager_updates = manager.clone();
             let state_updates = filter_state.clone();
-            let csp_updates = csp_script.clone();
             let policy_updates = Rc::new(RefCell::new(policy_updates));
             let policy_updates_policy = nav_policy.clone();
             let storage_updates = storage_path.clone();
@@ -318,14 +305,6 @@ mod linux_impl {
                     latest = Some(policy);
                 }
                 if let Some(policy) = latest {
-                    install_csp(
-                        &manager_updates,
-                        &csp_updates,
-                        &policy,
-                        &telem_updates,
-                        app_origin,
-                        asset_origin,
-                    );
                     if storage_available {
                         enqueue_policy(
                             &manager_updates,
@@ -536,36 +515,6 @@ mod linux_impl {
             drop(state);
             start_save(manager, controller, storage_path, telem, request);
         }
-    }
-
-    fn install_csp(
-        manager: &webkit2gtk::UserContentManager,
-        current: &Rc<RefCell<Option<UserScript>>>,
-        policy: &NavPolicy,
-        telem: &Telemetry,
-        app_origin: &str,
-        asset_origin: &str,
-    ) {
-        if let Some(previous) = current.borrow_mut().take() {
-            manager.remove_script(&previous);
-        }
-        let Some(csp) = policy.csp_policy(app_origin, asset_origin) else {
-            telem.config_error("egress.csp_absent");
-            return;
-        };
-        let source = format!(
-            "(function(){{var p={};function a(){{var h=document.head||document.documentElement;if(!h)return;var m=document.querySelector('meta[http-equiv=\\\"Content-Security-Policy\\\"]');if(!m){{m=document.createElement('meta');m.httpEquiv='Content-Security-Policy';h.insertBefore(m,h.firstChild);}}m.content=p;}}a();document.addEventListener('readystatechange',a,true);}})();",
-            serde_json::to_string(&csp).expect("CSP string is JSON serializable")
-        );
-        let script = UserScript::new(
-            &source,
-            UserContentInjectedFrames::AllFrames,
-            UserScriptInjectionTime::Start,
-            &[],
-            &[],
-        );
-        manager.add_script(&script);
-        *current.borrow_mut() = Some(script);
     }
 }
 

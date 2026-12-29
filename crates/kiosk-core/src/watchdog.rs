@@ -9,12 +9,9 @@
 //! (rules 7-8) are implemented too: >5 restarts in a sliding 600s window
 //! trips safe mode; 3 consecutive fast (< healthy_run_s) `--safe` fails
 //! escalate to SafeModeFailed and hold backoff at the 60s ceiling; any
-//! instance (safe or normal) surviving >= healthy_run_s exits safe mode.
-//!
-//! ponytail: while in safe mode we never retry normal mode on our own; only
-//! surviving healthy_run_s as --safe exits safe. §3.1's "retry normal every
-//! 10 min" nuance isn't pinned by a test here, so a separate normal-mode
-//! retry timer isn't built — add it if a future test requires it.
+//! instance (safe or normal) surviving >= healthy_run_s exits safe mode, so
+//! the next respawn is a normal one. Ten minutes after entering safe mode the
+//! launcher retries normal mode by itself (§3.1), whatever the safe page does.
 
 use crate::logging::event::Event as LogEvent;
 
@@ -78,6 +75,7 @@ impl WatchdogEvent {
 
 const MISS_LIMIT_S: u64 = 15; // 3 x PING_INTERVAL_S
 const WINDOW_S: u64 = 600; // crash-loop sliding window (rule 7)
+const SAFE_RETRY_S: u64 = 600; // safe mode -> normal mode retry (spec §3.1)
 const SAFE_FAIL_LIMIT: u32 = 3; // consecutive safe-mode fails -> SafeModeFailed (rule 8)
 
 #[derive(Debug, Clone, PartialEq)]
@@ -97,7 +95,9 @@ pub struct Watchdog {
     backoff_s: u64,                   // current backoff (Task 3)
     restarts: Vec<u64>,               // restart timestamps, sliding window (Task 4)
     safe_fails: u32,                  // consecutive --safe fails within healthy_run_s (Task 4)
+    safe_since: Option<u64>,          // entered safe mode; cleared by a normal spawn
     channel_grace_until: Option<u64>, // set on ChannelFault
+    killed: u32, // children the launcher killed whose exit has not been reported yet
     now: u64,
 }
 
@@ -112,13 +112,18 @@ impl Watchdog {
             backoff_s: 1,
             restarts: Vec::new(),
             safe_fails: 0,
+            safe_since: None,
             channel_grace_until: None,
+            killed: 0,
             now: 0,
         };
         (w, vec![Action::SpawnMain])
     }
 
     fn restart(&mut self, code: i32, at: u64, cause: &'static str) -> Vec<Action> {
+        if cause != "exit" {
+            self.killed += 1; // it is still running: the spool drain below kills it
+        }
         self.channel_grace_until = None; // a fresh child gets a fresh channel — stale grace must not misroute a later genuine hang
         self.phase = Phase::BackingOff {
             until: at + self.backoff_s,
@@ -150,6 +155,7 @@ impl Watchdog {
             self.restarts.retain(|&t| at.saturating_sub(t) <= WINDOW_S);
             if self.restarts.len() > 5 {
                 self.safe = true;
+                self.safe_since = Some(at);
                 self.safe_fails = 0;
                 self.restarts.clear();
                 fx.push(Action::Log(WatchdogEvent::SafeMode));
@@ -196,10 +202,32 @@ impl Watchdog {
                 if code == 86 {
                     return vec![Action::ExitLauncher { code: 86 }];
                 }
+                if self.killed > 0 {
+                    // A child the launcher itself killed: that restart is already counted.
+                    // Its exit can arrive after the respawn, so the phase says nothing.
+                    self.killed -= 1;
+                    return Vec::new();
+                }
                 self.restart(code, at, "exit")
             }
             Event::Tick { now } => {
                 self.now = self.now.max(now);
+                if self
+                    .safe_since
+                    .is_some_and(|since| now.saturating_sub(since) >= SAFE_RETRY_S)
+                {
+                    self.safe_since = None;
+                    self.safe = false;
+                    self.safe_fails = 0;
+                    self.backoff_s = 1;
+                    if matches!(self.phase, Phase::Spawning { .. } | Phase::Armed) {
+                        // Still on the safe page: replace it. While backing off, the
+                        // respawn below is simply a normal one.
+                        let fx = self.restart(0, now, "safe_retry");
+                        self.restarts.clear(); // a deliberate restart is not a crash
+                        return fx;
+                    }
+                }
                 match self.phase {
                     Phase::Spawning { grace_until } if now > grace_until => {
                         self.restart(0, now, "no_ready")
@@ -248,6 +276,7 @@ impl Watchdog {
                         vec![if self.safe {
                             Action::SpawnSafe
                         } else {
+                            self.safe_since = None;
                             Action::SpawnMain
                         }]
                     }
@@ -515,7 +544,7 @@ mod tests {
         }
         assert!(entered_safe, ">5 restarts in 10 min must enter safe mode");
         // and the next spawn is --safe
-        let fx = w.on(Event::Tick { now: 10_000 });
+        let fx = w.on(Event::Tick { now: 51 + 60 });
         assert!(fx.contains(&Action::SpawnSafe));
     }
 
@@ -658,22 +687,20 @@ mod tests {
     fn surviving_healthy_run_s_in_safe_mode_exits_safe_and_resets_backoff() {
         let (mut w, _) = Watchdog::new(cfg());
         force_into_safe(&mut w); // helper: drive >5 crashes -> safe mode
-        w.on(Event::Spawned { at: 10_000 });
+        w.on(Event::Spawned { at: 100 });
         w.on(Event::Ready);
-        w.on(Event::Heartbeat { at: 10_000 + 119 }); // keep heartbeating through the healthy window
-        w.on(Event::Tick { now: 10_000 + 121 }); // survived >= healthy_run_s (120), no miss this tick -> exits safe mode
+        w.on(Event::Heartbeat { at: 100 + 119 }); // keep heartbeating through the healthy window
+        w.on(Event::Tick { now: 100 + 121 }); // survived >= healthy_run_s (120), no miss this tick -> exits safe mode
         let fx = w.on(Event::ChildExited {
             code: 1,
-            at: 10_000 + 130,
+            at: 100 + 130,
         }); // a subsequent crash
         let backoff = fx.iter().find_map(|a| match a {
             Action::Log(WatchdogEvent::Restart { backoff_s, .. }) => Some(*backoff_s),
             _ => None,
         });
         assert_eq!(backoff, Some(1), "backoff must reset to 1 on exiting safe");
-        let respawn = w.on(Event::Tick {
-            now: 10_000 + 130 + 1,
-        });
+        let respawn = w.on(Event::Tick { now: 100 + 130 + 1 });
         assert_eq!(
             respawn,
             vec![Action::SpawnMain],
@@ -703,6 +730,100 @@ mod tests {
             !saw_safe_mode,
             "restarts spaced >600s apart must slide out of the crash-loop window"
         );
+    }
+
+    /// One hang = one restart: the exit of the child the launcher itself just killed is not
+    /// a second crash. Code 86 still counts, whenever it arrives.
+    #[test]
+    fn the_exit_of_a_killed_child_does_not_count_as_another_crash() {
+        let (mut w, _) = Watchdog::new(cfg());
+        w.on(Event::Spawned { at: 0 });
+        w.on(Event::Ready);
+        w.on(Event::Tick { now: 16 }); // hang -> killed, backing off 1 s
+
+        assert!(w.on(Event::ChildExited { code: -9, at: 16 }).is_empty());
+        assert_eq!(
+            w.on(Event::Tick { now: 17 }),
+            vec![Action::SpawnMain],
+            "the ignored exit must not push the respawn out"
+        );
+
+        w.on(Event::ChildExited { code: 1, at: 18 });
+        assert_eq!(
+            w.on(Event::ChildExited { code: 86, at: 18 }),
+            vec![Action::ExitLauncher { code: 86 }]
+        );
+    }
+
+    /// Slow log delivery blocks the launcher after the kill, so the respawn can be handled
+    /// before the old child's exit is.
+    #[test]
+    fn a_late_exit_of_a_killed_child_is_not_charged_to_the_new_one() {
+        let (mut w, _) = Watchdog::new(cfg());
+        w.on(Event::Spawned { at: 0 });
+        w.on(Event::Ready);
+        w.on(Event::Tick { now: 16 }); // hang -> killed
+        assert_eq!(w.on(Event::Tick { now: 17 }), vec![Action::SpawnMain]);
+
+        assert!(w.on(Event::ChildExited { code: -9, at: 17 }).is_empty());
+        w.on(Event::Spawned { at: 17 });
+        w.on(Event::Ready);
+        let fx = w.on(Event::ChildExited { code: 1, at: 20 });
+        assert_eq!(cause(&fx), Some("exit"), "the new child's own exit counts");
+    }
+
+    fn cause(fx: &[Action]) -> Option<&'static str> {
+        fx.iter().find_map(|a| match a {
+            Action::Log(WatchdogEvent::Restart { cause, .. }) => Some(*cause),
+            _ => None,
+        })
+    }
+
+    /// The safe page works fine for ten minutes: the site must still get another chance.
+    #[test]
+    fn a_healthy_safe_page_gives_way_to_normal_mode_after_ten_minutes() {
+        let (mut w, _) = Watchdog::new(cfg());
+        force_into_safe(&mut w); // entered safe mode at t=51
+        assert_eq!(w.on(Event::Tick { now: 111 }), vec![Action::SpawnSafe]);
+        w.on(Event::Spawned { at: 111 });
+        w.on(Event::Ready);
+        for now in 112..651 {
+            w.on(Event::Heartbeat { at: now });
+            assert!(w.on(Event::Tick { now }).is_empty(), "t={now}");
+        }
+
+        let fx = w.on(Event::Tick { now: 651 });
+        assert_eq!(cause(&fx), Some("safe_retry"));
+        assert!(
+            fx.contains(&Action::DrainOrphanedSpool),
+            "the safe child must be killed"
+        );
+        assert_eq!(w.on(Event::Tick { now: 652 }), vec![Action::SpawnMain]);
+
+        // Once: the normal child is then left alone.
+        w.on(Event::Spawned { at: 652 });
+        w.on(Event::Ready);
+        w.on(Event::Heartbeat { at: 700 });
+        assert!(w.on(Event::Tick { now: 700 }).is_empty());
+    }
+
+    /// Also when the safe page itself keeps crashing and the backoff sits at its ceiling.
+    #[test]
+    fn a_crashing_safe_page_also_gives_way_to_normal_mode_after_ten_minutes() {
+        let (mut w, _) = Watchdog::new(cfg());
+        force_into_safe(&mut w);
+        let mut spawned = Vec::new();
+        for now in 52..=720 {
+            for action in w.on(Event::Tick { now }) {
+                if matches!(action, Action::SpawnMain | Action::SpawnSafe) {
+                    spawned.push(action);
+                    w.on(Event::Spawned { at: now });
+                    w.on(Event::ChildExited { code: 1, at: now });
+                }
+            }
+        }
+        assert!(spawned.contains(&Action::SpawnSafe), "premise");
+        assert_eq!(spawned.last(), Some(&Action::SpawnMain));
     }
 
     #[test]

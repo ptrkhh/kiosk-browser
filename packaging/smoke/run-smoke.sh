@@ -1024,7 +1024,10 @@ scenario_7() {
 }
 
 # ---------------------------------------------------------------------------
-# Scenario 8: Linux egress filter, CSP belt, and the filter-degrade path.
+# Scenario 8: Linux egress filter and the filter-degrade path.
+# The native WebKit content filter is the only egress block on Linux:
+# egress.filter_absent in the log means nothing is blocked (operators must
+# alert on it), and the first page load can start before the filter is ready.
 # ---------------------------------------------------------------------------
 scenario_8() {
   if ! stage_probe_config hardening.html; then
@@ -1082,7 +1085,6 @@ scenario_8() {
     KIOSK_BOOTSTRAP_URL="http://localhost:${FIXTURE_PORT}/hardening.html" \
     start_kiosk wayland
   wait_until 20 config_error_at_least egress.filter_absent 1
-  wait_until 20 httpd_probe_prefix_at_least csp= 1
   wait_until 20 event_with_reason_at_least nav.blocked egress 4
   check "missing native filter is a config.error" \
     "$(config_error_count egress.filter_absent)" 1
@@ -1094,33 +1096,15 @@ scenario_8() {
     "$([ "$(event_count_with_reason nav.blocked egress)" -ge 4 ] && echo yes || echo no)" yes
   # The counterpart to the healthy arm's check on the same URL: with enforcement
   # gone this GET must land, which is what makes that check falsifiable rather
-  # than a hardcoded 0. It also measures what the CSP belt is actually worth on
-  # this platform -- the design calls the belt a fallback that still blocks
-  # off-list egress when the filter is unavailable.
+  # than a hardcoded 0. The native filter is the ONLY egress block on Linux (the
+  # old CSP belt was deleted: it ran before <head> existed and never took
+  # effect), so egress.filter_absent really does mean nothing is blocked --
+  # operators must alert on it, and the first page load can start before the
+  # filter is ready (the boot-time race reported above).
   local late_gets_degraded
   late_gets_degraded="$(httpd_get_count /off-list-probe-late)"
   check "the same off-list subresource is no longer blocked without the filter" \
     "$([ "$late_gets_degraded" -gt 0 ] && echo yes || echo no)" yes
-  # TRACKED PRODUCT GAP, not an environment limit -- reported every run, does not
-  # gate. The P2-B design's degrade path claims "an off-list fetch() is still
-  # blocked by the belt". Measured: it is not. The check directly above shows the
-  # off-list subresource LOADING once the native filter is gone, so there is no
-  # violation for the page to report and no csp= probe follows. The belt injects
-  # its policy as a <meta http-equiv> from a document-start user script, and a meta
-  # CSP only governs resources fetched after the element is inserted -- by which
-  # point the page's own subresources are already in flight (and re-assigning
-  # .content on an existing meta has no effect at all).
-  # Consequence, and the reason this is a GAP rather than a BLOCKED: when
-  # egress.filter_absent fires, Linux has NO subresource egress enforcement, not a
-  # weaker one. Closing it needs a real mechanism (a response-header rewrite from a
-  # WebKit web-process extension), which is design work rather than a patch. The
-  # residual is written up in README's "Egress: three measured residuals" and in the
-  # P2-B spec; if the belt is ever fixed, turn this back into a `check`.
-  if [ "$(httpd_probe_prefix_count csp=)" -ge 1 ]; then
-    check "CSP belt still blocks off-list egress when the native filter is absent" yes yes
-  else
-    note_known_gap "the CSP belt does not block off-list egress when the native filter is absent: the off-list subresource above LOADED, so no securitypolicyviolation fires and no csp= probe follows. Linux therefore has no subresource egress enforcement at all in the degraded state. See README, 'Egress: three measured residuals'."
-  fi
   check "kiosk-main survives filter degradation" "$(kiosk_alive && echo yes || echo no)" yes
   stop_kiosk
 }
@@ -1503,7 +1487,7 @@ main() {
     5) run_scenario 5 "iframe blocking (main-frame pin)" scenario_5 ;;
     6) run_scenario 6 "profile clear completion" scenario_6 ;;
     7) run_scenario 7 "malformed bootstrap safe boot" scenario_7 ;;
-    8) run_scenario 8 "Linux egress filter and degraded CSP belt" scenario_8 ;;
+    8) run_scenario 8 "Linux egress filter and filter degradation" scenario_8 ;;
     9) run_scenario 9 "attachment download cancellation" scenario_9 ;;
     10) run_scenario 10 "dialogs, chrome, keyboard, and print" scenario_10 ;;
     11) run_scenario 11 "permission default-deny and camera grant" scenario_11 ;;
@@ -1521,7 +1505,7 @@ main() {
       run_scenario 5 "iframe blocking (main-frame pin)" scenario_5
       run_scenario 6 "profile clear completion" scenario_6
       run_scenario 7 "malformed bootstrap safe boot" scenario_7
-      run_scenario 8 "Linux egress filter and degraded CSP belt" scenario_8
+      run_scenario 8 "Linux egress filter and filter degradation" scenario_8
       run_scenario 9 "attachment download cancellation" scenario_9
       run_scenario 10 "dialogs, chrome, keyboard, and print" scenario_10
       run_scenario 11 "permission default-deny and camera grant" scenario_11

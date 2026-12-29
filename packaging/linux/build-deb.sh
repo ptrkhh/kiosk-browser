@@ -37,7 +37,7 @@ install -m 0644 "$STAGE/DEBIAN/control" "$SHLIBDEPS_DIR/debian/control"
   -e "$STAGE/usr/lib/kiosk/kiosk-main" \
   -e "$STAGE/usr/lib/kiosk/kiosk-launcher") > "$STAGE/DEBIAN/substvars"
 (cd "$SHLIBDEPS_DIR" && dpkg-gencontrol -pkiosk -P"$STAGE" \
-  -c"$STAGE/DEBIAN/control" -l"$ROOT/packaging/linux/debian/changelog" \
+  -c"$STAGE/DEBIAN/control" -l"$ROOT/packaging/linux/DEBIAN/changelog" \
   -T"$STAGE/DEBIAN/substvars" -O"$STAGE/DEBIAN/control.generated")
 mv "$STAGE/DEBIAN/control.generated" "$STAGE/DEBIAN/control"
 if grep -q '${shlibs:Depends}' "$STAGE/DEBIAN/control"; then
@@ -46,5 +46,6 @@ if grep -q '${shlibs:Depends}' "$STAGE/DEBIAN/control"; then
 fi
 
 mkdir -p "$(dirname "$OUT")"
-dpkg-deb -b "$STAGE" "$OUT"
+# Without this the installed files belong to whoever built the package.
+dpkg-deb --root-owner-group -b "$STAGE" "$OUT"
 echo "built $OUT"

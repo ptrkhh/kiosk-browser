@@ -80,6 +80,39 @@ pub(crate) fn should_block(
     policy.decision_for(url).block_reason()
 }
 
+/// What a load had put on screen by the time it ended (WebView2's `ContentLoading`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum OnScreen {
+    Page,
+    /// The browser's own "cannot reach this page".
+    ErrorPage,
+}
+
+/// What a load that ended with WebView2's "aborted" code means for the state machine. A tap
+/// on another link, a redirect mid-load and `window.stop()` all end that way, and so does a
+/// connection that really broke; only what reached the screen tells them apart.
+///
+/// `is_latest`: no newer load has started. A load that lost its page to a newer one stays
+/// silent, because the newer one reports for itself. `Source` cannot replace this check: a
+/// page that failed with a 4xx is still `Source` while its error page opens.
+///
+/// `own_page_up`: one of our bundled pages is still on screen, so the load was the kiosk's
+/// own attempt to open the site. It was cancelled before it showed anything (a redirect to a
+/// blocked address, a download), nothing else will report, and the site is not up.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn cancelled_load_outcome(
+    on_screen: Option<OnScreen>,
+    is_latest: bool,
+    own_page_up: bool,
+) -> Option<AppEvent> {
+    match on_screen {
+        None => (is_latest && own_page_up).then_some(AppEvent::NavigationFailed),
+        Some(OnScreen::Page) => is_latest.then_some(AppEvent::NavigationCommitted),
+        Some(OnScreen::ErrorPage) => Some(AppEvent::NavigationFailed),
+    }
+}
+
 /// Installs the outcome handlers on `window`'s live `ICoreWebView2`, forwarding every
 /// resolved REMOTE navigation's outcome through `tx` and (on failure only) a `nav.error`
 /// telemetry event through `telem`. App-origin bundled/asset navigations are filtered
@@ -118,15 +151,22 @@ pub fn install(
 
 #[cfg(windows)]
 mod windows_impl {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::rc::Rc;
 
     use kiosk_core::app::state::Event as AppEvent;
     use tokio::sync::mpsc;
 
+    use super::OnScreen;
     use crate::nav_policy::SharedNavPolicy;
     use crate::telemetry::Telemetry;
+
+    /// One load between its `NavigationStarting` and its `NavigationCompleted`.
+    struct Load {
+        uri: String,
+        on_screen: Option<OnScreen>,
+    }
 
     pub fn install(
         window: &tauri::WebviewWindow,
@@ -137,12 +177,16 @@ mod windows_impl {
     ) {
         let result = window.with_webview(move |platform_webview| unsafe {
             use webview2_com::Microsoft::Web::WebView2::Win32::{
-                ICoreWebView2NavigationCompletedEventArgs, ICoreWebView2NavigationStartingEventArgs,
-                ICoreWebView2NewWindowRequestedEventArgs, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
+                ICoreWebView2, ICoreWebView2ContentLoadingEventArgs,
+                ICoreWebView2NavigationCompletedEventArgs,
+                ICoreWebView2NavigationStartingEventArgs, ICoreWebView2NewWindowRequestedEventArgs,
+                COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+                COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+                COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
             };
             use webview2_com::{
-                NavigationCompletedEventHandler, NavigationStartingEventHandler,
-                NewWindowRequestedEventHandler,
+                ContentLoadingEventHandler, NavigationCompletedEventHandler,
+                NavigationStartingEventHandler, NewWindowRequestedEventHandler,
             };
 
             let controller = platform_webview.controller();
@@ -156,16 +200,20 @@ mod windows_impl {
                 }
             };
 
-            // navId -> uri, populated by NavigationStarting and consumed by
+            // navId -> load, populated by NavigationStarting and consumed by
             // NavigationCompleted. Both handlers run on WebView2's single UI thread, so
             // `Rc<RefCell<..>>` is sufficient (no cross-thread sharing). Created here,
             // inside `with_webview`'s closure body — never captured by the outer `F`, so
             // `F`'s `Send` bound is unaffected.
             // ponytail: an entry leaks only if a NavigationStarting never gets a matching
             // NavigationCompleted; navigations always resolve, so the map stays bounded.
-            let nav_urls: Rc<RefCell<HashMap<u64, String>>> = Rc::new(RefCell::new(HashMap::new()));
+            let loads: Rc<RefCell<HashMap<u64, Load>>> = Rc::new(RefCell::new(HashMap::new()));
+            // The last load that started. Not derived from `loads`: a newer load can complete,
+            // and leave the map, before the one it replaced does.
+            let latest_nav_id = Rc::new(Cell::new(0u64));
 
-            let nav_urls_start = nav_urls.clone();
+            let loads_start = loads.clone();
+            let latest_start = latest_nav_id.clone();
             let policy_start = nav_policy.clone();
             let telem_start = telem.clone();
             let start_handler = NavigationStartingEventHandler::create(Box::new(
@@ -189,18 +237,44 @@ mod windows_impl {
                     if let Some(reason) = super::should_block(&policy_start.load(), &uri, true) {
                         args.SetCancel(true)?;
                         telem_start.nav_blocked(reason.as_str(), &uri);
-                        // No navId->uri insert: a cancelled navigation gets no matching
-                        // NavigationCompleted, so nothing would ever consume this entry.
+                        // A blocked first address is not recorded, so its NavigationCompleted
+                        // is ignored. A blocked redirect keeps the id and the entry of the
+                        // load it belongs to; `cancelled_load_outcome` judges that one.
                         return Ok(());
                     }
 
-                    nav_urls_start.borrow_mut().insert(nav_id, uri);
+                    latest_start.set(nav_id);
+                    let on_screen = None;
+                    loads_start.borrow_mut().insert(nav_id, Load { uri, on_screen });
                     Ok(())
                 },
             ));
             let mut start_token: i64 = 0;
             if let Err(e) = webview2.add_NavigationStarting(&start_handler, &mut start_token) {
                 eprintln!("nav: add_NavigationStarting failed, URLs cannot be correlated: {e}");
+            }
+
+            let loads_content = loads.clone();
+            let content_handler = ContentLoadingEventHandler::create(Box::new(
+                move |_sender, args: Option<ICoreWebView2ContentLoadingEventArgs>| -> windows::core::Result<()> {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut nav_id: u64 = 0;
+                    args.NavigationId(&mut nav_id)?;
+                    let mut is_error_page = windows::core::BOOL(0);
+                    args.IsErrorPage(&mut is_error_page)?;
+                    if let Some(load) = loads_content.borrow_mut().get_mut(&nav_id) {
+                        load.on_screen = Some(if is_error_page.as_bool() {
+                            OnScreen::ErrorPage
+                        } else {
+                            OnScreen::Page
+                        });
+                    }
+                    Ok(())
+                },
+            ));
+            let mut content_token: i64 = 0;
+            if let Err(e) = webview2.add_ContentLoading(&content_handler, &mut content_token) {
+                eprintln!("nav: add_ContentLoading failed, a broken connection may look like a cancelled load: {e}");
             }
 
             // §3.6: a window.open()/target=_blank request must not spawn a second
@@ -228,11 +302,11 @@ mod windows_impl {
 
             let ready_latch = std::sync::atomic::AtomicBool::new(false);
             let completed_handler = NavigationCompletedEventHandler::create(Box::new(
-                move |_sender, args: Option<ICoreWebView2NavigationCompletedEventArgs>| -> windows::core::Result<()> {
+                move |sender: Option<ICoreWebView2>, args: Option<ICoreWebView2NavigationCompletedEventArgs>| -> windows::core::Result<()> {
                     let Some(args) = args else { return Ok(()) };
                     let mut nav_id: u64 = 0;
                     args.NavigationId(&mut nav_id)?;
-                    let uri = nav_urls.borrow_mut().remove(&nav_id);
+                    let load = loads.borrow_mut().remove(&nav_id);
 
                     let mut is_success = windows::core::BOOL(0);
                     args.IsSuccess(&mut is_success)?;
@@ -260,20 +334,46 @@ mod windows_impl {
                     // uncorrelated navId (e.g. the very first boot splash, whose
                     // NavigationStarting fired before this handler was live) is
                     // suppressed — the FSM must never see it.
-                    if !matches!(&uri, Some(u) if super::feeds_fsm(u)) {
+                    let Some(load) = load.filter(|l| super::feeds_fsm(&l.uri)) else {
                         return Ok(());
-                    }
+                    };
 
                     let event = if is_success.as_bool() {
                         AppEvent::NavigationCommitted
                     } else {
                         let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                         args.WebErrorStatus(&mut status)?;
-                        // The numeric code maps to the `COREWEBVIEW2_WEB_ERROR_STATUS_*`
-                        // constants in webview2-com-sys::bindings; good enough for an
-                        // operator grepping Cloud Logging, not worth a friendly-name table.
-                        telem.nav_error(&format!("{status:?}"));
-                        AppEvent::NavigationFailed
+                        // Every cancelled load measured on WebView2 159 reported
+                        // CONNECTION_ABORTED; the docs name OPERATION_CANCELED for it.
+                        let event = if matches!(
+                            status,
+                            COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                                | COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+                        ) {
+                            let own_page_up = match &sender {
+                                Some(webview2) => {
+                                    let mut source = windows::core::PWSTR::null();
+                                    webview2.Source(&mut source)?;
+                                    !super::feeds_fsm(&webview2_com::take_pwstr(source))
+                                }
+                                None => false,
+                            };
+                            super::cancelled_load_outcome(
+                                load.on_screen,
+                                nav_id == latest_nav_id.get(),
+                                own_page_up,
+                            )
+                        } else {
+                            Some(AppEvent::NavigationFailed)
+                        };
+                        let Some(event) = event else { return Ok(()) };
+                        if event == AppEvent::NavigationFailed {
+                            // The numeric code maps to the `COREWEBVIEW2_WEB_ERROR_STATUS_*`
+                            // constants in webview2-com-sys::bindings; good enough for an
+                            // operator grepping Cloud Logging, not worth a friendly-name table.
+                            telem.nav_error(&format!("{status:?}"));
+                        }
+                        event
                     };
                     // `try_send`, never a blocking/async send: this closure runs on
                     // WebView2's own COM callback thread, not a tokio worker — the
@@ -319,11 +419,10 @@ mod windows_impl {
 ///   the filter removed, so "no `nav.error` from the blocked iframe" is equally
 ///   consistent with "the signal fired and was filtered". It is evidence that nothing
 ///   reaches the WebView, not evidence about which frame it would have come from.
-/// * [`is_policy_cancellation`] is therefore currently **defensive, not load-bearing**:
-///   nothing in the smoke suite exercises it. Keep it — a `decide-policy` `ignore()` is
-///   documented to be able to surface as `FrameLoadInterruptedByPolicyChange`, and
-///   P2-B's RESPONSE/download decisions raise that same code from a different cause
-///   (see below) — but do not read a green scenario 5 as proof that it works.
+/// * That measurement covers a navigation blocked at its first address only. A redirect to a
+///   blocked address and a download do raise `load-failed` with
+///   `FrameLoadInterruptedByPolicyChange` (measured on WebKitGTK 2.50.6), so
+///   [`is_policy_cancellation`] is load-bearing for those.
 #[cfg(not(windows))]
 mod linux_impl {
     use std::cell::Cell;
@@ -331,23 +430,25 @@ mod linux_impl {
 
     use kiosk_core::app::state::Event as AppEvent;
     use tokio::sync::mpsc;
-    use webkit2gtk::{LoadEvent, PolicyError, WebViewExt};
+    use webkit2gtk::{LoadEvent, NetworkError, PolicyError, WebViewExt};
 
     use crate::nav_policy::SharedNavPolicy;
     use crate::telemetry::Telemetry;
 
-    /// A `load-failed` raised by our own guard's cancellation. Dropped statelessly: the
-    /// guard already emitted the single `nav.blocked`, matching Windows'
-    /// one-event-per-blocked-navigation.
-    ///
-    /// **Invariant:** this filter assumes exactly one `navigation_handler` is installed
-    /// and that no RESPONSE or download decision is subscribed. P2-B adds both, and they
-    /// raise the same error code from a different cause — P2-B must re-derive this.
+    /// A `load-failed` raised by one of our own decisions: a redirect to a blocked address or
+    /// a download. The guard already logged its one `nav.blocked`. With the site on screen
+    /// nothing else follows; see `own_page_up` below for the other case.
     fn is_policy_cancellation(err: &webkit2gtk::glib::Error) -> bool {
         matches!(
             err.kind::<PolicyError>(),
             Some(PolicyError::FrameLoadInterruptedByPolicyChange)
         )
+    }
+
+    /// A load the browser stopped itself: another link was tapped, the page redirected while
+    /// still loading, or it called `window.stop()`. Not a site failure.
+    fn is_cancelled_load(err: &webkit2gtk::glib::Error) -> bool {
+        matches!(err.kind::<NetworkError>(), Some(NetworkError::Cancelled))
     }
 
     pub fn install(
@@ -403,9 +504,19 @@ mod linux_impl {
             let failed_load = failed.clone();
             let tx_load = tx.clone();
             let telem_load = telem.clone();
-            webview.connect_load_failed(move |_wv, _event, failing_uri, err| {
-                if is_policy_cancellation(err) {
-                    // No AppEvent, no telemetry, no latch change.
+            webview.connect_load_failed(move |wv, _event, failing_uri, err| {
+                // During a load `uri()` is still the page on screen.
+                let own_page_up = !wv.uri().is_some_and(|u| super::feeds_fsm(&u));
+                if is_policy_cancellation(err) && own_page_up && super::feeds_fsm(failing_uri) {
+                    // Same case as `own_page_up` in `cancelled_load_outcome`: home redirects
+                    // to a blocked address or is a download, and nothing else will report.
+                    telem_load.nav_error(&err.to_string());
+                    let _ = tx_load.try_send(AppEvent::NavigationFailed);
+                    return true;
+                }
+                if is_policy_cancellation(err) || is_cancelled_load(err) {
+                    // No AppEvent, no telemetry, no latch change: with the latch untouched, a
+                    // page that is already up still reports its commit on FINISHED.
                     return true;
                 }
                 failed_load.set(true);
@@ -440,6 +551,15 @@ mod linux_impl {
     mod tests {
         use super::*;
 
+        /// Tapping a second link, a redirect mid-load or `window.stop()` all end this way.
+        #[test]
+        fn only_a_cancelled_load_is_a_cancelled_load() {
+            let error = |kind| webkit2gtk::glib::Error::new(kind, "load failed");
+            assert!(is_cancelled_load(&error(NetworkError::Cancelled)));
+            assert!(!is_cancelled_load(&error(NetworkError::Failed)));
+            assert!(!is_cancelled_load(&error(NetworkError::Transport)));
+        }
+
         #[test]
         fn policy_cancellation_error_is_recognized() {
             let err = webkit2gtk::glib::Error::new(
@@ -466,8 +586,9 @@ mod linux_impl {
 
 #[cfg(test)]
 mod tests {
-    use super::{feeds_fsm, should_block, ENFORCE_ALL_FRAMES};
+    use super::{cancelled_load_outcome, feeds_fsm, should_block, OnScreen, ENFORCE_ALL_FRAMES};
     use crate::nav_policy::NavPolicy;
+    use kiosk_core::app::state::Event as AppEvent;
     use kiosk_core::config::schema::Content;
     use kiosk_core::nav::BlockReason;
 
@@ -480,6 +601,44 @@ mod tests {
             },
             home,
         )
+    }
+
+    /// WebView2 reports a cancelled load and a broken connection with the same code; only
+    /// what reached the screen tells them apart.
+    #[test]
+    fn a_cancelled_load_is_a_failure_only_when_the_browsers_error_page_is_up() {
+        for is_latest in [true, false] {
+            assert_eq!(cancelled_load_outcome(None, is_latest, false), None);
+            assert_eq!(
+                cancelled_load_outcome(Some(OnScreen::ErrorPage), is_latest, false),
+                Some(AppEvent::NavigationFailed)
+            );
+        }
+        assert_eq!(
+            cancelled_load_outcome(Some(OnScreen::Page), true, false),
+            Some(AppEvent::NavigationCommitted),
+            "window.stop() on a page that is up: the site is on screen"
+        );
+        assert_eq!(
+            cancelled_load_outcome(Some(OnScreen::Page), false, false),
+            None,
+            "a newer load is replacing it and reports for itself"
+        );
+    }
+
+    /// Home redirects to a blocked address, or is a download: without an event the kiosk
+    /// would believe the site is up and stay on its video, error page or splash for good.
+    #[test]
+    fn a_home_load_that_ends_with_our_own_page_still_up_is_a_failure() {
+        assert_eq!(
+            cancelled_load_outcome(None, true, true),
+            Some(AppEvent::NavigationFailed)
+        );
+        assert_eq!(
+            cancelled_load_outcome(None, false, true),
+            None,
+            "a newer load reports for itself"
+        );
     }
 
     #[test]

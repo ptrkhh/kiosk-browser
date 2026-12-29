@@ -97,17 +97,16 @@ pub fn pinned_key() -> Option<VerifyingKey> {
     kiosk_core::config::signature::pinned_key().ok()
 }
 
-/// Parse `kiosk.ini`, resolve the device id, boot the `ConfigManager` against `data_dir`,
+/// Parse `kiosk.ini`, resolve the device id (`machine_id` when the ini leaves it empty), boot the `ConfigManager` against `data_dir`,
 /// and derive the FSM's starting config + first event.
-pub fn boot(ini_text: &str, data_dir: &Path) -> Result<Booted, ConfigError> {
+pub fn boot(
+    ini_text: &str,
+    data_dir: &Path,
+    machine_id: Option<&str>,
+) -> Result<Booted, ConfigError> {
     let bootstrap = BootstrapConfig::parse(ini_text)?;
-    // ponytail: no platform machine-id reader is wired yet (Windows MachineGuid etc. is the
-    // kiosk-main platform task's job, per kiosk-core's identity module docs) — pass `None`
-    // and let `[kiosk] device_id` be the only source for now. A build with neither fails
-    // closed here (a kiosk with no identity cannot be told apart in telemetry) rather than
-    // guessing one; add the platform source as the second argument when that task lands.
     let device_id =
-        kiosk_core::identity::effective_device_id(bootstrap.device_id.as_deref(), None)?;
+        kiosk_core::identity::effective_device_id(bootstrap.device_id.as_deref(), machine_id)?;
     let store = ConfigStore::new(data_dir);
     let key = pinned_key();
     let (manager, applied) = ConfigManager::boot(bootstrap, device_id, store, key);
@@ -159,7 +158,7 @@ pub fn load(ini_path: &Path, data_dir: &Path, machine_id: Option<&str>) -> BootO
     let loaded = std::fs::read_to_string(ini_path)
         .map_err(|e| format!("kiosk-main: cannot read {} ({e})", ini_path.display()))
         .and_then(|text| {
-            boot(&text, data_dir).map_err(|e| {
+            boot(&text, data_dir, machine_id).map_err(|e| {
                 format!(
                     "kiosk-main: {} is not a valid kiosk.ini: {e}",
                     ini_path.display()
@@ -242,7 +241,7 @@ fn safe_boot(data_dir: &Path, machine_id: Option<&str>) -> Booted {
     let ini = format!(
         "[kiosk]\nconfig_url = https://invalid/\ndevice_id = {device_id}\nsite = safe\nproject_id = safe\ncredential = missing\n\n[bootstrap]\nurl = {APP_SAFE_URL}\n"
     );
-    boot(&ini, data_dir).expect("built-in safe config is valid")
+    boot(&ini, data_dir, None).expect("built-in safe config is valid")
 }
 
 const APP_SAFE_URL: &str = "http://tauri.localhost/safe.html";
@@ -309,17 +308,26 @@ mod tests {
     fn boot_with_no_store_uses_bootstrap_and_emits_config_applied() {
         let dir = tempfile::tempdir().unwrap();
         // A genuinely minimal-but-valid kiosk.ini: BootstrapConfig::parse requires
-        // kiosk.config_url/site/project_id/credential and bootstrap.url. `device_id` is set
-        // explicitly since no platform machine-id reader exists yet (see `boot`'s comment).
+        // kiosk.config_url/site/project_id/credential and bootstrap.url.
         let ini = "[kiosk]\nconfig_url = https://cfg.test/c.json\n\
                    device_id = test-device\nsite = s\nproject_id = p\n\
                    credential = cred.json\n\n\
                    [bootstrap]\nurl = https://site.test/\n";
-        let booted = boot(ini, dir.path()).expect("boot ok");
+        let booted = boot(ini, dir.path(), None).expect("boot ok");
         match booted.first_event {
             AppEvent::ConfigApplied { url } => assert_eq!(url, "https://site.test/"),
             other => panic!("expected ConfigApplied, got {other:?}"),
         }
+    }
+
+    /// Both shipped sample configs leave `device_id` empty.
+    #[test]
+    fn an_empty_device_id_falls_back_to_the_machine_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let ini = valid_ini().replace("device_id = test-device", "device_id =");
+        let booted = boot(&ini, dir.path(), Some("machine-1")).expect("boot ok");
+        assert_eq!(booted.manager.device_id(), "machine-1");
+        assert!(boot(&ini, dir.path(), None).is_err(), "no id at all");
     }
 
     #[test]

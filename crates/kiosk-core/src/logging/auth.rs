@@ -14,7 +14,8 @@
 //! 2. **`iat`/`exp` come from the trusted clock, never `Utc::now()`.** A kiosk
 //!    with a dead CMOS battery has a local clock that is years wrong; a JWT
 //!    signed with it is rejected by Google with an opaque `invalid_grant`. If
-//!    trusted time is not yet established we return [`AuthError::NoTrustedTime`]
+//!    trusted time is not yet established we ask the token endpoint for its `Date`,
+//!    and if that brings none we return [`AuthError::NoTrustedTime`]
 //!    rather than signing with a clock we know may be wrong - a clean, named
 //!    failure the caller can retry, instead of an undiagnosable 400 forever.
 
@@ -253,7 +254,10 @@ impl TokenSource {
     /// Returns a [`Secret`]: the caller must say `.expose()` to get the bearer
     /// string, so it cannot be logged by accident.
     pub fn token(&mut self) -> Result<Secret, AuthError> {
-        let now = self.clock.trusted_utc().ok_or(AuthError::NoTrustedTime)?;
+        let now = match self.clock.trusted_utc() {
+            Some(now) => now,
+            None => self.learn_time()?,
+        };
 
         if let Some(cached) = &self.cached {
             if now + Duration::seconds(REFRESH_MARGIN_SECONDS) < cached.expires_at {
@@ -265,6 +269,18 @@ impl TokenSource {
         let value = fresh.value.clone();
         self.cached = Some(fresh);
         Ok(value)
+    }
+
+    /// Sets a fresh clock from the token endpoint's `Date`, with an empty request: the
+    /// launcher asks no other server, so waiting for a `Date` from elsewhere never ends.
+    fn learn_time(&self) -> Result<DateTime<Utc>, AuthError> {
+        let response = self
+            .transport
+            .post(&self.service_account.token_uri, &[], "")?;
+        if let Some(date) = response.header("Date") {
+            let _ = self.clock.observe_http_date(date);
+        }
+        self.clock.trusted_utc().ok_or(AuthError::NoTrustedTime)
     }
 
     fn mint(&self, now: DateTime<Utc>) -> Result<CachedToken, AuthError> {
@@ -596,7 +612,28 @@ mod tests {
         // A fresh clock has never seen an HTTP Date.
         let mut ts = TokenSource::new(sa(), t.clone(), TrustedClock::new());
         assert!(matches!(ts.token(), Err(AuthError::NoTrustedTime)));
-        assert_eq!(t.call_count(), 0, "must not even try to mint");
+        for (_, body) in t.requests.lock().unwrap().iter() {
+            assert!(body.is_empty(), "must not even try to mint: {body}");
+        }
+    }
+
+    /// The launcher has no other source of time: without this it never uploads a log.
+    #[test]
+    fn a_fresh_clock_is_set_from_the_token_endpoint_before_signing() {
+        let t = FakeTransport::with(vec![
+            Ok(HttpResponse {
+                status: 400,
+                headers: vec![("Date".into(), "Sun, 12 Jul 2026 08:30:00 GMT".into())],
+                body: String::new(),
+            }),
+            FakeTransport::ok_token(SECRET_TOKEN, 3600),
+        ]);
+        let mut ts = TokenSource::new(sa(), t.clone(), TrustedClock::new());
+        assert_eq!(ts.token().expect("mints").expose(), SECRET_TOKEN);
+        assert_eq!(t.requests.lock().unwrap()[0].1, "", "no login in the first");
+        let iat = DateTime::<Utc>::from_timestamp(decode_claims(&t.assertion(1)).iat, 0).unwrap();
+        assert_eq!(iat.to_rfc3339(), "2026-07-12T08:30:00+00:00");
+        assert_eq!(t.call_count(), 2);
     }
 
     #[test]

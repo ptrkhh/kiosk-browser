@@ -11,6 +11,7 @@ mod clock;
 pub mod credential_acl;
 pub mod job;
 pub mod loop_;
+mod machine_id;
 pub mod pipe;
 pub mod sink;
 mod spawn;

@@ -91,8 +91,6 @@ pub enum AppState {
 pub enum Event {
     /// Config loaded/applied; the effective home url to navigate to.
     ConfigApplied { url: String },
-    /// No cached config and no network (spec §3.3: "no cached config + no network").
-    ConfigUnavailable,
     /// The prober flipped (P1-C only fires this on a real, already-damped flip).
     LinkChanged(Link),
     /// The webview successfully loaded the current target.
@@ -153,6 +151,9 @@ pub struct Machine {
     /// The last-applied home url — the single source of truth for re-navigation after any
     /// detour through Offline / idle-reset. `None` until the first `ConfigApplied`.
     home: Option<String>,
+    /// An idle reset fired while the site was off screen, so its profile clear has not run.
+    /// Every path back to `home` runs it first.
+    clear_owed: bool,
 }
 
 impl Machine {
@@ -163,6 +164,7 @@ impl Machine {
             state: AppState::Boot,
             cfg,
             home: None,
+            clear_owed: false,
         }
     }
 
@@ -183,9 +185,9 @@ impl Machine {
         match (&self.state, event) {
             // Rule 1 (+ its natural extensions): config resolved while we are NOT already
             // showing the site → navigate there. `Boot`/`ConfigLoad` are the first-config
-            // paths; `Offline` is the recovery path (the no-config boot of rule 2, or a
-            // refetch after going Offline) — without it a kiosk that booted with no config
-            // would be stuck on the video forever. (`Online + ConfigApplied` is the next
+            // paths; `Offline` is the recovery path: the driver re-sends `ConfigApplied` after
+            // every config check, and without this arm one failed load would leave the kiosk
+            // on the video for as long as the link stays up. (`Online + ConfigApplied` is the next
             // arm: it navigates only when the url actually changed.)
             (Boot | ConfigLoad | Offline, ConfigApplied { url }) => self.go_online(url),
 
@@ -206,17 +208,13 @@ impl Machine {
                 }
             }
 
-            // Rule 2: no cached config + no network → offline video, and keep probing.
-            (Boot | ConfigLoad, ConfigUnavailable) => self.go_offline(),
-
             // Rule 3: the prober flips offline while showing the site → offline video.
             (Online { .. }, LinkChanged(Link::Offline)) => self.go_offline(),
 
             // Rule 4: the prober flips online while offline → re-navigate the remembered
-            // home. If we never had config (reached Offline via rule 2, `home` is None),
-            // there is nothing to navigate to yet: stay Offline and wait for the pending
-            // fetch to deliver `ConfigApplied`, which recovers via the arm above. That is a
-            // waiting kiosk, not a stuck one.
+            // home. `home` is always `Some` here (Offline is only reachable once config was
+            // applied), but the machine stays total: no home → stay Offline and wait for the
+            // next `ConfigApplied`, which recovers via the arm above.
             (Offline, LinkChanged(Link::Online)) => match self.home.clone() {
                 Some(url) => self.go_online(url),
                 None => Vec::new(),
@@ -247,6 +245,13 @@ impl Machine {
             // `NavigationCommitted`/`NavigationFailed` (retry-as-effect, see the module docs).
             // `home` is always `Some` here — ErrorPage is only reachable from `Online`, which
             // requires config — but the machine stays total: no home → nothing to navigate.
+            // A clear owed from a missed idle reset runs first; the retry follows it.
+            (ErrorPage { attempts }, CountdownExpired) if self.clear_owed => {
+                let next = ErrorPage {
+                    attempts: *attempts,
+                };
+                self.clear_then(next)
+            }
             (ErrorPage { .. }, CountdownExpired) => match self.home.clone() {
                 Some(url) => vec![Effect::Navigate(url)],
                 None => Vec::new(),
@@ -255,8 +260,11 @@ impl Machine {
             // Rule 7 (retry succeeded): the retry navigation committed → back to `Online`. Set
             // the state DIRECTLY (not via `go_online`) with NO effect: the webview already
             // navigated on `CountdownExpired` and has now committed, so emitting another
-            // `Navigate` would loop it. `home` is the committed url by construction.
+            // `Navigate` would loop it. `home` is the committed url by construction. Exception:
+            // the idle timer fired while this retry was loading, so it committed over the old
+            // session; `go_online` takes it down again and runs the owed clear.
             (ErrorPage { .. }, NavigationCommitted) => match self.home.clone() {
+                Some(url) if self.clear_owed => self.go_online(url),
                 Some(url) => {
                     self.state = Online { url };
                     Vec::new()
@@ -288,20 +296,22 @@ impl Machine {
 
             // Rule 9 (idle reset, THE PRIVACY GATE, spec §3.5): the idle timer fired while
             // Online and clear_data_on_reset is set → clear the FULL profile and GATE re-display
-            // behind `Clearing` until the async clear reports back via `ProfileCleared`. We emit
-            // ONLY `ClearProfile` here — NO `Navigate`. Emitting a navigate now would display the
+            // behind `Clearing` until the async clear reports back via `ProfileCleared`. There is
+            // NO `Navigate` home here. Emitting one now would display the
             // fresh home over un-cleared session data, the exact leak §3.5 exists to prevent; the
             // re-navigation is deferred to the `ProfileCleared` arm below. `home` is always `Some`
             // (Online implies config applied), but the machine stays total: no home → no-op.
             (Online { .. }, IdleExpired) if self.cfg.idle_clear => match self.home.clone() {
-                Some(url) => {
-                    self.state = Clearing {
-                        next: Box::new(Online { url }),
-                    };
-                    vec![Effect::ClearProfile { full: true }]
-                }
+                Some(url) => self.clear_then(Online { url }),
                 None => Vec::new(),
             },
+
+            // Rule 9 (idle reset while the site is off screen): keep the video or error page up,
+            // but owe the clear. Dropping it would bring home back with the old login.
+            (Offline | ErrorPage { .. }, IdleExpired) => {
+                self.clear_owed = self.cfg.idle_clear;
+                Vec::new()
+            }
 
             // Rule 9 (idle reset, no-clear path): the idle timer fired while Online and
             // clear_data_on_reset is NOT set → just reload home fresh, no clear, no gating.
@@ -313,15 +323,19 @@ impl Machine {
             // Rule 9 (clear completed): the async profile clear reported back → release the gate
             // and resume into the target `next` recorded when we entered `Clearing`. Clone the
             // boxed target into a local FIRST to release the borrow into `self.state`, then honor
-            // it: an `Online` target navigates home NOW (over the freshly cleared profile); any
-            // other target is set without effect (unreachable in T3, keeps the machine total).
+            // it: an `Online` target navigates home NOW (over the freshly cleared profile), and
+            // an `ErrorPage` target runs the retry that was held back for the clear.
             (Clearing { next }, ProfileCleared) => {
                 let resume = (**next).clone();
                 match resume {
                     Online { url } => self.go_online(url),
                     other => {
                         self.state = other;
-                        Vec::new()
+                        self.home
+                            .clone()
+                            .map(Effect::Navigate)
+                            .into_iter()
+                            .collect()
                     }
                 }
             }
@@ -341,10 +355,24 @@ impl Machine {
     /// The single writer of `home` and the single entry into `Online`, so the invariant
     /// "`Online.url` is always the current `home`" holds by construction — that one source
     /// of truth is what lets rule 4 re-navigate home after any detour through Offline.
+    /// An owed profile clear runs first and gates the navigate behind `Clearing`.
     fn go_online(&mut self, url: String) -> Vec<Effect> {
         self.home = Some(url.clone());
+        if self.clear_owed {
+            return self.clear_then(AppState::Online { url });
+        }
         self.state = AppState::Online { url: url.clone() };
         vec![Effect::Navigate(url)]
+    }
+
+    /// Clear the profile, then resume into `next` on `ProfileCleared`. The splash goes first:
+    /// a page still open during the clear could write its state back afterwards.
+    fn clear_then(&mut self, next: AppState) -> Vec<Effect> {
+        self.clear_owed = false;
+        self.state = AppState::Clearing {
+            next: Box::new(next),
+        };
+        vec![Effect::ShowSplash, Effect::ClearProfile { full: true }]
     }
 
     /// Transition to [`AppState::Offline`], emitting the offline-video effect. `home` is
@@ -361,6 +389,9 @@ mod tests {
 
     const HOME: &str = "https://home.example/kiosk";
     const HOME2: &str = "https://home.example/other";
+
+    /// The splash goes up before the clear: a page still on screen can write its state back.
+    const CLEAR: [Effect; 2] = [Effect::ShowSplash, Effect::ClearProfile { full: true }];
 
     fn cfg(fallback: Fallback) -> MachineConfig {
         MachineConfig {
@@ -417,17 +448,6 @@ mod tests {
                 url: HOME.to_string()
             }
         );
-    }
-
-    // Rule 2 — Boot + ConfigUnavailable → Offline + ShowVideo.
-    #[test]
-    fn boot_config_unavailable_shows_video_and_goes_offline() {
-        let mut m = Machine::new(cfg(Fallback::Video));
-
-        let fx = m.on(Event::ConfigUnavailable);
-
-        assert_eq!(fx, vec![Effect::ShowVideo]);
-        assert_eq!(m.state(), &AppState::Offline);
     }
 
     // Rule 3 — Online + LinkChanged(Offline) → Offline + ShowVideo.
@@ -533,40 +553,6 @@ mod tests {
             fx.is_empty(),
             "a LinkChanged(Online) while already Online must be a no-op"
         );
-        assert_eq!(
-            m.state(),
-            &AppState::Online {
-                url: HOME.to_string()
-            }
-        );
-    }
-
-    // Design-critical recovery: the no-config boot path (rule 2 → Offline with home=None)
-    // must be recoverable. Without an Offline+ConfigApplied arm the kiosk is stuck on the
-    // offline video forever — the exact failure the "carry the url" decision guards against.
-    #[test]
-    fn offline_without_config_recovers_when_config_arrives() {
-        let mut m = Machine::new(cfg(Fallback::Video));
-        m.on(Event::ConfigUnavailable);
-        assert_eq!(
-            m.state(),
-            &AppState::Offline,
-            "premise: offline, no home yet"
-        );
-
-        // Link returns before config: nothing to navigate to yet, must not crash or guess.
-        let early = m.on(Event::LinkChanged(Link::Online));
-        assert!(
-            early.is_empty(),
-            "no remembered home yet -> wait for config, do not navigate"
-        );
-        assert_eq!(m.state(), &AppState::Offline);
-
-        // Config finally arrives -> online.
-        let fx = m.on(Event::ConfigApplied {
-            url: HOME.to_string(),
-        });
-        assert_eq!(fx, vec![Effect::Navigate(HOME.to_string())]);
         assert_eq!(
             m.state(),
             &AppState::Online {
@@ -862,8 +848,8 @@ mod tests {
 
         assert_eq!(
             fx,
-            vec![Effect::ClearProfile { full: true }],
-            "idle reset with clear must emit ONLY the full profile clear"
+            CLEAR.to_vec(),
+            "idle reset with clear takes the old page down (splash), then clears"
         );
         assert!(
             !fx.iter().any(|e| matches!(e, Effect::Navigate(_))),
@@ -1052,6 +1038,111 @@ mod tests {
                 url: HOME.to_string()
             },
             "ProfileCleared while not Clearing must not change state"
+        );
+    }
+
+    // One failed load with a healthy network: only the re-sent config brings the site back.
+    #[test]
+    fn a_resent_config_brings_the_site_back_from_the_video() {
+        let mut m = online(Fallback::Video);
+        m.on(Event::NavigationFailed);
+
+        assert!(m.on(Event::LinkChanged(Link::Offline)).is_empty());
+        assert_eq!(
+            m.on(home_applied()),
+            vec![Effect::Navigate(HOME.to_string())]
+        );
+    }
+
+    // ---- An idle reset that lands off the site is owed, not dropped ----
+
+    fn home_applied() -> Event {
+        Event::ConfigApplied {
+            url: HOME.to_string(),
+        }
+    }
+
+    #[test]
+    fn an_idle_reset_missed_while_offline_clears_before_home_returns() {
+        for way_back in [Event::LinkChanged(Link::Online), home_applied()] {
+            let mut m = online(Fallback::Video);
+            m.on(Event::NavigationFailed);
+            assert_eq!(m.state(), &AppState::Offline, "premise: on the video");
+            assert!(m.on(Event::IdleExpired).is_empty(), "nothing to show yet");
+
+            assert_eq!(m.on(way_back.clone()), CLEAR, "{way_back:?}");
+            assert_eq!(
+                m.on(Event::ProfileCleared),
+                vec![Effect::Navigate(HOME.to_string())]
+            );
+
+            // Paid once: the next detour goes straight home.
+            m.on(Event::LinkChanged(Link::Offline));
+            assert_eq!(
+                m.on(way_back),
+                vec![Effect::Navigate(HOME.to_string())],
+                "the clear must not repeat"
+            );
+        }
+    }
+
+    #[test]
+    fn an_idle_reset_missed_on_the_error_page_clears_before_the_retry() {
+        let mut m = online(Fallback::ErrorPage);
+        m.on(Event::NavigationFailed);
+        m.on(Event::NavigationFailed);
+        assert_eq!(m.state(), &AppState::ErrorPage { attempts: 2 }, "premise");
+        assert!(m.on(Event::IdleExpired).is_empty());
+
+        assert_eq!(m.on(Event::CountdownExpired), CLEAR);
+        assert_eq!(
+            m.on(Event::ProfileCleared),
+            vec![Effect::Navigate(HOME.to_string())]
+        );
+        assert_eq!(
+            m.state(),
+            &AppState::ErrorPage { attempts: 2 },
+            "the retry count survives the clear"
+        );
+    }
+
+    // The retry was already loading when the idle timer fired, so home commits with the old
+    // session: it must come down again and the clear must run.
+    #[test]
+    fn an_idle_reset_during_a_retry_clears_when_that_retry_commits() {
+        let mut m = online(Fallback::ErrorPage);
+        m.on(Event::NavigationFailed);
+        m.on(Event::CountdownExpired);
+        m.on(Event::IdleExpired);
+
+        assert_eq!(m.on(Event::NavigationCommitted), CLEAR);
+        assert_eq!(
+            m.on(Event::ProfileCleared),
+            vec![Effect::Navigate(HOME.to_string())]
+        );
+        assert!(matches!(m.state(), AppState::Online { .. }));
+    }
+
+    #[test]
+    fn a_missed_idle_reset_survives_error_page_to_offline() {
+        let mut m = online(Fallback::ErrorPage);
+        m.on(Event::NavigationFailed);
+        m.on(Event::IdleExpired);
+        m.on(Event::LinkChanged(Link::Offline));
+
+        assert_eq!(m.on(Event::LinkChanged(Link::Online)), CLEAR);
+    }
+
+    #[test]
+    fn no_clear_is_owed_when_clear_data_on_reset_is_off() {
+        let mut m = Machine::new(cfg_no_clear(Fallback::Video));
+        m.on(home_applied());
+        m.on(Event::LinkChanged(Link::Offline));
+        m.on(Event::IdleExpired);
+
+        assert_eq!(
+            m.on(Event::LinkChanged(Link::Online)),
+            vec![Effect::Navigate(HOME.to_string())]
         );
     }
 }

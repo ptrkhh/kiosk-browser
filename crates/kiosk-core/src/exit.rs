@@ -34,10 +34,13 @@ pub enum Gate {
 
 impl Lockout {
     /// Whether a PIN attempt is allowed right now (`now` = unix seconds, injected for
-    /// deterministic tests).
+    /// deterministic tests). A block further away than the longest wait we ever set means
+    /// the clock was reset to an old date since, so it is ignored.
     pub fn check(&self, now: i64) -> Gate {
         match self.blocked_until {
-            Some(until) if now < until => Gate::Blocked { until },
+            Some(until) if now < until && until.saturating_sub(now) <= BACKOFF_CAP_S => {
+                Gate::Blocked { until }
+            }
             _ => Gate::Allowed,
         }
     }
@@ -69,6 +72,17 @@ impl Lockout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dead clock battery sends the date back years, and the saved block with it.
+    #[test]
+    fn a_block_from_a_clock_that_was_reset_does_not_lock_staff_out() {
+        let mut l = Lockout::default();
+        for _ in 0..20 {
+            l.record_failure(1_800_000_000);
+        }
+        assert!(matches!(l.check(1_800_000_000), Gate::Blocked { .. }));
+        assert!(matches!(l.check(0), Gate::Allowed));
+    }
     // A real argon2id PHC hash of the PIN "1234" (generated once with the argon2 crate;
     // pasted as a literal so the test needs no RNG at run time).
     // Generated via `cargo run -p kiosk-core --example gen_phc` (scratch binary, deleted

@@ -96,9 +96,15 @@ Capture package and image state:
 
 Verify the local durable record before sign-off:
 
-    find /var/lib/kiosk/spool -name '*.jsonl' -type f -exec grep -H -E 'egress\.(filter_absent|csp_absent)' {} + && exit 1 || true
+    find /var/lib/kiosk/spool -name '*.jsonl' -type f -exec grep -H -E 'egress\.filter_absent' {} + && exit 1 || true
     systemctl status kiosk.service --no-pager
     journalctl -u kiosk.service -b --no-pager | tail -50
+
+The native WebKit content filter is the only egress block on Linux (there is no
+CSP belt — it ran before `<head>` existed and never took effect). An
+`egress.filter_absent` line in the log means nothing is blocked, so operators
+must alert on it. The first page load can also start before the filter is
+ready, so boot-time subresources may leak once.
 
 H5 remains a real-device 72-hour offline-video soak. The CI harness is not a
 substitute for hardware visual and compositor checks.

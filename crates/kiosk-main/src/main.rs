@@ -39,7 +39,7 @@ use kiosk_core::net::reach::resolve_probe_url;
 use nav_policy::{NavPolicy, SharedNavPolicy};
 use sysinfo::{Disks, System};
 use tauri::{AppHandle, Manager};
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, watch, Notify};
 use tokio_util::sync::CancellationToken;
 
 const WINDOW_LABEL: &str = "kiosk";
@@ -55,15 +55,34 @@ const APP_ORIGIN: &str = if cfg!(windows) {
     "tauri://localhost"
 };
 
-const ASSET_ORIGIN: &str = if cfg!(windows) {
-    "http://kioskasset.localhost"
-} else {
-    "kioskasset://localhost"
-};
-
 /// Generous relative to the event rate (one per probe flip / config poll / navigation);
 /// sized so a burst never makes `try_send` the reason an `AppEvent` is dropped.
 const EVENT_CHANNEL_CAPACITY: usize = 64;
+
+/// The state machine's queue, with the boot event already in it. No other task can get in
+/// front: a config check that finishes first would have its new address replaced by the
+/// stored one, and an idle reset that arrives first would be dropped.
+fn event_channel(first: AppEvent) -> (mpsc::Sender<AppEvent>, mpsc::Receiver<AppEvent>) {
+    let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+    tx.try_send(first).expect("a new queue has room");
+    (tx, rx)
+}
+
+#[cfg(test)]
+mod event_channel_tests {
+    use super::*;
+
+    #[test]
+    fn the_boot_event_is_ahead_of_anything_a_task_sends() {
+        let boot = AppEvent::ConfigApplied {
+            url: "https://home.test/".into(),
+        };
+        let (tx, mut rx) = event_channel(boot.clone());
+        tx.try_send(AppEvent::IdleExpired).unwrap();
+        assert_eq!(rx.try_recv(), Ok(boot));
+        assert_eq!(rx.try_recv(), Ok(AppEvent::IdleExpired));
+    }
+}
 
 fn bundled_url(page: &str) -> String {
     format!("{APP_ORIGIN}/{page}")
@@ -582,13 +601,25 @@ fn install_panic_hook_file_only(data_dir: PathBuf) {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default_hook(info);
-        let path = data_dir.join("crash-panic.txt");
-        if let Ok(mut f) = std::fs::File::create(&path) {
-            use std::io::Write;
-            let _ = writeln!(f, "{info}");
-            let _ = f.sync_all();
-        }
+        write_crash_breadcrumb(&data_dir, info);
     }));
+}
+
+/// Best-effort durable breadcrumb for the launcher (P1-E) to attach to
+/// watchdog.restart. No allocation-heavy / re-entrant work — a panic in
+/// this hook must not cascade into a second panic. `File::create`
+/// truncates: on a second panic (or a panic on another thread racing
+/// this one) the file is silently overwritten, so it only ever holds
+/// the MOST RECENT panic, not a history. That's fine for the launcher's
+/// use case (attach the breadcrumb to the restart it's currently
+/// handling) but means two panics in quick succession without an
+/// intervening restart lose the first message.
+fn write_crash_breadcrumb(data_dir: &Path, info: &std::panic::PanicHookInfo) {
+    if let Ok(mut f) = std::fs::File::create(data_dir.join("crash-panic.txt")) {
+        use std::io::Write;
+        let _ = writeln!(f, "{info}"); // message + location
+        let _ = f.sync_all();
+    }
 }
 
 /// Best-effort crash telemetry (spec TEL-10, brief step 4).
@@ -618,24 +649,53 @@ fn install_panic_hook(telem: telemetry::Telemetry, data_dir: PathBuf) {
     std::panic::set_hook(Box::new(move |info| {
         default_hook(info);
         telem.panic(&info.to_string());
-
-        // Best-effort durable breadcrumb for the launcher (P1-E) to attach to
-        // watchdog.restart. No allocation-heavy / re-entrant work — a panic in
-        // this hook must not cascade into a second panic. `File::create`
-        // truncates: on a second panic (or a panic on another thread racing
-        // this one) the file is silently overwritten, so it only ever holds
-        // the MOST RECENT panic, not a history. That's fine for the launcher's
-        // use case (attach the breadcrumb to the restart it's currently
-        // handling) but means two panics in quick succession without an
-        // intervening restart lose the first message.
-        let path = data_dir.join("crash-panic.txt");
-        if let Ok(mut f) = std::fs::File::create(&path) {
-            use std::io::Write;
-            let _ = writeln!(f, "{info}"); // message + location (Display of PanicHookInfo)
-            let _ = f.sync_all(); // fsync the file
-        }
+        write_crash_breadcrumb(&data_dir, info);
     }));
 }
+
+/// The error page's retry timer. Arming it cancels the previous one: a timer left over from
+/// an earlier visit to that page would otherwise fire the first retry too early.
+#[derive(Clone, Default)]
+struct Countdown(Option<tokio::task::AbortHandle>);
+
+impl Countdown {
+    /// `ShowErrorPage`'s retry countdown is FSM-driven, not JS-driven (the bundled
+    /// error page is static): a one-shot timer here re-injects `CountdownExpired`,
+    /// cancel-aware so it never outlives shutdown.
+    fn arm(&mut self, seconds: u64, tx: mpsc::Sender<AppEvent>, cancel: CancellationToken) {
+        if let Some(previous) = self.0.take() {
+            previous.abort();
+        }
+        let timer = tokio::spawn(async move {
+            tokio::select! {
+                _ = cancel.cancelled() => {}
+                _ = tokio::time::sleep(Duration::from_secs(seconds)) => {
+                    let _ = tx.send(AppEvent::CountdownExpired).await;
+                }
+            }
+        });
+        self.0 = Some(timer.abort_handle());
+    }
+}
+
+#[cfg(test)]
+mod countdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn arming_again_cancels_the_previous_timer() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut countdown = Countdown::default();
+        countdown.arm(1, tx.clone(), CancellationToken::new());
+        countdown.arm(60, tx, CancellationToken::new());
+        let early = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+        assert!(early.is_err(), "the old timer still fired: {early:?}");
+    }
+}
+
+/// How long a profile clear waits for the splash to replace the page on screen. Bounded: a
+/// late clear is better than none.
+const SPLASH_WAIT: Duration = Duration::from_secs(2);
 
 /// Drives the FSM's effects into the live webview (spec §Architecture actor-spine).
 /// The `Effect` → page decision itself is `effect::page_for` (pure, host-tested); this
@@ -647,6 +707,9 @@ struct TauriSink {
     refetch: Arc<Notify>,
     telem: telemetry::Telemetry,
     cancel: CancellationToken,
+    countdown: Countdown,
+    /// Whether the splash is the page on screen, from the webview's page-load events.
+    splash_on_screen: watch::Receiver<bool>,
 }
 
 impl TauriSink {
@@ -664,22 +727,6 @@ impl TauriSink {
             Err(e) => eprintln!("TauriSink: {url:?} is not a valid URL: {e}"),
         }
     }
-
-    /// `ShowErrorPage`'s retry countdown is FSM-driven, not JS-driven (the bundled
-    /// error page is static): a one-shot timer here re-injects `CountdownExpired`,
-    /// cancel-aware so it never outlives shutdown.
-    fn arm_countdown(&self, retry_after_seconds: u64) {
-        let tx = self.tx.clone();
-        let cancel = self.cancel.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = cancel.cancelled() => {}
-                _ = tokio::time::sleep(Duration::from_secs(retry_after_seconds)) => {
-                    let _ = tx.send(AppEvent::CountdownExpired).await;
-                }
-            }
-        });
-    }
 }
 
 impl EffectSink for TauriSink {
@@ -693,7 +740,8 @@ impl EffectSink for TauriSink {
                     retry_after_seconds,
                 } => {
                     self.navigate(&bundled_url("error.html"));
-                    self.arm_countdown(retry_after_seconds);
+                    self.countdown
+                        .arm(retry_after_seconds, self.tx.clone(), self.cancel.clone());
                 }
             }
             return;
@@ -714,7 +762,14 @@ impl EffectSink for TauriSink {
                     let _ = self.tx.try_send(AppEvent::ProfileCleared);
                     return;
                 };
-                clear::clear(&window, self.tx.clone(), self.telem.clone());
+                // The FSM sends `ShowSplash` right before this effect. Clear only once the
+                // splash has replaced the old page, which could write its data back.
+                let mut splash = self.splash_on_screen.clone();
+                let (tx, telem) = (self.tx.clone(), self.telem.clone());
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(SPLASH_WAIT, splash.wait_for(|on| *on)).await;
+                    clear::clear(&window, tx, telem);
+                });
             }
             other => unreachable!(
                 "effect::page_for only returns None for RefetchConfig/ClearProfile, got {other:?}"
@@ -808,7 +863,8 @@ async fn main() {
     // re-reads config.
     let health_sample_s = booted.manager.current().logging.health_sample_s;
     let max_webview_mem_mb = booted.manager.current().maintenance.max_webview_mem_mb;
-    let logging_level = booted.manager.current().logging.level.clone();
+    let logging = booted.manager.current().logging.clone();
+    let logging_level = logging.level.clone();
     // P1-D2c Task 4: same "read once, next-restart to change" convention as the
     // three fields above — remote `input.exit_gesture` wins over bootstrap
     // `[exit_gesture]` (cfg-12), resolved once here via `gesture::effective_gesture`
@@ -818,6 +874,10 @@ async fn main() {
         booted.manager.current().input.exit_gesture.as_ref(),
         bootstrap.exit_gesture.as_ref(),
     );
+    // The PIN itself IS live: `fetch::run` swaps it on every config apply.
+    let exit_pin: pinpad::SharedPin = Arc::new(ArcSwap::from_pointee(
+        exit_gesture.as_ref().map(|g| g.pin_hash.clone()),
+    ));
     let credential_path = config_dir.join(&bootstrap.credential);
     // SEC-09 reload gate: fetch::run re-checks the DACL on its own poll cadence
     // and needs its own copy — `credential_path` itself moves into the
@@ -849,7 +909,7 @@ async fn main() {
     // Date-header bootstrap.
     let clock = TrustedClock::new();
 
-    let (tx, rx) = mpsc::channel::<AppEvent>(EVENT_CHANNEL_CAPACITY);
+    let (tx, rx) = event_channel(first_event);
     // `refetch` carries `Effect::RefetchConfig` (TauriSink `notify_one`) → `fetch::run`'s
     // immediate poll. I1: in D2a that effect only ever comes from FSM rule 10
     // `(Offline, Reconnected)`, and nothing emits `Reconnected` (the probe emits only
@@ -948,6 +1008,7 @@ async fn main() {
                 app_version,
                 revision,
                 &telemetry_data_dir,
+                &logging,
             ) {
                 Ok((telem, logger, log_rx)) => {
                     let _ = handle_tx.send(Some(telem));
@@ -998,6 +1059,7 @@ async fn main() {
             policy_updates_fetch,
             credential_path_for_reload,
             credential_violation_tx,
+            exit_pin.clone(),
         ));
         tokio::spawn(probe::run(
             prober,
@@ -1122,10 +1184,7 @@ async fn main() {
     // bound at the top of `main` was already moved into the telemetry thread's
     // closure above. `PinPadState::new` seeds the authoritative in-memory lockout
     // from disk once, here at startup.
-    let pinpad_state = pinpad::PinPadState::new(
-        exit_gesture.as_ref().map(|g| g.pin_hash.clone()),
-        resolve_data_dir(),
-    );
+    let pinpad_state = pinpad::PinPadState::new(exit_pin, resolve_data_dir());
 
     tauri::Builder::default()
         .manage(pinpad_state)
@@ -1144,20 +1203,12 @@ async fn main() {
         // Linux/WebKitGTK serves the same scheme at its literal custom-scheme origin →
         // `kioskasset://localhost/kiosk-offline.mp4`. `offline.html` picks the mp4 URL by
         // `location.protocol` (page-local JS, no serve-time templating).
-        .register_uri_scheme_protocol("kioskasset", move |_ctx, _req| {
-            let mp4 = config_dir.join("kiosk-offline.mp4");
-            match std::fs::read(&mp4) {
-                Ok(bytes) => tauri::http::Response::builder()
-                    .header(tauri::http::header::CONTENT_TYPE, "video/mp4")
-                    .body(bytes)
-                    .expect("static video/mp4 response builds"),
-                // Absent/unreadable → 404; offline.html's arch-09 handlers degrade to
-                // the black splash rather than hanging.
-                Err(_) => tauri::http::Response::builder()
-                    .status(tauri::http::StatusCode::NOT_FOUND)
-                    .body(Vec::new())
-                    .expect("static 404 response builds"),
-            }
+        .register_uri_scheme_protocol("kioskasset", move |_ctx, req| {
+            let range = req.headers().get(tauri::http::header::RANGE);
+            media::offline_video(
+                &config_dir.join("kiosk-offline.mp4"),
+                range.and_then(|r| r.to_str().ok()),
+            )
         })
         .setup(move |app| {
             let mut builder = tauri::WebviewWindowBuilder::new(
@@ -1185,15 +1236,23 @@ async fn main() {
                 builder.decorations(false).always_on_top(true).focused(true)
             };
             // P1-D2b Task 6: the ONE `initialization_script` call for this webview
-            // (a second call elsewhere would clobber this one — see
-            // `nav_policy::csp_policy`'s doc comment on why CSP is NOT injected here,
-            // and `inject`'s module doc on why this is build-time-only, next-restart
-            // to change).
+            // (a second call elsewhere would clobber this one — see `inject`'s module
+            // doc on why this is build-time-only, next-restart to change).
             builder = builder.initialization_script(inject::build_injection(
                 display.cursor_autohide_seconds,
                 allow_text_selection,
                 cfg!(target_os = "linux"),
             ));
+
+            // `Started` is reported once the new page has replaced the old one (WebKit's
+            // `Committed`, WebView2's `ContentLoading`), which is what the clear waits for.
+            let (splash_tx, splash_on_screen) = watch::channel(false);
+            let splash_url = bundled_url("splash.html");
+            builder = builder.on_page_load(move |_window, page| {
+                if page.event() == tauri::webview::PageLoadEvent::Started {
+                    splash_tx.send_replace(page.url().as_str() == splash_url);
+                }
+            });
 
             // Linux nav guard (P2-A): wry already installs the `decide-policy` handler this drives
             // (`wry-0.55.1/src/webkitgtk/mod.rs:547-576`) — NavigationAction only, every frame,
@@ -1309,8 +1368,6 @@ async fn main() {
                 nav_policy_setup.clone(),
                 policy_updates_rx_setup,
                 data_dir_setup,
-                APP_ORIGIN,
-                ASSET_ORIGIN,
             );
             hardening::apply(
                 &window,
@@ -1345,6 +1402,8 @@ async fn main() {
                 refetch: refetch_setup.clone(),
                 telem: telem_setup.clone(),
                 cancel: cancel_setup.clone(),
+                countdown: Countdown::default(),
+                splash_on_screen,
             };
             // SEC-09 Critical 2 fix: the ONE `EffectSink` `driver::run` ever dispatches
             // through — see `latch_handle()`'s use below at the credential-violation
@@ -1395,9 +1454,9 @@ async fn main() {
                 // machine's rules (state.rs rule 9): Online + idle_clear clears the
                 // profile first and re-navigates only after `ProfileCleared` (the
                 // privacy gate), Online without idle_clear reloads home, and any other
-                // state (Offline, ErrorPage, Clearing) is a no-op — a 04:00 reload must
-                // not replace the offline video with a doomed remote load, nor paint
-                // home over an in-progress clear. `--safe` never spawns this (same
+                // state shows nothing new (Offline and ErrorPage only remember the clear) —
+                // a 04:00 reload must not replace the offline video with a doomed remote
+                // load, nor paint home over an in-progress clear. `--safe` never spawns this (same
                 // `if safe {} else {}` split as the FSM driver above).
                 let tx_reload = tx_setup.clone();
                 let maint_telem = telem_setup.clone();
@@ -1451,11 +1510,6 @@ async fn main() {
                     Box::new(latched_sink),
                     cancel_setup.clone(),
                 ));
-
-                let tx_first = tx_setup.clone();
-                tokio::spawn(async move {
-                    let _ = tx_first.send(first_event).await;
-                });
             }
 
             Ok(())

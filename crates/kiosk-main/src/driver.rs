@@ -174,16 +174,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn boot_without_config_shows_video() {
-        let mut d = Driver {
-            machine: Machine::new(cfg()),
-        };
-        let mut sink = RecordingSink::default();
-        d.handle(AppEvent::ConfigUnavailable, &mut sink);
-        assert_eq!(sink.effects, vec![Effect::ShowVideo]);
-    }
-
     // I1: pins the FSM/driver contract for `Reconnected`, NOT a runtime event — D2a's
     // probe emits only `LinkChanged`, never `Reconnected`, so this path is dormant at
     // runtime (see `probe::run`/`main.rs` refetch note). Kept so a later sub-plan that

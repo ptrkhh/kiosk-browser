@@ -16,13 +16,18 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use arc_swap::ArcSwap;
 use kiosk_core::exit::{Gate, Lockout};
 use serde::Serialize;
 
 pub const LOCKOUT_FILE: &str = "exit-lockout.json";
+
+/// The exit PIN hash of the config in use; `fetch::run` stores a new one on every apply, so a
+/// changed PIN works, and the old one stops, without a restart.
+pub type SharedPin = Arc<ArcSwap<Option<String>>>;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "result")]
@@ -38,7 +43,7 @@ pub struct PinPadState {
     /// `None` when the gesture is disabled (cfg-12) — Task 4 never navigates to the
     /// pad in that case, but the command below does not trust that and refuses on
     /// its own (no-fail-open: a missing/empty hash must never grant a no-PIN exit).
-    pub pin_hash: Option<String>,
+    pub pin_hash: SharedPin,
     pub data_dir: PathBuf,
     /// The AUTHORITATIVE lockout for this process run, seeded from disk once at
     /// construction. Every invoke adjudicates against this in-memory value (not a
@@ -49,13 +54,41 @@ pub struct PinPadState {
 impl PinPadState {
     /// Build the managed state, seeding the in-memory lockout from disk ONCE
     /// (missing/corrupt → default, per [`load_lockout`]).
-    pub fn new(pin_hash: Option<String>, data_dir: PathBuf) -> Self {
+    pub fn new(pin_hash: SharedPin, data_dir: PathBuf) -> Self {
         let lockout = load_lockout(&data_dir);
         Self {
             pin_hash,
             data_dir,
             lockout: Mutex::new(lockout),
         }
+    }
+
+    /// One PIN attempt against the live hash and the in-memory lockout, then persisted.
+    fn attempt(&self, pin: &str, now: i64) -> PinResult {
+        // No-fail-open (cfg-12): a missing effective pin_hash must never grant a
+        // no-PIN exit, defensively, even though Task 4 never opens the pad in that case.
+        let pin_hash = self.pin_hash.load();
+        let Some(phc) = pin_hash.as_deref() else {
+            return PinResult::Rejected;
+        };
+
+        // Lock the AUTHORITATIVE in-memory lockout for the whole adjudicate+persist —
+        // this both serializes concurrent invokes and keeps disk out of the decision.
+        // A poisoned mutex (a prior invoke panicked mid-critical-section) must never
+        // fail-open into unlimited attempts, so recover the inner value and keep going.
+        let mut lockout = self
+            .lockout
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let result = adjudicate(&mut lockout, pin, phc, now);
+
+        // Best-effort persist for cross-restart durability only; in-memory `lockout` is
+        // authoritative within this run, so a failed write does NOT roll back the
+        // counter we just advanced (that's the SEC-05 erosion this design closes).
+        if let Err(e) = save_lockout(&self.data_dir, &lockout) {
+            eprintln!("pinpad: failed to persist lockout: {e}");
+        }
+        result
     }
 }
 
@@ -126,29 +159,7 @@ fn now_unix() -> i64 {
 /// `adjudicate` — the two `verify_pin`s are never called interchangeably.
 #[tauri::command]
 pub fn verify_pin(pin: String, state: tauri::State<PinPadState>) -> PinResult {
-    // No-fail-open (cfg-12): a missing effective pin_hash must never grant a
-    // no-PIN exit, defensively, even though Task 4 never opens the pad in that case.
-    let Some(phc) = state.pin_hash.as_deref() else {
-        return PinResult::Rejected;
-    };
-
-    // Lock the AUTHORITATIVE in-memory lockout for the whole adjudicate+persist —
-    // this both serializes concurrent invokes and keeps disk out of the decision.
-    // A poisoned mutex (a prior invoke panicked mid-critical-section) must never
-    // fail-open into unlimited attempts, so recover the inner value and keep going.
-    let mut lockout = state
-        .lockout
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let now = now_unix();
-    let result = adjudicate(&mut lockout, &pin, phc, now);
-
-    // Best-effort persist for cross-restart durability only; in-memory `lockout` is
-    // authoritative within this run, so a failed write does NOT roll back the
-    // counter we just advanced (that's the SEC-05 erosion this design closes).
-    if let Err(e) = save_lockout(&state.data_dir, &lockout) {
-        eprintln!("pinpad: failed to persist lockout: {e}");
-    }
+    let result = state.attempt(&pin, now_unix());
 
     // Exit AFTER the persist above: the success-reset lockout should be durable on
     // disk before the process that reset it goes away (spec exit-code-86 + SEC-05).
@@ -197,6 +208,24 @@ mod tests {
             ),
             "a correct PIN during lockout is still blocked"
         );
+    }
+
+    /// A PIN changed by a config update must work at once, and the old one must stop.
+    #[test]
+    fn a_new_pin_replaces_the_old_one_without_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let pin: SharedPin = Default::default();
+        let state = PinPadState::new(pin.clone(), dir.path().to_path_buf());
+        assert!(
+            matches!(state.attempt("1234", 0), PinResult::Rejected),
+            "no PIN configured must never grant an exit"
+        );
+
+        pin.store(std::sync::Arc::new(Some(PHC_1234.to_string())));
+        assert!(matches!(state.attempt("1234", 0), PinResult::Ok));
+
+        pin.store(std::sync::Arc::new(Some("$argon2id$other".to_string())));
+        assert!(matches!(state.attempt("1234", 0), PinResult::Rejected));
     }
 
     #[test]

@@ -26,7 +26,8 @@ pub fn on_outcome(prober: &mut Prober, outcome: ProbeOutcome) -> Option<AppEvent
 
 /// GETs `url` once. Any client-build or send failure collapses to an unreachable
 /// outcome — the caller (the damped `Prober`) only needs "reachable or not", never why.
-pub async fn probe_once(url: &str) -> ProbeOutcome {
+/// `any_answer`: an HTTP error status proves the network works too (see [`run`]).
+pub async fn probe_once(url: &str, any_answer: bool) -> ProbeOutcome {
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(10))
@@ -44,7 +45,7 @@ pub async fn probe_once(url: &str) -> ProbeOutcome {
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_string);
                 ProbeOutcome {
-                    reachable: resp.status().is_success(),
+                    reachable: any_answer || resp.status().is_success(),
                     date_header,
                 }
             }
@@ -81,13 +82,17 @@ pub async fn run(
     telem: crate::telemetry::Telemetry,
     cancel: CancellationToken,
 ) {
+    // `resolve_probe_url` swapped the public default for a private home's own origin. Its `/`
+    // may well answer 401 or 404; with no captive portal to rule out there, any answer means
+    // online. A check url the operator chose must still succeed.
+    let any_answer = probe_url != network.connectivity_check_url;
     loop {
         let wait = prober.interval(&network);
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = tokio::time::sleep(wait) => {}
         }
-        if let Some(ev) = on_outcome(&mut prober, probe_once(&probe_url).await) {
+        if let Some(ev) = on_outcome(&mut prober, probe_once(&probe_url, any_answer).await) {
             match ev {
                 AppEvent::LinkChanged(Link::Online) => telem.net_online(),
                 AppEvent::LinkChanged(Link::Offline) => telem.net_offline(),
@@ -102,6 +107,26 @@ pub async fn run(
 mod tests {
     use super::*;
     use kiosk_core::logging::time::TrustedClock;
+
+    /// `/` on an intranet host often answers 401 or 404: the network is fine, and a kiosk
+    /// that thinks otherwise never leaves the offline video by itself.
+    #[tokio::test]
+    async fn an_error_status_counts_as_online_only_when_any_answer_does() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = stream.read(&mut [0; 1024]).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        assert!(probe_once(&url, true).await.reachable);
+        assert!(!probe_once(&url, false).await.reachable);
+        assert!(!probe_once("http://127.0.0.1:1/", true).await.reachable);
+    }
 
     fn outcome(ok: bool) -> ProbeOutcome {
         ProbeOutcome {

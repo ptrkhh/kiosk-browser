@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::credential_acl;
 use crate::nav_policy::{NavPolicy, SharedNavPolicy};
+use crate::pinpad::SharedPin;
 
 /// The result of one fetch-and-apply attempt.
 #[derive(Debug)]
@@ -28,6 +29,8 @@ pub enum FetchOutcome {
         revision: Option<i64>,
         warnings: Vec<String>,
     },
+    /// The server still has the config already in use.
+    Unchanged,
     Rejected(String),
     Unreachable,
 }
@@ -36,34 +39,53 @@ pub enum FetchOutcome {
 /// is host-tested directly against a real `ConfigManager` (no fake needed — kiosk-core's own
 /// `apply_fetched` already has full coverage; this just checks the mapping).
 ///
-/// `Err(())` (timeout / transport error, cfg-10) is `Unreachable`, never a rejection — the
-/// prober owns connectivity, not this task (see `run`'s doc comment).
-pub fn apply(manager: &mut ConfigManager, body: Result<Vec<u8>, ()>) -> FetchOutcome {
+/// A failed download passes through as [`fetch_bytes`] classified it.
+pub fn apply(manager: &mut ConfigManager, body: Result<Vec<u8>, FetchOutcome>) -> FetchOutcome {
     match body {
-        Err(()) => FetchOutcome::Unreachable,
+        Err(failure) => failure,
         Ok(bytes) => match manager.apply_fetched(&bytes) {
-            Ok(applied) => FetchOutcome::Applied {
+            Ok(Some(applied)) => FetchOutcome::Applied {
                 home_url: manager.home_url(),
                 revision: applied.revision,
                 warnings: applied.warnings,
             },
+            Ok(None) => FetchOutcome::Unchanged,
             Err(e) => FetchOutcome::Rejected(e.to_string()),
         },
     }
 }
 
-/// Fetches the config body over HTTP. Any failure (DNS, connect, timeout, non-2xx handled by
-/// `apply_fetched`'s own parsing) maps to `Err(())` — the caller only distinguishes
-/// "unreachable" from "got bytes", never why.
-pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, ()> {
+/// Fetches the config body over HTTP. A transport failure (DNS, connect, timeout, cfg-10) is
+/// `Unreachable`: the prober owns connectivity, not this task. A server that answers with an
+/// error status is `Rejected` with that status, so the log names it instead of bad JSON.
+pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, FetchOutcome> {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(10)) // cfg-10
         .build()
-        .map_err(|_| ())?;
-    let resp = client.get(url).send().await.map_err(|_| ())?;
-    let bytes = resp.bytes().await.map_err(|_| ())?;
+        .map_err(|_| FetchOutcome::Unreachable)?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| FetchOutcome::Unreachable)?;
+    if !resp.status().is_success() {
+        return Err(FetchOutcome::Rejected(format!(
+            "config server answered HTTP {}",
+            resp.status().as_u16()
+        )));
+    }
+    let bytes = resp.bytes().await.map_err(|_| FetchOutcome::Unreachable)?;
     Ok(bytes.to_vec())
+}
+
+/// The exit PIN hash of the config in use (`None`: no exit gesture configured).
+fn live_pin(manager: &ConfigManager) -> Option<String> {
+    crate::gesture::effective_gesture(
+        manager.current().input.exit_gesture.as_ref(),
+        manager.bootstrap().exit_gesture.as_ref(),
+    )
+    .map(|g| g.pin_hash)
 }
 
 /// SEC-09 reload-gate decision. `[kiosk] allow_insecure_credential_permissions` skips it,
@@ -76,11 +98,11 @@ fn reload_gate_violated(bootstrap: &BootstrapConfig, credential_path: &Path) -> 
 }
 
 /// Poll every `poll_s`, or immediately when `Effect::RefetchConfig` pinged `refetch`.
-/// Emits `AppEvent::ConfigApplied{url}` AT LEVEL on every successful apply — re-sent every
-/// poll, even when the url is unchanged; the FSM handles a repeated or changed url naturally.
-/// `Unreachable` is silently ignored: the prober (not this task) owns connectivity signaling.
-// Two params over clippy's 7-arg threshold: the live nav policy (pre-existing) plus the
-// SEC-09 reload gate's credential path/violation channel. A struct wrapper would obscure
+/// Emits `AppEvent::ConfigApplied{url}` AT LEVEL after every check, whatever its result: it is
+/// the only thing that brings the site back after a failed load on a healthy network, and it
+/// re-delivers a url the FSM dropped mid-retry. The FSM absorbs the repeats while `Online`.
+// Over clippy's 7-arg threshold: the live nav policy and exit PIN plus the SEC-09 reload
+// gate's credential path/violation channel. A struct wrapper would obscure
 // the call site for what is still a flat, one-purpose parameter list.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
@@ -95,6 +117,7 @@ pub async fn run(
     policy_updates: std::sync::mpsc::Sender<Arc<NavPolicy>>,
     credential_path: PathBuf,
     credential_violation_tx: mpsc::Sender<String>,
+    exit_pin: SharedPin,
 ) {
     let mut interval = tokio::time::interval(Duration::from_secs(poll_s.max(1)));
     loop {
@@ -132,11 +155,14 @@ pub async fn run(
                 ));
                 nav_policy.store(policy.clone());
                 let _ = policy_updates.send(policy);
-                let _ = tx.send(AppEvent::ConfigApplied { url: home_url }).await;
+                exit_pin.store(Arc::new(live_pin(&manager)));
             }
             FetchOutcome::Rejected(reason) => telem.config_error(&reason),
-            FetchOutcome::Unreachable => { /* prober owns connectivity; no event */ }
+            // The prober owns connectivity; nothing to report for either.
+            FetchOutcome::Unchanged | FetchOutcome::Unreachable => {}
         }
+        let url = manager.home_url();
+        let _ = tx.send(AppEvent::ConfigApplied { url }).await;
     }
 }
 
@@ -146,8 +172,7 @@ mod tests {
 
     /// The only ini fixture that `BootstrapConfig::parse` actually accepts: the four
     /// `[kiosk]` fields it requires (`config_url`, `site`, `project_id`, `credential`) plus
-    /// `[bootstrap] url`, plus an explicit `device_id` (no platform machine-id reader exists
-    /// yet — see `boot.rs`). The brief's own fixture (`[bootstrap]\nconfig_url=...\n
+    /// `[bootstrap] url`, plus an explicit `device_id`. The brief's own fixture (`[bootstrap]\nconfig_url=...\n
     /// bootstrap_url=...`) does not parse; this is Task 2's verified-working one.
     const VALID_INI: &str = "[kiosk]\n\
         config_url = https://cfg.test/c.json\n\
@@ -160,7 +185,7 @@ mod tests {
         url = https://site.test/\n";
 
     fn manager() -> ConfigManager {
-        crate::boot::boot(VALID_INI, tempfile::tempdir().unwrap().path())
+        crate::boot::boot(VALID_INI, tempfile::tempdir().unwrap().path(), None)
             .unwrap()
             .manager
     }
@@ -177,7 +202,7 @@ mod tests {
             "credential = cred.json\n",
             "credential = cred.json\nallow_insecure_credential_permissions = true\n",
         );
-        let bypassed = crate::boot::boot(&ini, tempfile::tempdir().unwrap().path())
+        let bypassed = crate::boot::boot(&ini, tempfile::tempdir().unwrap().path(), None)
             .unwrap()
             .manager;
         assert!(!reload_gate_violated(bypassed.bootstrap(), missing));
@@ -186,7 +211,10 @@ mod tests {
     #[test]
     fn a_transport_error_is_unreachable_not_a_rejection() {
         let mut m = manager();
-        assert!(matches!(apply(&mut m, Err(())), FetchOutcome::Unreachable));
+        assert!(matches!(
+            apply(&mut m, Err(FetchOutcome::Unreachable)),
+            FetchOutcome::Unreachable
+        ));
     }
 
     #[test]
@@ -196,5 +224,88 @@ mod tests {
             FetchOutcome::Rejected(_) => {}
             other => panic!("expected Rejected, got {other:?}"),
         }
+    }
+
+    /// Answers every request with `response` until the test's runtime drops it.
+    async fn serve(response: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/c.json", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = stream.read(&mut [0; 1024]).await;
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        url
+    }
+
+    /// The state machine leaves the offline video only when it hears `ConfigApplied` again,
+    /// so a check that failed, for any reason, must send it too.
+    #[tokio::test]
+    async fn every_check_resends_the_home_url_whatever_its_result() {
+        let garbage =
+            serve("HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\noops").await;
+        let refused = "http://127.0.0.1:1/c.json".to_string();
+        for url in [garbage, refused] {
+            let (tx, mut rx) = mpsc::channel(8);
+            let cancel = CancellationToken::new();
+            let credential = tempfile::NamedTempFile::new().unwrap();
+            let policy = NavPolicy::from_config(&Default::default(), "https://site.test/");
+            tokio::spawn(run(
+                manager(),
+                url.clone(),
+                1,
+                tx,
+                crate::telemetry::Telemetry::disabled(),
+                Arc::new(Notify::new()),
+                cancel.clone(),
+                Arc::new(arc_swap::ArcSwap::from_pointee(policy)),
+                std::sync::mpsc::channel().0,
+                credential.path().to_path_buf(),
+                mpsc::channel(1).0,
+                Default::default(),
+            ));
+            for check in 0..2 {
+                let event = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                    .await
+                    .unwrap_or_else(|_| panic!("{url}: check {check} sent nothing"));
+                assert_eq!(
+                    event,
+                    Some(AppEvent::ConfigApplied {
+                        url: "https://site.test/".to_string()
+                    })
+                );
+            }
+            cancel.cancel();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_http_error_status_is_reported_not_parsed_as_config() {
+        let url =
+            serve("HTTP/1.1 403 Forbidden\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+                .await;
+        match fetch_bytes(&url).await {
+            Err(FetchOutcome::Rejected(reason)) => assert!(reason.contains("403"), "{reason}"),
+            other => panic!("expected a rejection naming the status, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_live_pin_follows_the_config_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(kiosk_core::config::store::LAST_GOOD_FILE),
+            r#"{"revision":1,"input":{"exit_gesture":{"taps":5,"region":"top-left","pin_hash":"new-hash"}}}"#,
+        )
+        .unwrap();
+        let ini = format!("{VALID_INI}\n[exit_gesture]\npin_hash = ini-hash\n");
+        let with_remote = crate::boot::boot(&ini, dir.path(), None).unwrap().manager;
+        assert_eq!(live_pin(&with_remote).as_deref(), Some("new-hash"));
+
+        let empty = tempfile::tempdir().unwrap();
+        let ini_only = crate::boot::boot(&ini, empty.path(), None).unwrap().manager;
+        assert_eq!(live_pin(&ini_only).as_deref(), Some("ini-hash"));
     }
 }

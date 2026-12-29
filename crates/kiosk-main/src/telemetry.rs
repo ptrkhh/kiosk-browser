@@ -62,7 +62,7 @@ fn severity_rank(severity: Severity) -> u8 {
 }
 
 fn configured_severity(level: &str) -> Severity {
-    match level {
+    match level.to_ascii_lowercase().as_str() {
         "debug" => Severity::Debug,
         "warning" => Severity::Warning,
         "error" => Severity::Error,
@@ -248,6 +248,8 @@ impl Telemetry {
 ///   at boot (see `boot.rs`) / `ConfigManager::device_id()`. Reading the raw
 ///   optional field here would silently stamp an empty device id on exactly
 ///   the devices that rely on auto-resolution.
+// Same call as `spool_boot_config_error`'s below: one production caller, distinct inputs.
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     bootstrap: &BootstrapConfig,
     credential_path: &Path,
@@ -256,6 +258,7 @@ pub fn build(
     app_version: String,
     revision: Option<i64>,
     data_dir: &Path,
+    logging: &Logging,
 ) -> Result<(Telemetry, Logger, Receiver<LogReq>), Box<dyn std::error::Error>> {
     let credential_json = std::fs::read_to_string(credential_path)?;
     let service_account = ServiceAccount::from_json(&credential_json)?;
@@ -264,15 +267,8 @@ pub fn build(
     let token_source = TokenSource::new(service_account, transport.clone(), clock.clone());
     let client = GclClient::new(token_source, transport, clock.clone());
 
-    // Spec defaults (schema.rs pins `spool_max_mb == 50`, `spool_reserve_high_mb
-    // == 10`, `url_detail == Path`) until the first remote config is fetched and
-    // its `[logging]` block can be threaded through here. Both the spool config
-    // and `url_detail` are single-sourced from this one `Logging` via kiosk-core's
-    // own `SpoolConfig::from_logging`, so a spec-default change tracks
-    // automatically and nothing is re-derived (the layering rule: config logic
-    // lives in kiosk-core, not here). Task 6 replaces `Logging::default()` with
-    // the fetched config's `[logging]`.
-    let logging = Logging::default();
+    // `logging` is the config in use at boot; like the other boot-time settings, a later
+    // change to the spool sizes or `url_detail` takes effect on the next restart.
     // Spec arch-01: kiosk-main owns the `main` spool partition, never the bare
     // `<data>/spool` root — the launcher's `drain_orphan` renames exactly
     // `<data>/spool/main` aside when this process dies, so the two must agree
@@ -281,7 +277,7 @@ pub fn build(
     // mirrors kiosk-launcher's `LAUNCHER_PARTITION` in `sink.rs`.
     let spool = Spool::open(
         &data_dir.join("spool").join("main"),
-        SpoolConfig::from_logging(&logging),
+        SpoolConfig::from_logging(logging),
     )?;
     let limiter = RateLimiter::new(clock.clone());
 
@@ -732,6 +728,13 @@ mod tests {
         let req = rx.try_recv().expect("warning must remain admitted");
         assert_eq!(req.event, LogEvent::NavError);
         assert!(rx.try_recv().is_err(), "info must be dropped at the facade");
+    }
+
+    /// `validate` accepts any case, so the logger has to as well.
+    #[test]
+    fn the_level_is_read_in_any_case() {
+        assert_eq!(configured_severity("WARNING"), Severity::Warning);
+        assert_eq!(configured_severity("Critical"), Severity::Critical);
     }
 
     #[test]
