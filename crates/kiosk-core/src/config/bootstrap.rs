@@ -1,10 +1,10 @@
-//! `kiosk.ini` — the local, per-device bootstrap config written at install time
-//! (spec §5.1). This is the only config that exists before any network fetch.
+//! `kiosk.ini` — the per-device config written at install time (spec §5.1). Only
+//! `[bootstrap] url` is required.
 
 use crate::error::{ConfigError, FieldError};
 
-/// Bootstrap exit gesture, used before the first remote fetch (spec cfg-12).
-/// If absent here AND in remote config, the exit gesture is DISABLED.
+/// The staff exit (spec cfg-12). `input.exit_gesture` in `kiosk-config.json` wins over it;
+/// absent in both, the exit gesture is DISABLED.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BootstrapExitGesture {
     pub pin_hash: String,
@@ -14,20 +14,21 @@ pub struct BootstrapExitGesture {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BootstrapConfig {
-    pub config_url: String,
     /// `None` when the ini value is empty → caller resolves the machine id.
     pub device_id: Option<String>,
     pub site: String,
     /// `None` when empty → falls back to `site` (spec §6 TEL-04).
     pub region: Option<String>,
-    pub project_id: String,
-    pub credential: String,
+    /// The Google Cloud project; `None` means the one in the key file.
+    pub project_id: Option<String>,
+    /// The Google key's file name, next to `kiosk.ini`. Without it logs stay on the device.
+    pub credential: Option<String>,
     pub startup_grace_s: u64,
     pub healthy_run_s: u64,
     /// MVP-only escape hatch for devices that do not preserve the credential DACL.
-    /// Secure default: false. NEVER settable from remote config.
+    /// Secure default: false.
     pub allow_insecure_credential_permissions: bool,
-    /// `[bootstrap] url` — the home URL until/unless remote config supplies `content.url`.
+    /// `[bootstrap] url` — the home URL unless `kiosk-config.json` has a `content.url`.
     pub bootstrap_url: String,
     pub exit_gesture: Option<BootstrapExitGesture>,
 }
@@ -41,7 +42,7 @@ pub struct BootstrapConfig {
 /// A `;`/`#` opens a comment ONLY at the start of the value or when preceded by
 /// whitespace. One embedded mid-token is literal content — otherwise a URL
 /// fragment (`https://app.example.com/#/kiosk`) would be silently truncated, and
-/// `config_url`/`bootstrap_url` are exactly the values this parser exists to read.
+/// `bootstrap_url` is exactly the value this parser exists to read.
 fn clean(raw: &str) -> String {
     // Start-of-value behaves like "preceded by whitespace".
     let mut prev_is_ws = true;
@@ -99,11 +100,6 @@ impl BootstrapConfig {
         let k = ini.section(Some("kiosk"));
         let get = |key: &str| k.and_then(|s| s.get(key));
 
-        let config_url = required(get("config_url"), "kiosk.config_url", &mut errors);
-        let site = required(get("site"), "kiosk.site", &mut errors);
-        let project_id = required(get("project_id"), "kiosk.project_id", &mut errors);
-        let credential = required(get("credential"), "kiosk.credential", &mut errors);
-
         let startup_grace_s = number(
             get("startup_grace_s"),
             "kiosk.startup_grace_s",
@@ -156,12 +152,11 @@ impl BootstrapConfig {
         }
 
         Ok(BootstrapConfig {
-            config_url: config_url.expect("checked above"),
             device_id: optional(get("device_id")),
-            site: site.expect("checked above"),
+            site: optional(get("site")).unwrap_or_else(|| "kiosk".to_string()),
             region: optional(get("region")),
-            project_id: project_id.expect("checked above"),
-            credential: credential.expect("checked above"),
+            project_id: optional(get("project_id")),
+            credential: optional(get("credential")),
             startup_grace_s,
             healthy_run_s,
             allow_insecure_credential_permissions,
@@ -198,16 +193,12 @@ region   = top-left
     #[test]
     fn parses_full_ini_and_strips_inline_comments() {
         let c = BootstrapConfig::parse(FULL).expect("must parse");
-        assert_eq!(
-            c.config_url,
-            "https://storage.googleapis.com/kiosk/devices/lobby-01.json"
-        );
         // Empty value with a trailing comment must be None, NOT the comment text.
         assert_eq!(c.device_id, None);
         assert_eq!(c.region, None);
         assert_eq!(c.site, "jakarta-hq");
-        assert_eq!(c.project_id, "my-gcp-project");
-        assert_eq!(c.credential, "kiosk-credential.json");
+        assert_eq!(c.project_id.as_deref(), Some("my-gcp-project"));
+        assert_eq!(c.credential.as_deref(), Some("kiosk-credential.json"));
         assert_eq!(c.startup_grace_s, 90);
         assert_eq!(c.healthy_run_s, 120);
         // Trailing comment must not leak into the URL.
@@ -256,19 +247,19 @@ url = https://app.example.com/
     }
 
     #[test]
-    fn missing_required_fields_are_reported_together() {
-        let ini = "[bootstrap]\nurl = https://app.example.com/\n";
-        let err = BootstrapConfig::parse(ini).expect_err("must reject");
-        match err {
-            ConfigError::Invalid { errors } => {
-                let fields: Vec<&str> = errors.iter().map(|e| e.field.as_str()).collect();
-                assert!(fields.contains(&"kiosk.config_url"), "got {fields:?}");
-                assert!(fields.contains(&"kiosk.site"), "got {fields:?}");
-                assert!(fields.contains(&"kiosk.project_id"), "got {fields:?}");
-                assert!(fields.contains(&"kiosk.credential"), "got {fields:?}");
-            }
-            other => panic!("expected Invalid, got {other:?}"),
-        }
+    fn only_the_url_is_required() {
+        let c = BootstrapConfig::parse("[bootstrap]\nurl = https://a.test/\n").unwrap();
+        assert_eq!(c.bootstrap_url, "https://a.test/");
+        assert_eq!(c.site, "kiosk");
+        assert_eq!(c.project_id, None);
+        assert_eq!(c.credential, None);
+    }
+
+    /// Kiosks set up before 0.2.0 still have the address of their online settings.
+    #[test]
+    fn an_old_ini_still_loads() {
+        assert!(FULL.contains("config_url"));
+        assert!(BootstrapConfig::parse(FULL).is_ok());
     }
 
     #[test]
@@ -309,28 +300,25 @@ url = https://app.example.com/
         }
     }
 
-    /// A minimal-but-valid ini parameterized on the two URL-typed fields.
-    fn ini_with_urls(config_url: &str, bootstrap_url: &str) -> String {
-        format!(
-            "[kiosk]\nconfig_url = {config_url}\nsite = s\nproject_id = p\ncredential = c.json\n\n[bootstrap]\nurl = {bootstrap_url}\n"
-        )
+    fn url_in_ini(value: &str) -> String {
+        let ini = format!("[bootstrap]\nurl = {value}\n");
+        BootstrapConfig::parse(&ini).unwrap().bootstrap_url
     }
 
     #[test]
     fn url_fragment_is_not_mistaken_for_an_inline_comment() {
-        // No comment anywhere on either line: a `#` with no preceding whitespace is
+        // No comment anywhere on the line: a `#` with no preceding whitespace is
         // literal value content and must survive verbatim (SPA hash routes).
-        let ini = ini_with_urls("https://e/c.json#v2", "https://app.example.com/#/kiosk");
-        let c = BootstrapConfig::parse(&ini).expect("must parse");
-        assert_eq!(c.config_url, "https://e/c.json#v2");
-        assert_eq!(c.bootstrap_url, "https://app.example.com/#/kiosk");
+        let url = "https://app.example.com/#/kiosk";
+        assert_eq!(url_in_ini(url), url);
     }
 
     #[test]
     fn whitespace_preceded_comment_after_a_url_is_still_stripped() {
-        let ini = ini_with_urls("https://e/c.json", "https://app.example.com/k   ; home url");
-        let c = BootstrapConfig::parse(&ini).expect("must parse");
-        assert_eq!(c.bootstrap_url, "https://app.example.com/k");
+        assert_eq!(
+            url_in_ini("https://app.example.com/k   ; home url"),
+            "https://app.example.com/k"
+        );
     }
 
     #[test]

@@ -7,29 +7,14 @@
 //!
 //! # Fail closed
 //! Any error reading the security info (missing file, access denied, malformed
-//! ACL) is `Err`. The caller (boot/reload wiring, not this module) treats
-//! `Ok(false)` and `Err` identically — refuse to trust the credential.
-//!
-//! Wired into `boot::load` (the boot gate) and `fetch::run` (the reload gate) via
-//! [`is_violation`] (Task 3, SEC-09).
+//! ACL) is `Err`, and `ServiceAccount::load` then refuses the key like for `Ok(false)`.
 
 use std::io;
 use std::path::Path;
 
-/// Fail-closed judgment on a raw [`credential_is_owner_only`] result (spec §8/
-/// SEC-09): only `Ok(true)` is trusted. `Ok(false)` (a non-owner principal can
-/// read the file) and `Err` (the security info could not be read at all) are
-/// both violations — every caller (boot gate, reload gate, launcher gate) must
-/// refuse to use the credential on either outcome, never just log it.
-pub fn is_violation(check: io::Result<bool>) -> bool {
-    !matches!(check, Ok(true))
-}
-
-/// `Ok(true)` iff the file's DACL grants read to nobody but its owner or
-/// SYSTEM; `Ok(false)` if some other SID can read it; `Err` if the security
-/// info could not be read at all. Windows reads the DACL for this judgment;
-/// Unix reads the file's mode bits (see the `#[cfg(unix)]` twin below) —
-/// both feed the same [`is_violation`] gate.
+/// `Ok(true)` iff nobody but the file's owner or SYSTEM can read it; `Ok(false)` if some
+/// other account can; `Err` if that could not be found out. Windows reads the DACL, Unix the
+/// mode bits (the `#[cfg(unix)]` twin below).
 #[cfg(windows)]
 pub fn credential_is_owner_only(path: &Path) -> io::Result<bool> {
     use std::os::windows::ffi::OsStrExt;
@@ -101,10 +86,7 @@ pub fn credential_is_owner_only(path: &Path) -> io::Result<bool> {
 /// SEC-09 on Unix: the credential must not be group- or world-accessible. Mode bits
 /// only, no uid check — a root-owned `0o600` file is the deployment shape (P2-G G16).
 ///
-/// ponytail: mode bits only; add an owner check if a non-root service user lands.
-///
-/// A missing or unreadable file yields `Err`, which `is_violation` already treats as a
-/// violation — fail-closed, exactly as on Windows.
+/// shortcut: mode bits only; add an owner check if a non-root service user lands.
 #[cfg(unix)]
 pub fn credential_is_owner_only(path: &Path) -> io::Result<bool> {
     use std::os::unix::fs::PermissionsExt;
@@ -274,27 +256,6 @@ fn sid_to_string(sid: windows::Win32::Security::PSID) -> io::Result<String> {
     result
 }
 
-#[cfg(test)]
-mod is_violation_tests {
-    use super::is_violation;
-    use std::io;
-
-    #[test]
-    fn ok_true_is_not_a_violation() {
-        assert!(!is_violation(Ok(true)));
-    }
-
-    #[test]
-    fn ok_false_is_a_violation() {
-        assert!(is_violation(Ok(false)));
-    }
-
-    #[test]
-    fn err_is_a_violation() {
-        assert!(is_violation(Err(io::Error::other("access denied"))));
-    }
-}
-
 #[cfg(all(test, unix))]
 mod unix_mode_tests {
     use super::credential_is_owner_only;
@@ -328,20 +289,11 @@ mod unix_mode_tests {
         }
     }
 
-    /// A missing file is an `Err`, which `is_violation` already treats as a violation —
-    /// fail-closed comes free, exactly as on Windows.
     #[test]
     fn a_missing_file_is_an_error_not_a_pass() {
         let p = std::env::temp_dir().join("kiosk-acl-does-not-exist.json");
         let _ = std::fs::remove_file(&p);
         assert!(credential_is_owner_only(&p).is_err());
-    }
-
-    #[test]
-    fn the_error_is_a_violation() {
-        let p = std::env::temp_dir().join("kiosk-acl-missing-2.json");
-        let _ = std::fs::remove_file(&p);
-        assert!(super::is_violation(credential_is_owner_only(&p)));
     }
 }
 

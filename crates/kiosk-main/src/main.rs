@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use driver::{Driver, EffectSink};
 use effect::PageTarget;
 use kiosk_core::app::state::{Effect, Event as AppEvent, Machine};
+use kiosk_core::logging::auth::ServiceAccount;
 use kiosk_core::logging::time::TrustedClock;
 use kiosk_core::net::prober::Prober;
 use kiosk_core::net::reach::resolve_probe_url;
@@ -492,12 +493,11 @@ async fn main() {
 
     let ini_path = config_dir.join("kiosk.ini");
     let machine_id = machine_id();
-    let (booted, config_error, boot_fault_reason) =
-        boot::load(&ini_path, machine_id.as_deref()).into_parts();
+    let (booted, config_error) = boot::load(&ini_path, machine_id.as_deref());
     let safe = args.safe || config_error.is_some();
     // Config faults win over an older crash breadcrumb. Missing breadcrumb degrades to
     // "unknown"; neither case can abort the safe renderer.
-    let safe_error = config_error.or_else(|| {
+    let safe_error = config_error.clone().or_else(|| {
         args.safe.then(|| {
             std::fs::read_to_string(data_dir.join("crash-panic.txt"))
                 .unwrap_or_else(|_| "unknown".to_string())
@@ -553,7 +553,11 @@ async fn main() {
         bootstrap.exit_gesture.as_ref(),
     );
     let exit_pin = exit_gesture.as_ref().map(|g| g.pin_hash.clone());
-    let credential_path = config_dir.join(&bootstrap.credential);
+    let account = ServiceAccount::load(
+        &bootstrap,
+        &config_dir,
+        credential_acl::credential_is_owner_only,
+    );
     let probe_url = resolve_probe_url(&network.connectivity_check_url, &home_url);
     let machine_cfg = booted.machine_cfg;
     let first_event = booted.first_event;
@@ -583,28 +587,8 @@ async fn main() {
     // `std::sync::mpsc` channel. The thread hands the `Telemetry` handle back for the
     // async tasks to clone.
     //
-    // Credential read/parse was validated by `boot::load`; any later telemetry setup
-    // fault degrades to `Telemetry::disabled()` without replacing the visible page.
+    // A setup fault degrades to `Telemetry::disabled()` without replacing the visible page.
     let app_version = kiosk_core::app_version().to_string();
-    // SEC-09 boot gate durability (Critical 1 fix): `telemetry::build` is never called
-    // below when `boot_fault_reason` is `credential_permissions` (see the thread
-    // closure), so `telem` resolves to `Telemetry::disabled()` and its later
-    // `config_error` call is a guaranteed no-op — nothing would ever reach disk. Write
-    // the SAME event directly to the local `Spool` here, BEFORE `bootstrap`/`device_id`/
-    // `clock` move into the thread closure: this needs no GCL client and no credential —
-    // exactly what must still work when the credential itself is refused.
-    if let Some(reason) = boot_fault_reason {
-        telemetry::spool_boot_config_error(
-            &data_dir,
-            &bootstrap,
-            &device_id,
-            app_version.clone(),
-            revision,
-            &clock,
-            reason,
-            &booted.manager.current().logging,
-        );
-    }
     let cancel_log = cancel.clone();
     // Published by `telemetry::run` on the logger thread, read by `health::run`
     // (spawned below) — see `telemetry::run`'s doc comment for why this atomic,
@@ -616,21 +600,14 @@ async fn main() {
     let (handle_tx, handle_rx) = std::sync::mpsc::channel::<Option<telemetry::Telemetry>>();
     let panic_hook_data_dir = data_dir.clone();
     let telemetry_data_dir = data_dir.clone();
+    let key_problem = account.as_ref().err().cloned();
+    let account = account.unwrap_or(None);
     let spawned = std::thread::Builder::new()
         .name("telemetry".into())
         .spawn(move || {
-            // SEC-09 boot gate: a credential-permissions violation was already
-            // detected in `boot::load` — never call `telemetry::build` in that
-            // case (it would be the very credential read this gate exists to
-            // prevent). Degrade exactly like a build failure: no telemetry, kiosk
-            // still shows content via the safe path.
-            if boot_fault_reason == Some(boot::CREDENTIAL_PERMISSIONS_REASON) {
-                let _ = handle_tx.send(None);
-                return;
-            }
             match telemetry::build(
                 &bootstrap,
-                &credential_path,
+                account,
                 &device_id,
                 clock,
                 app_version,
@@ -664,11 +641,12 @@ async fn main() {
     install_panic_hook(telem.clone(), panic_hook_data_dir);
     telem.app_start();
     telem.config_applied(revision, &warnings);
-    // SEC-09 boot gate: the durable `config.error{credential_permissions}` write
-    // already happened above, directly against the local `Spool`, BEFORE `telem` even
-    // existed (`telem` is always `Telemetry::disabled()` in this exact scenario — see
-    // `spool_boot_config_error`'s call site). No `telem.config_error` call belongs
-    // here: it would be a guaranteed no-op against a disabled handle.
+    if let Some(error) = &config_error {
+        telem.config_error(error);
+    }
+    if let Some(reason) = &key_problem {
+        telem.config_warn("kiosk.credential", reason);
+    }
 
     // `--safe` must make no remote request: no prober and no site.
     if !safe {

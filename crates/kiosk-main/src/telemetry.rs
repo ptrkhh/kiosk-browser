@@ -19,7 +19,7 @@ use kiosk_core::config::bootstrap::BootstrapConfig;
 use kiosk_core::config::schema::{Logging, UrlDetail};
 use kiosk_core::logging::auth::{ServiceAccount, TokenSource};
 use kiosk_core::logging::client::GclClient;
-use kiosk_core::logging::entry::{redact_url, EntryContext, LogEntry};
+use kiosk_core::logging::entry::{redact_url, EntryContext};
 use kiosk_core::logging::event::Event as LogEvent;
 use kiosk_core::logging::event::Severity;
 use kiosk_core::logging::ratelimit::RateLimiter;
@@ -81,7 +81,7 @@ impl Telemetry {
     }
 
     /// A telemetry handle that silently drops everything. Used when [`build`] fails
-    /// (missing/malformed credential) so the kiosk still shows content — telemetry is
+    /// (an unusable log folder) so the kiosk still shows content — telemetry is
     /// never worth a black screen. The receiver is dropped immediately, so every
     /// `emit`/`try_send` returns `Err(Closed)` and is discarded, exactly like a full
     /// queue. No logger task is spawned for this handle.
@@ -228,31 +228,14 @@ impl Telemetry {
 
 /// Assembles the P1-B logger stack for this device.
 ///
-/// Two inputs are deliberately NOT read straight off `bootstrap`, because the
-/// raw ini value is not what the logger needs:
-///
-/// * `credential_path` — `[kiosk] credential` in `kiosk.ini` is an opaque
-///   `String` (spec §5.1 example: `credential = kiosk-credential.json`) that
-///   names a file living NEXT TO `kiosk.ini` (design.md §4 "File & directory
-///   conventions": install dir, not `data_dir`), not inline service-account
-///   JSON — `kiosk_core::config::bootstrap::BootstrapConfig::credential`
-///   (crates/kiosk-core/src/config/bootstrap.rs:24) is documented and tested
-///   only as that filename, and `ServiceAccount::from_json` (auth.rs:163)
-///   parses a JSON *document*, not a path. So the caller resolves the real
-///   on-disk location (install dir joined with the ini value, or `--config`'s
-///   directory) and hands it here; `build` reads the file and parses it.
-/// * `device_id` — the raw `bootstrap.device_id` is `Option::None` whenever
-///   the ini leaves it blank for auto-resolution (bootstrap.rs:19); the value
-///   telemetry must stamp into every entry's `insertId` and `resource.labels`
-///   is the one `kiosk_core::identity::effective_device_id` already resolved
-///   at boot (see `boot.rs`) / `ConfigManager::device_id()`. Reading the raw
-///   optional field here would silently stamp an empty device id on exactly
-///   the devices that rely on auto-resolution.
-// Same call as `spool_boot_config_error`'s below: one production caller, distinct inputs.
+/// `device_id` is the resolved one (`ConfigManager::device_id()`), not the raw
+/// `bootstrap.device_id`, which is `None` on every device that leaves it to the machine id.
+/// Without an `account` everything stays in the spool.
+// One production caller, distinct inputs.
 #[allow(clippy::too_many_arguments)]
 pub fn build(
     bootstrap: &BootstrapConfig,
-    credential_path: &Path,
+    account: Option<ServiceAccount>,
     device_id: &str,
     clock: TrustedClock,
     app_version: String,
@@ -260,15 +243,12 @@ pub fn build(
     data_dir: &Path,
     logging: &Logging,
 ) -> Result<(Telemetry, Logger, Receiver<LogReq>), Box<dyn std::error::Error>> {
-    let credential_json = std::fs::read_to_string(credential_path)?;
-    let service_account = ServiceAccount::from_json(&credential_json)?;
-
     let transport: Arc<dyn Transport> = Arc::new(ReqwestTransport::new(Duration::from_secs(10))?);
-    let token_source = TokenSource::new(service_account, transport.clone(), clock.clone());
-    let client = GclClient::new(token_source, transport, clock.clone());
+    let client = account.map(|account| {
+        let token_source = TokenSource::new(account, transport.clone(), clock.clone());
+        GclClient::new(token_source, transport, clock.clone())
+    });
 
-    // `logging` is the config in use at boot; like the other boot-time settings, a later
-    // change to the spool sizes or `url_detail` takes effect on the next restart.
     // Spec arch-01: kiosk-main owns the `main` spool partition, never the bare
     // `<data>/spool` root — the launcher's `drain_orphan` renames exactly
     // `<data>/spool/main` aside when this process dies, so the two must agree
@@ -281,13 +261,18 @@ pub fn build(
     )?;
     let limiter = RateLimiter::new(clock.clone());
 
-    let ctx = entry_context(
-        bootstrap,
-        device_id,
+    let ctx = EntryContext {
+        project_id: bootstrap.project_id.clone().unwrap_or_default(),
+        device_id: device_id.to_string(),
+        site: bootstrap.site.clone(),
+        region: bootstrap
+            .region
+            .clone()
+            .unwrap_or_else(|| bootstrap.site.clone()),
         app_version,
-        revision,
-        logging.url_detail,
-    );
+        config_revision: revision,
+        url_detail: logging.url_detail,
+    };
 
     let logger = Logger::new(ctx, spool, client, limiter, clock);
     let (tx, rx) = mpsc::sync_channel(CHANNEL_CAPACITY);
@@ -299,86 +284,6 @@ pub fn build(
         logger,
         rx,
     ))
-}
-
-/// The one place `EntryContext` is assembled from a `BootstrapConfig` — shared by
-/// [`build`] (the live, GCL-backed path) and [`spool_boot_config_error`] (the
-/// credential-less boot-gate path), so a `config.error` written by either produces the
-/// byte-identical label/context shape.
-fn entry_context(
-    bootstrap: &BootstrapConfig,
-    device_id: &str,
-    app_version: String,
-    revision: Option<i64>,
-    url_detail: kiosk_core::config::schema::UrlDetail,
-) -> EntryContext {
-    EntryContext {
-        project_id: bootstrap.project_id.clone(),
-        device_id: device_id.to_string(),
-        site: bootstrap.site.clone(),
-        region: bootstrap
-            .region
-            .clone()
-            .unwrap_or_else(|| bootstrap.site.clone()),
-        app_version,
-        config_revision: revision,
-        url_detail,
-    }
-}
-
-/// SEC-09 boot gate durability (Critical 1 fix): `build` above is never called when the
-/// boot gate trips on a bad credential DACL — that would be the very credential read the
-/// gate exists to prevent — so there is no live `Logger`/`GclClient` for `telem.config_error`
-/// to reach. This writes the SAME event shape (`ConfigError`, `reason` field, identical
-/// `EntryContext`) directly to the local [`Spool`], which needs no credential and no
-/// network — exactly what must still work when the credential itself is refused. Best-
-/// effort: a spool that fails to open/append here is no worse than the boot fault it is
-/// trying to report, and must never turn into a second reason the kiosk fails to boot.
-///
-/// `logging` (SEC-09 final review, minor): the caller's LAST-GOOD `[logging]` block, not
-/// a fresh `Logging::default()` — `Spool::open` reopens the SAME on-disk partition
-/// `telemetry::build`'s live `Logger` would, so a site that tuned `max_mb`/`segment_mb`
-/// away from spec defaults gets the SAME `SpoolConfig` here as everywhere else this
-/// partition is opened, not a mismatched one for this one write. The boot-fault caller
-/// (`main`) always still has a `ConfigManager` at this point — even the credential-DACL
-/// fault path parses `kiosk.ini` fine and only refuses the credential — so its last-good
-/// `current().logging` (spec defaults on a genuinely first boot, same as before) is
-/// always available to pass here.
-// One over clippy's 7-arg threshold, same call as `fetch::run`'s: every parameter is a
-// distinct, already-resolved piece of the one boot-fault write this function makes —
-// there is exactly one production caller (`main`) — and a params struct here would
-// just be a second name for the same seven-plus-one fields.
-#[allow(clippy::too_many_arguments)]
-pub fn spool_boot_config_error(
-    data_dir: &Path,
-    bootstrap: &BootstrapConfig,
-    device_id: &str,
-    app_version: String,
-    revision: Option<i64>,
-    clock: &TrustedClock,
-    reason: &str,
-    logging: &Logging,
-) {
-    let Ok(mut spool) = Spool::open(
-        &data_dir.join("spool").join("main"),
-        SpoolConfig::from_logging(logging),
-    ) else {
-        return;
-    };
-    let ctx = entry_context(
-        bootstrap,
-        device_id,
-        app_version,
-        revision,
-        logging.url_detail,
-    );
-    let mut fields = Map::new();
-    fields.insert("error".into(), Value::from(reason));
-    let Ok(seq) = spool.next_seq() else {
-        return;
-    };
-    let entry = LogEntry::new(LogEvent::ConfigError, &ctx, seq, clock, fields);
-    let _ = spool.append(&entry);
 }
 
 /// The logger loop — run on a DEDICATED OS THREAD (`std::thread`), never a tokio
@@ -415,7 +320,14 @@ pub fn run(
     dropped_expired: Arc<AtomicU64>,
 ) {
     let mut next_tick = Instant::now() + FLUSH_INTERVAL;
+    let mut was_skewed = false;
     loop {
+        if logger.clock_skewed() != was_skewed {
+            was_skewed = !was_skewed;
+            if was_skewed {
+                logger.log(LogEvent::ClockSkew, Map::new());
+            }
+        }
         dropped_expired.store(logger.dropped_expired(), Ordering::Relaxed);
         if cancel.is_cancelled() {
             let _ = logger.flush();
@@ -553,7 +465,7 @@ mod tests {
                 url_detail: UrlDetail::Path,
             },
             spool,
-            client,
+            Some(client),
             RateLimiter::new(clock.clone()),
             clock,
         )
@@ -759,88 +671,35 @@ mod tests {
         // receiver turns every `try_send` into a discarded `Err(Closed)`.
     }
 
-    fn test_bootstrap() -> BootstrapConfig {
-        BootstrapConfig {
-            config_url: "https://cfg.test/c.json".into(),
-            device_id: None,
-            site: "hq".into(),
-            region: None,
-            project_id: "proj".into(),
-            credential: "cred.json".into(),
-            startup_grace_s: 0,
-            healthy_run_s: 0,
-            allow_insecure_credential_permissions: false,
-            bootstrap_url: "https://site.test/".into(),
-            exit_gesture: None,
-        }
-    }
-
-    /// Critical 1 (SEC-09 review): `telem.config_error(reason)` at boot is a
-    /// guaranteed no-op — `telem` is always `Telemetry::disabled()` in the exact
-    /// scenario the boot gate exists for, since `telemetry::build` (the only thing
-    /// that would ever produce a live `Logger`) is never called. This asserts the
-    /// event actually lands on DISK — draining the same on-disk `Spool` a fresh
-    /// process would reopen — not merely that some call was made.
+    /// What the app does on a device without a Google key: everything ends up in the log on
+    /// disk, also after the app is gone.
     #[test]
-    fn spool_boot_config_error_writes_a_durable_config_error_entry() {
+    fn without_a_key_events_are_kept_on_the_device() {
         let dir = tempfile::tempdir().unwrap();
-        let bootstrap = test_bootstrap();
-        let clock = established_clock();
-
-        spool_boot_config_error(
-            dir.path(),
+        let bootstrap = BootstrapConfig::parse("[bootstrap]\nurl = https://a.test/\n").unwrap();
+        let (telem, logger, rx) = build(
             &bootstrap,
-            "lobby-01",
-            "0.1.0".into(),
             None,
-            &clock,
-            "credential_permissions",
+            "lobby-01",
+            established_clock(),
+            "0.2.0".into(),
+            None,
+            dir.path(),
             &Logging::default(),
-        );
+        )
+        .unwrap();
+        telem.config_error("kiosk-config.json: a typo");
+        drop(telem);
+        run(logger, rx, CancellationToken::new(), Default::default());
 
         let mut spool = Spool::open(
             &dir.path().join("spool").join("main"),
-            SpoolConfig {
-                max_mb: 50,
-                reserve_high_mb: 10,
-                segment_mb: 5,
-            },
+            SpoolConfig::from_logging(&Logging::default()),
         )
-        .expect("spool reopens");
-        let batch = spool.drain_batch(10).expect("drain succeeds");
-        assert_eq!(
-            batch.len(),
-            1,
-            "the config.error entry must actually be on disk, not just attempted"
-        );
-        assert_eq!(batch[0].json_payload["event"], Value::from("config.error"));
-        assert_eq!(
-            batch[0].json_payload["error"],
-            Value::from("credential_permissions")
-        );
-        assert_eq!(batch[0].labels["device_id"], Value::from("lobby-01"));
-    }
-
-    /// A spool that cannot be opened (e.g. an unwritable path) must degrade silently —
-    /// this is a best-effort durability write at boot, not a second reason to fail
-    /// startup.
-    #[test]
-    fn spool_boot_config_error_never_panics_on_an_unusable_path() {
-        let bootstrap = test_bootstrap();
-        let clock = established_clock();
-        // A file, not a directory, as the "data dir" — `Spool::open`'s `create_dir_all`
-        // must fail against it.
-        let file = tempfile::NamedTempFile::new().unwrap();
-        spool_boot_config_error(
-            file.path(),
-            &bootstrap,
-            "lobby-01",
-            "0.1.0".into(),
-            None,
-            &clock,
-            "credential_permissions",
-            &Logging::default(),
-        );
-        // No assertion beyond "did not panic".
+        .unwrap();
+        let logged: Vec<_> = spool.drain_batch(10).unwrap();
+        let events: Vec<_> = logged.iter().map(|e| &e.json_payload["event"]).collect();
+        assert_eq!(events, ["clock.skew", "config.error"]);
+        assert_eq!(logged[1].labels["device_id"], "lobby-01");
     }
 }
