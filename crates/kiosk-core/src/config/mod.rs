@@ -43,6 +43,8 @@ pub struct ConfigManager {
     key: Option<VerifyingKey>,
     current: RemoteConfig,
     revision: Option<i64>,
+    /// The document `current` came from, as signed. `None` while running on bootstrap.
+    adopted: Option<serde_json::Value>,
 }
 
 impl ConfigManager {
@@ -83,12 +85,12 @@ impl ConfigManager {
         // a schema-shape mismatch this build cannot deserialize still cannot zero it.
         let revision = stored.as_ref().map(|s| s.revision);
 
-        let (mut config, source) = match stored {
-            None => (RemoteConfig::default(), Source::Bootstrap),
+        let (mut config, source, adopted) = match stored {
+            None => (RemoteConfig::default(), Source::Bootstrap, None),
             Some(stored) => match Self::vet_last_good(&stored, &device_id, key.as_ref()) {
                 Ok((cfg, w)) => {
                     warnings.extend(w);
-                    (cfg, Source::LastGood)
+                    (cfg, Source::LastGood, Some(stored.raw))
                 }
                 Err(reason) => {
                     warnings.push(format!(
@@ -96,7 +98,7 @@ impl ConfigManager {
                          anti-rollback floor retained at revision {}",
                         stored.revision
                     ));
-                    (RemoteConfig::default(), Source::Bootstrap)
+                    (RemoteConfig::default(), Source::Bootstrap, None)
                 }
             },
         };
@@ -111,6 +113,7 @@ impl ConfigManager {
             key,
             current: config.clone(),
             revision,
+            adopted,
         };
         let applied = Applied {
             config,
@@ -162,8 +165,9 @@ impl ConfigManager {
 
     /// REFETCH (spec §5.2): validate a downloaded body in strict order and, only if every
     /// step passes, persist it as the new last-good and adopt it. On ANY failure the
-    /// currently-running config is untouched.
-    pub fn apply_fetched(&mut self, body: &[u8]) -> Result<Applied, ConfigError> {
+    /// currently-running config is untouched. `Ok(None)`: the body is the document already
+    /// in use, so there is nothing to apply.
+    pub fn apply_fetched(&mut self, body: &[u8]) -> Result<Option<Applied>, ConfigError> {
         // 0. strict JSON (cfg-13 — comments are not accepted)
         let raw: serde_json::Value = serde_json::from_slice(body)
             .map_err(|e| ConfigError::Parse(format!("config is not strict JSON: {e}")))?;
@@ -199,6 +203,9 @@ impl ConfigManager {
             .store
             .last_applied_revision()
             .max(self.revision.unwrap_or(0));
+        if revision == last && self.adopted.as_ref() == Some(&raw) {
+            return Ok(None);
+        }
         if revision <= last {
             return Err(ConfigError::Rollback {
                 got: revision,
@@ -220,13 +227,14 @@ impl ConfigManager {
 
         self.current = effective.clone();
         self.revision = Some(revision);
+        self.adopted = Some(raw);
 
-        Ok(Applied {
+        Ok(Some(Applied {
             config: effective,
             revision: Some(revision),
             warnings,
             source: Source::Fetched,
-        })
+        }))
     }
 
     /// The URL to navigate to: `content.url` with `{device_id}` expanded, or the
@@ -357,7 +365,7 @@ mod manager_tests {
             }),
             &sk,
         );
-        let applied = m.apply_fetched(&body).expect("must apply");
+        let applied = m.apply_fetched(&body).expect("must apply").unwrap();
         assert_eq!(applied.source, Source::Fetched);
         assert_eq!(applied.revision, Some(5));
         assert_eq!(m.home_url(), "https://app.example.com/k?d=lobby-01");
@@ -402,20 +410,62 @@ mod manager_tests {
         );
         m.apply_fetched(&good).expect("rev 5 applies");
 
-        let stale = sign(
+        // An older revision, and an edit that forgot to raise the number.
+        for (revision, zoom) in [(4, 1.0), (5, 1.5)] {
+            let stale = sign(
+                &serde_json::json!({
+                    "revision": revision, "device_id": "lobby-01", "content": { "zoom": zoom }
+                }),
+                &sk,
+            );
+            let err = m
+                .apply_fetched(&stale)
+                .expect_err("rev <= last must be rejected");
+            match err {
+                ConfigError::Rollback { got, last } => {
+                    assert_eq!(got, revision);
+                    assert_eq!(last, 5);
+                }
+                other => panic!("expected Rollback, got {other:?}"),
+            }
+        }
+    }
+
+    /// The normal case between two config edits: every poll gets the document already in use.
+    #[test]
+    fn the_config_already_in_use_is_no_change_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sk, vk) = keys();
+        let (mut m, _) = manager(dir.path(), Some(vk));
+        let body = sign(
             &serde_json::json!({ "revision": 5, "device_id": "lobby-01", "content": {} }),
             &sk,
         );
-        let err = m
-            .apply_fetched(&stale)
-            .expect_err("rev <= last must be rejected");
-        match err {
-            ConfigError::Rollback { got, last } => {
-                assert_eq!(got, 5);
-                assert_eq!(last, 5);
-            }
-            other => panic!("expected Rollback, got {other:?}"),
-        }
+        assert!(m.apply_fetched(&body).unwrap().is_some());
+        assert!(m.apply_fetched(&body).unwrap().is_none());
+
+        // Also right after a reboot onto last-good.
+        let (mut rebooted, _) = manager(dir.path(), Some(vk));
+        assert!(rebooted.apply_fetched(&body).unwrap().is_none());
+    }
+
+    /// Same bytes as the store, but this boot refused them and runs on bootstrap: the
+    /// operator must keep hearing about it.
+    #[test]
+    fn a_stored_config_that_was_not_adopted_is_still_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sk, vk) = keys();
+        let doc = signed_value(
+            &serde_json::json!({
+                "revision": 5, "device_id": "lobby-01", "content": { "zoom": 99.0 }
+            }),
+            &sk,
+        );
+        plant(dir.path(), &doc, 5);
+        let (mut m, applied) = manager(dir.path(), Some(vk));
+        assert_eq!(applied.source, Source::Bootstrap, "premise: not adopted");
+
+        assert!(m.apply_fetched(&serde_json::to_vec(&doc).unwrap()).is_err());
     }
 
     #[test]
@@ -464,7 +514,10 @@ mod manager_tests {
             &serde_json::json!({ "revision": 1, "device_id": "lobby-01" }),
             &sk,
         );
-        let applied = m.apply_fetched(&body).expect("signed {} is schema-valid");
+        let applied = m
+            .apply_fetched(&body)
+            .expect("signed {} is schema-valid")
+            .unwrap();
         assert_eq!(applied.revision, Some(1));
         assert_eq!(
             m.home_url(),
@@ -513,7 +566,7 @@ mod manager_tests {
             }),
             &sk,
         );
-        let applied = m.apply_fetched(&body).expect("applies");
+        let applied = m.apply_fetched(&body).expect("applies").unwrap();
         assert!(
             applied.warnings.iter().any(|w| w.contains("device_id")),
             "got {:?}",
@@ -877,7 +930,10 @@ mod manager_tests {
             }),
             &sk,
         );
-        let applied = m.apply_fetched(&body).expect("the bound config must apply");
+        let applied = m
+            .apply_fetched(&body)
+            .expect("the bound config must apply")
+            .unwrap();
         assert_eq!(applied.revision, Some(11));
         assert_eq!(m.home_url(), "https://app/");
     }

@@ -818,6 +818,10 @@ async fn main() {
         booted.manager.current().input.exit_gesture.as_ref(),
         bootstrap.exit_gesture.as_ref(),
     );
+    // The PIN itself IS live: `fetch::run` swaps it on every config apply.
+    let exit_pin: pinpad::SharedPin = Arc::new(ArcSwap::from_pointee(
+        exit_gesture.as_ref().map(|g| g.pin_hash.clone()),
+    ));
     let credential_path = config_dir.join(&bootstrap.credential);
     // SEC-09 reload gate: fetch::run re-checks the DACL on its own poll cadence
     // and needs its own copy — `credential_path` itself moves into the
@@ -998,6 +1002,7 @@ async fn main() {
             policy_updates_fetch,
             credential_path_for_reload,
             credential_violation_tx,
+            exit_pin.clone(),
         ));
         tokio::spawn(probe::run(
             prober,
@@ -1122,10 +1127,7 @@ async fn main() {
     // bound at the top of `main` was already moved into the telemetry thread's
     // closure above. `PinPadState::new` seeds the authoritative in-memory lockout
     // from disk once, here at startup.
-    let pinpad_state = pinpad::PinPadState::new(
-        exit_gesture.as_ref().map(|g| g.pin_hash.clone()),
-        resolve_data_dir(),
-    );
+    let pinpad_state = pinpad::PinPadState::new(exit_pin, resolve_data_dir());
 
     tauri::Builder::default()
         .manage(pinpad_state)
