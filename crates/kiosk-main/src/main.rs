@@ -1004,7 +1004,12 @@ async fn main() {
             );
             shortcuts::install(&window, app.handle().clone(), exit_gesture_setup.clone());
             gesture::install(&window, app.handle().clone(), exit_gesture_setup.clone());
-            recovery::install(&window, telem_setup.clone(), nav_policy_setup.clone());
+            recovery::install(
+                &window,
+                tx_setup.clone(),
+                telem_setup.clone(),
+                nav_policy_setup.clone(),
+            );
 
             // focus.lost (spec §7): best-effort, not a security boundary — a kiosk
             // that gets alt-tabbed away logs it (spec taxonomy `focus.lost`, WARNING)

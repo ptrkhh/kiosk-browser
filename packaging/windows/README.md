@@ -58,6 +58,10 @@ End the kiosk with the staff exit, copy `kiosk-main.exe` and `kiosk-launcher.exe
 over the old ones, and restart the PC. Do not unpack the whole zip over the folder: that would
 replace your settings.
 
+From a version before 0.2: also copy the two videos, `kiosk-offline.mp4` and
+`kiosk-screensaver.mp4`. For the screen saver add `"screensaver_seconds": 300` under `"display"` in
+`kiosk-config.json`.
+
 ## Logs
 
 Without a Google key the logs stay on the PC, in `C:\ProgramData\kiosk\spool`: `main` has

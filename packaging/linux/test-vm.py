@@ -295,6 +295,7 @@ def soak(pc, minutes):
     for minute in range(minutes):
         time.sleep(56)
         before = average(pc, "now")
+        assert is_offline_video(before), f"something else plays after {minute} minutes"
         time.sleep(2)
         assert average(pc, "now") != before, f"the video stands still after {minute} minutes"
         assert pc.run("pgrep -x kiosk-main") == pid, f"the app restarted after {minute} minutes"
@@ -345,13 +346,29 @@ def use(pc, deb):
     opens(pc, "after touching the screen saver", lambda: pc.touch(640, 230), "6-touched")
     assert not [h for h in hits if h.startswith("/key?")], "the touch reached the site"
 
+    wait("the screen saver starts again", lambda: is_screensaver(average(pc, "6-again")), 60)
+    hits.clear()
+    pc.run("pkill -9 WebKitWebProces")
+    wait("after a crash during the screen saver the kiosk opens the site", lambda: "/loaded" in hits, 60)
+    wait("and the screen saver comes back", lambda: is_screensaver(average(pc, "6-crashed")), 60)
+    for _ in range(7):
+        pc.touch(20, 20)
+    time.sleep(3)
+    pad = average(pc, "6-corner")
+    assert not (is_green(pad) or is_screensaver(pad)), "no PIN pad"
+    print("ok: seven taps on the screen saver open the PIN pad", flush=True)
+
     site.shutdown()
     site.server_close()
     wait("without a connection the offline video plays", lambda: is_offline_video(average(pc, "7-offline")), 300)
     first = average(pc, "7-offline")
     time.sleep(3)
     assert average(pc, "7-offline") != first, "the offline video does not move"
-    opens(pc, "when the connection is back", start_site, "8-back")
+    hits.clear()
+    start_site()
+    wait("when the connection is back the kiosk opens the site", lambda: "/loaded" in hits, 120)
+    wait("nobody is there, so the screen saver starts", lambda: is_screensaver(average(pc, "8-back")), 30)
+    opens(pc, "after touching it", lambda: pc.touch(640, 230), "8-touched")
     pc.run(f"sed -i 's/\"screensaver_seconds\": 15/\"screensaver_seconds\": 300/' {config}")
 
     settings = "sha256sum /etc/kiosk/*"

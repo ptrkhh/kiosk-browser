@@ -10,6 +10,7 @@
         height: 100%;
         background: #000;
         overflow: hidden;
+        cursor: none;
         touch-action: none; /* a swipe ends the screen saver too */
       }
       video {
@@ -94,11 +95,17 @@
         // Screen saver: any touch, click or key ends it. At its end, not its start, so that
         // nothing of it is left for the site that opens next.
         if (params.has("wake")) {
+          // Once: every further one would start to load the site again. The site can lead back here.
+          var woken = false;
+          addEventListener("pageshow", function () {
+            woken = false;
+          });
           ["pointerup", "keyup"].forEach(function (type) {
             addEventListener(type, function (e) {
               // Not for the staff's shortcut: home would replace the PIN pad.
               var modifier = /^(Control|Alt|Shift|Meta)$/.test(e.key);
-              if (modifier || e.ctrlKey || e.altKey) return;
+              if (woken || modifier || e.ctrlKey || e.altKey) return;
+              woken = true;
               window.__TAURI_INTERNALS__.invoke("wake");
             });
           });

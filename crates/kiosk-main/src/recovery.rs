@@ -26,6 +26,9 @@
 //! full-object rebuild. `Reload()` for the hang case is the brief's own instruction,
 //! not a fallback.
 
+use kiosk_core::app::state::Event as AppEvent;
+use tokio::sync::mpsc;
+
 use crate::nav_policy::SharedNavPolicy;
 use crate::telemetry::Telemetry;
 
@@ -126,23 +129,41 @@ fn termination_label(reason: webkit2gtk::WebProcessTerminationReason) -> &'stati
 }
 
 #[cfg(windows)]
-pub fn install(window: &tauri::WebviewWindow, telem: Telemetry, nav_policy: SharedNavPolicy) {
-    windows_impl::install(window, telem, nav_policy);
+pub fn install(
+    window: &tauri::WebviewWindow,
+    tx: mpsc::Sender<AppEvent>,
+    telem: Telemetry,
+    nav_policy: SharedNavPolicy,
+) {
+    windows_impl::install(window, tx, telem, nav_policy);
 }
 
 #[cfg(not(windows))]
-pub fn install(window: &tauri::WebviewWindow, telem: Telemetry, nav_policy: SharedNavPolicy) {
-    linux_impl::install(window, telem, nav_policy);
+pub fn install(
+    window: &tauri::WebviewWindow,
+    tx: mpsc::Sender<AppEvent>,
+    telem: Telemetry,
+    nav_policy: SharedNavPolicy,
+) {
+    linux_impl::install(window, tx, telem, nav_policy);
 }
 
 #[cfg(windows)]
 mod windows_impl {
     use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
 
+    use kiosk_core::app::state::Event as AppEvent;
+    use tokio::sync::mpsc;
+
     use crate::nav_policy::SharedNavPolicy;
     use crate::telemetry::Telemetry;
 
-    pub fn install(window: &tauri::WebviewWindow, telem: Telemetry, nav_policy: SharedNavPolicy) {
+    pub fn install(
+        window: &tauri::WebviewWindow,
+        tx: mpsc::Sender<AppEvent>,
+        telem: Telemetry,
+        nav_policy: SharedNavPolicy,
+    ) {
         let result = window.with_webview(move |platform_webview| unsafe {
             use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ProcessFailedEventArgs;
             use webview2_com::ProcessFailedEventHandler;
@@ -185,6 +206,7 @@ mod windows_impl {
                         if let Err(e) = webview2_failed.Navigate(&windows::core::HSTRING::from(&home)) {
                             eprintln!("recovery: Navigate(home) after ProcessFailed failed: {e}");
                         }
+                        let _ = tx.try_send(AppEvent::PageDied);
                     }
                     super::RecoveryAction::ExitForRestart => {
                         // Give the logger thread time to write the entry above to disk; the
@@ -217,6 +239,9 @@ mod windows_impl {
 mod linux_impl {
     use webkit2gtk::WebViewExt;
 
+    use kiosk_core::app::state::Event as AppEvent;
+    use tokio::sync::mpsc;
+
     use crate::nav_policy::SharedNavPolicy;
     use crate::telemetry::Telemetry;
 
@@ -224,7 +249,12 @@ mod linux_impl {
     /// take `NavigateHome`. There is no `Reload` branch: Windows reserves it for
     /// `RENDER_PROCESS_UNRESPONSIVE`, which has no WebKitGTK analogue (hang detection on
     /// Linux is the JS ping, P2-C C17).
-    pub fn install(window: &tauri::WebviewWindow, telem: Telemetry, nav_policy: SharedNavPolicy) {
+    pub fn install(
+        window: &tauri::WebviewWindow,
+        tx: mpsc::Sender<AppEvent>,
+        telem: Telemetry,
+        nav_policy: SharedNavPolicy,
+    ) {
         let window_handle = window.clone();
         let result = window.with_webview(move |platform_webview| {
             let webview = platform_webview.inner();
@@ -240,6 +270,7 @@ mod linux_impl {
                     }
                     Err(e) => eprintln!("recovery: home URL unparseable ({home}): {e}"),
                 }
+                let _ = tx.try_send(AppEvent::PageDied);
             });
         });
         if let Err(e) = result {
