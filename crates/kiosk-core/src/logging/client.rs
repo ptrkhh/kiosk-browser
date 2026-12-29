@@ -152,6 +152,9 @@ impl GclClient {
             return Ok(());
         }
 
+        // First, because on a fresh clock this also learns the time `clamped` needs.
+        self.token_source.token()?;
+
         let body = serde_json::to_string(&serde_json::json!({
             "entries": self.clamped(entries),
             "partialSuccess": true,
@@ -281,8 +284,8 @@ impl GclClient {
     ///    subsystem makes everywhere else.
     fn clamped(&self, entries: &[LogEntry]) -> Vec<LogEntry> {
         let Some(now) = self.clock.trusted_utc() else {
-            // No trusted time: we have nothing to clamp against. (The token mint
-            // will fail with NoTrustedTime anyway, so this batch does not fly.)
+            // No trusted time: we have nothing to clamp against. (`write` got a token
+            // first, which needs trusted time, so this batch does not fly.)
             return entries.to_vec();
         };
         let floor = now - Duration::days(RETENTION_DAYS) + Duration::hours(1);
@@ -933,5 +936,36 @@ mod tests {
             Err(ClientError::Auth(AuthError::NoTrustedTime))
         ));
         assert_eq!(t.write_count(), 0);
+    }
+
+    /// One entry older than retention makes Cloud Logging drop it, so the first batch of a
+    /// fresh process must already use the time the login learns.
+    #[test]
+    fn the_first_batch_of_a_fresh_clock_is_clamped_too() {
+        struct Dated(Arc<FakeTransport>);
+        impl Transport for Dated {
+            fn post(
+                &self,
+                url: &str,
+                headers: &[(&str, &str)],
+                body: &str,
+            ) -> Result<HttpResponse, TransportError> {
+                let mut r = self.0.post(url, headers, body)?;
+                r.headers.push(("Date".into(), NOW_HTTP_DATE.into()));
+                Ok(r)
+            }
+        }
+        let t = FakeTransport::new(vec![ok(200)]);
+        let (dated, clock) = (Arc::new(Dated(t.clone())), TrustedClock::new());
+        let mut c = GclClient::new(
+            TokenSource::new(sa(), dated.clone(), clock.clone()),
+            dated,
+            clock.clone(),
+        );
+        let mut old = entry(1, &clock);
+        old.timestamp = Some("2001-01-01T00:00:00+00:00".into());
+        c.write(&[old]).expect("written");
+        let sent = t.write_body(0)["entries"][0]["timestamp"].to_string();
+        assert!(!sent.contains("2001"), "{sent}");
     }
 }

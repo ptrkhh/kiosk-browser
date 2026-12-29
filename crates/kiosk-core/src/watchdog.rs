@@ -97,6 +97,7 @@ pub struct Watchdog {
     safe_fails: u32,                  // consecutive --safe fails within healthy_run_s (Task 4)
     safe_since: Option<u64>,          // entered safe mode; cleared by a normal spawn
     channel_grace_until: Option<u64>, // set on ChannelFault
+    killed: u32, // children the launcher killed whose exit has not been reported yet
     now: u64,
 }
 
@@ -113,12 +114,16 @@ impl Watchdog {
             safe_fails: 0,
             safe_since: None,
             channel_grace_until: None,
+            killed: 0,
             now: 0,
         };
         (w, vec![Action::SpawnMain])
     }
 
     fn restart(&mut self, code: i32, at: u64, cause: &'static str) -> Vec<Action> {
+        if cause != "exit" {
+            self.killed += 1; // it is still running: the spool drain below kills it
+        }
         self.channel_grace_until = None; // a fresh child gets a fresh channel — stale grace must not misroute a later genuine hang
         self.phase = Phase::BackingOff {
             until: at + self.backoff_s,
@@ -197,9 +202,10 @@ impl Watchdog {
                 if code == 86 {
                     return vec![Action::ExitLauncher { code: 86 }];
                 }
-                if let Phase::BackingOff { .. } = self.phase {
-                    // The child the launcher itself just killed (hang, no READY, channel
-                    // loss): that restart is already counted.
+                if self.killed > 0 {
+                    // A child the launcher itself killed: that restart is already counted.
+                    // Its exit can arrive after the respawn, so the phase says nothing.
+                    self.killed -= 1;
                     return Vec::new();
                 }
                 self.restart(code, at, "exit")
@@ -747,6 +753,23 @@ mod tests {
             w.on(Event::ChildExited { code: 86, at: 18 }),
             vec![Action::ExitLauncher { code: 86 }]
         );
+    }
+
+    /// Slow log delivery blocks the launcher after the kill, so the respawn can be handled
+    /// before the old child's exit is.
+    #[test]
+    fn a_late_exit_of_a_killed_child_is_not_charged_to_the_new_one() {
+        let (mut w, _) = Watchdog::new(cfg());
+        w.on(Event::Spawned { at: 0 });
+        w.on(Event::Ready);
+        w.on(Event::Tick { now: 16 }); // hang -> killed
+        assert_eq!(w.on(Event::Tick { now: 17 }), vec![Action::SpawnMain]);
+
+        assert!(w.on(Event::ChildExited { code: -9, at: 17 }).is_empty());
+        w.on(Event::Spawned { at: 17 });
+        w.on(Event::Ready);
+        let fx = w.on(Event::ChildExited { code: 1, at: 20 });
+        assert_eq!(cause(&fx), Some("exit"), "the new child's own exit counts");
     }
 
     fn cause(fx: &[Action]) -> Option<&'static str> {
