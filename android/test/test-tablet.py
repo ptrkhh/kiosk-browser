@@ -392,6 +392,8 @@ def main():
     wait("adb runs as root", lambda: "root" in adb("root", check=False), 60)
     adb("wait-for-device")
     connect()
+    # The simulated tablet with Android 16 has a real keyboard, and Android then hides its own.
+    shell("settings put secure show_ime_with_hard_keyboard 1")
     shell("settings put global hide_error_dialogs 1")  # a slow emulator: "System UI isn't responding"
     tablet = Tablet(args.screens, args.lock == "full")
     try:

@@ -240,6 +240,9 @@ the browser engine, so cover them with the setup named here.
   itself cannot leave it.
 - **Memory:** there is no limit for the page (`maintenance.max_webview_mem_mb` does nothing). If
   Android ends the page to free memory, the site opens again.
+- **Barcode scanners and USB keyboards:** while one is connected, Android may hide its on-screen
+  keyboard (many scanners count as a keyboard). Android has a setting to show it anyway, under
+  "Physical keyboard".
 - **Old web view:** if Android System WebView cannot delete everything at once, a site cannot use
   service workers or cache storage while `content.clear_data_on_reset` is on. The web view that
   Android 10 came with cannot block cache storage either, so files a site keeps there stay. Update it.
