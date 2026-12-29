@@ -103,7 +103,7 @@ identical path.
 > and ends with an exit code that says why (70 hang, 71 no page within `startup_grace_s`,
 > 72 safe mode is over); the launcher waits for that and starts it again. Backoff, crash-loop
 > and safe-mode rules are unchanged. `channel_grace_s`, `watchdog.arm` and
-> `watchdog.channel_reset` are gone. The heartbeat, READY and channel rules below are history.
+> `watchdog.channel_reset` are gone, and so is `demo_mode`, which nothing read. The heartbeat, READY and channel rules below are history.
 
 ```
 autostart (Startup shortcut / Scheduled Task / systemd unit)

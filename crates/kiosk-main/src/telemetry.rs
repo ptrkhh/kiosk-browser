@@ -769,7 +769,6 @@ mod tests {
             credential: "cred.json".into(),
             startup_grace_s: 0,
             healthy_run_s: 0,
-            demo_mode: false,
             allow_insecure_credential_permissions: false,
             bootstrap_url: "https://site.test/".into(),
             exit_gesture: None,
