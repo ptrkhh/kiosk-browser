@@ -313,10 +313,10 @@ def use(pc, deb):
     pc.touch(int(x), int(y))
     wait("the keyboard types into the page", lambda: "/typed?a" in hits, 15)
 
-    pc.right_click(640, 600)
+    pc.right_click(640, 420)  # above the keyboard
     time.sleep(1)
     at = pc.screen("2-right-click")
-    assert all(is_green(at(640 + x, 600 + y)) for x in (-60, 60) for y in (-40, 40)), "a menu opened"
+    assert all(is_green(at(640 + x, 420 + y)) for x in (-60, 60) for y in (-40, 40)), "a menu opened"
     print("ok: a right click opens no menu", flush=True)
 
     opens(pc, "after the app is killed", lambda: pc.run("pkill -9 -x kiosk-main"), "3-killed")
