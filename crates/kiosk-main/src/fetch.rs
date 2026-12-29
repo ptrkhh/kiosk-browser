@@ -185,7 +185,19 @@ mod tests {
         url = https://site.test/\n";
 
     fn manager() -> ConfigManager {
-        crate::boot::boot(VALID_INI, tempfile::tempdir().unwrap().path(), None)
+        manager_from(VALID_INI)
+    }
+
+    /// With the credential permission check off, so a test needs no protected file.
+    fn unchecked_manager() -> ConfigManager {
+        manager_from(&VALID_INI.replace(
+            "credential = cred.json\n",
+            "credential = cred.json\nallow_insecure_credential_permissions = true\n",
+        ))
+    }
+
+    fn manager_from(ini: &str) -> ConfigManager {
+        crate::boot::boot(ini, tempfile::tempdir().unwrap().path(), None)
             .unwrap()
             .manager
     }
@@ -198,13 +210,7 @@ mod tests {
         let secure = manager();
         assert!(reload_gate_violated(secure.bootstrap(), missing));
 
-        let ini = VALID_INI.replace(
-            "credential = cred.json\n",
-            "credential = cred.json\nallow_insecure_credential_permissions = true\n",
-        );
-        let bypassed = crate::boot::boot(&ini, tempfile::tempdir().unwrap().path(), None)
-            .unwrap()
-            .manager;
+        let bypassed = unchecked_manager();
         assert!(!reload_gate_violated(bypassed.bootstrap(), missing));
     }
 
@@ -250,10 +256,9 @@ mod tests {
         for url in [garbage, refused] {
             let (tx, mut rx) = mpsc::channel(8);
             let cancel = CancellationToken::new();
-            let credential = tempfile::NamedTempFile::new().unwrap();
             let policy = NavPolicy::from_config(&Default::default(), "https://site.test/");
             tokio::spawn(run(
-                manager(),
+                unchecked_manager(),
                 url.clone(),
                 1,
                 tx,
@@ -262,7 +267,7 @@ mod tests {
                 cancel.clone(),
                 Arc::new(arc_swap::ArcSwap::from_pointee(policy)),
                 std::sync::mpsc::channel().0,
-                credential.path().to_path_buf(),
+                PathBuf::new(),
                 mpsc::channel(1).0,
                 Default::default(),
             ));

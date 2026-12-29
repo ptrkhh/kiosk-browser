@@ -555,6 +555,8 @@ mod tests {
             .arg("/inheritance:r")
             .arg("/grant:r")
             .arg(format!("*{sid}:(F)"))
+            // Not everything is inherited: on CI runners Administrators has its own entry.
+            .args(["/remove:g", "*S-1-5-32-544"])
             .output()
             .expect("failed to spawn icacls /inheritance:r")
             .status
