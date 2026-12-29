@@ -259,7 +259,9 @@ impl Ring {
     fn open_segment(&mut self, name: &str) -> Result<&mut File, SpoolError> {
         let path = self.dir.join(name);
         let existed = path.exists();
-        let f = OpenOptions::new()
+        // The app can end, or the power can go, before an entry's line break is written.
+        let unfinished = fs::read(&path).is_ok_and(|b| b.last().is_some_and(|&c| c != b'\n'));
+        let mut f = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
@@ -267,7 +269,11 @@ impl Ring {
         if !existed {
             self.fsync_own_dir();
         }
-        self.sizes.entry(name.to_string()).or_insert(0);
+        let size = self.sizes.entry(name.to_string()).or_insert(0);
+        if unfinished {
+            f.write_all(b"\n").map_err(io(&path))?;
+            *size += 1;
+        }
         self.active = Some((name.to_string(), f));
         Ok(&mut self.active.as_mut().expect("just set").1)
     }
@@ -292,7 +298,9 @@ impl Ring {
         {
             let f = &mut self.active.as_mut().expect("active set above").1;
             let path = self.dir.join(&target);
-            writeln!(f, "{line}").map_err(io(&path))?;
+            // One write: `writeln!` on a file makes two, and the app can end between them.
+            f.write_all(format!("{line}\n").as_bytes())
+                .map_err(io(&path))?;
             if fsync {
                 // TEL-10: WARNING-and-above must be on the platter before we
                 // return, because the very next thing that happens may be the
@@ -1314,5 +1322,23 @@ mod tests {
             1,
             "the good entry survives; the torn line is skipped"
         );
+    }
+
+    /// The app can end, or the power can go, between an entry and its line break.
+    #[test]
+    fn an_unfinished_line_does_not_swallow_the_next_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Spool::open(dir.path(), cfg()).unwrap();
+        s.append(&entry(Event::AppStart, 1)).unwrap();
+        drop(s);
+        let seg = dir.path().join("spool").join("low").join(seg_name(0));
+        let text = std::fs::read_to_string(&seg).unwrap();
+        std::fs::write(&seg, text.trim_end()).unwrap();
+
+        let mut s = Spool::open(dir.path(), cfg()).unwrap();
+        s.append(&entry(Event::AppStart, 2)).unwrap();
+        assert_eq!(s.drain_batch(10).unwrap().len(), 2);
+        let on_disk = std::fs::metadata(&seg).unwrap().len();
+        assert_eq!(s.low.sizes[&seg_name(0)], on_disk);
     }
 }

@@ -13,12 +13,11 @@ function Wait-For([int]$Seconds, [scriptblock]$Test) {
     foreach ($i in 1..$Seconds) { if (& $Test) { return $true }; Start-Sleep 1 }
     return $false
 }
-# $From: main or launcher
-function Get-Events([string]$From, [string]$Name) {
+function Get-Events([string]$Name) {
     Get-ChildItem "$data\spool*" -Recurse -Filter *.jsonl -ErrorAction SilentlyContinue |
         Get-Content | ForEach-Object { ($_ | ConvertFrom-Json).jsonPayload } | Where-Object event -EQ $Name
 }
-function Get-Memory { @(Get-Events main 'health.sample' | ForEach-Object webview_rss_mb) }
+function Get-Memory { @(Get-Events 'health.sample' | ForEach-Object webview_rss_mb) }
 function Get-PageLoads { @(Select-String -Path $serverLog -SimpleMatch "GET /$page" -ErrorAction SilentlyContinue).Count }
 function Start-Kiosk([string]$Page, [hashtable]$Maintenance) {
     Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
@@ -58,10 +57,10 @@ Stop-Kiosk
 
 $limit = $plain + 300
 Start-Kiosk leak.html @{ max_webview_mem_mb = $limit }
-Check "above $limit MB the kiosk restarts" (Wait-For 240 { Get-Events launcher 'watchdog.restart' })
-Check 'because of the limit' (@(Get-Events launcher 'watchdog.restart')[0].code -eq 80)
+Check "above $limit MB the kiosk restarts" (Wait-For 240 { Get-Events 'watchdog.restart' })
+Check 'because of the limit' (@(Get-Events 'watchdog.restart')[0].code -eq 80)
 Check 'and opens the page again' (Wait-For 60 { (Get-PageLoads) -ge $loads + 2 })
-Check 'without the safe page' (-not (Get-Events launcher 'watchdog.safe_mode'))
+Check 'without the safe page' (-not (Get-Events 'watchdog.safe_mode'))
 Stop-Kiosk
 
 Start-Kiosk leak.html @{ max_webview_mem_mb = 0; nightly_reload = (Get-Date).AddMinutes(3).ToString('HH:mm') }
@@ -71,7 +70,7 @@ Start-Sleep 25
 $after = (Get-Memory)[-1]
 Write-Host "$peak MB before the reload, $after MB after it."
 Check 'the memory is free again' ($after -lt $peak - 200)
-Check 'without a restart of the app' (-not (Get-Events launcher 'watchdog.restart'))
+Check 'without a restart of the app' (-not (Get-Events 'watchdog.restart'))
 Stop-Kiosk
 Stop-Process -Id $server.Id -Force
 if ($failed) { exit 1 }
