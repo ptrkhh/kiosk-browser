@@ -16,10 +16,7 @@
 //! **No fail-open (cfg-12).** [`effective_gesture`] returns `None` when
 //! `kiosk.ini` has no `pin_hash` — the
 //! gesture is DISABLED in that case: [`open_pin_pad`] and the tap-capture hook both
-//! no-op. A missing/empty `pin_hash` never reaches this module without a
-//! `BootstrapExitGesture`/`ExitGesture` value to carry it, so it can never grant a
-//! no-PIN exit here; PIN verification itself is Task 5's job (this module only
-//! opens the pad, it never verifies anything).
+//! no-op. This module only opens the pad, it never verifies anything.
 
 pub use kiosk_runtime::gesture::{
     effective_gesture, in_region, EffectiveGesture, TapCounter, TAP_WINDOW_MS,

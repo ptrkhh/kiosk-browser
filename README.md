@@ -133,7 +133,8 @@ timings of the connection check, are in [`schema.rs`](crates/kiosk-core/src/conf
 <a id="old-settings"></a>**From a version before 0.2:** there were two files, and `kiosk-config.json` had
 the rules of the site. Move its settings into a new `kiosk.ini` and delete it; until then the kiosk
 shows a page that says so. The names are the same without the part before the dot (`content.zoom` is
-now `zoom`), except `log_level`, `log_url_detail`, `log_max_mb`, `exit_taps` and `exit_corner`.
+now `zoom`), except `log_level`, `log_url_detail`,
+`log_max_mb`, `exit_taps` and `exit_corner`. A Google key must be called `kiosk-credential.json`.
 
 ## Staff exit
 

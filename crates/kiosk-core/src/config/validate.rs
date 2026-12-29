@@ -2,7 +2,10 @@
 
 use crate::config::schema::Settings;
 use crate::error::FieldError;
+use crate::exit::is_pin_hash;
+use crate::maintenance::next_fire;
 use crate::nav::allowlist::Allowlist;
+use chrono::Utc;
 use url::Url;
 
 /// Severity levels that `log_level` can have (spec §6).
@@ -48,6 +51,42 @@ pub fn validate(cfg: &Settings) -> Vec<FieldError> {
             cfg.logging.level.clone(),
         ));
     }
+    if cfg
+        .input
+        .pin_hash
+        .as_deref()
+        .is_some_and(|h| !is_pin_hash(h))
+    {
+        let reason = "is not what `kioskctl hash-pin` prints";
+        errors.push(FieldError::new("pin_hash", reason, ""));
+    }
+    let maintenance = &cfg.maintenance;
+    let can_come = |time: &str, zone: &str| next_fire(time, Some(zone), Utc::now()).is_some();
+    for (field, time) in [
+        ("nightly_reload", &maintenance.nightly_reload),
+        ("restart_app", &maintenance.restart_app),
+    ] {
+        if let Some(time) = time.as_deref().filter(|time| !can_come(time, "UTC")) {
+            errors.push(FieldError::new(
+                field,
+                "must be a time, such as 03:00",
+                time,
+            ));
+        }
+    }
+    if let Some(zone) = maintenance.timezone.as_deref() {
+        if !can_come("12:00", zone) {
+            let reason = "must be a time zone, such as Europe/Berlin";
+            errors.push(FieldError::new("timezone", reason, zone));
+        }
+    }
+    errors.extend(
+        web_address(
+            "connectivity_check_url",
+            &cfg.network.connectivity_check_url,
+        )
+        .err(),
+    );
     let taps = u64::from(cfg.input.exit_taps);
     for (field, value, lo, hi, zero_is_off) in [
         (

@@ -11,6 +11,10 @@ if [ $# != 2 ] || [ ! -f "$1" ] || [ ! -f "$2/kiosk.ini" ]; then
   echo "Usage: setup-usb.sh kiosk-android.apk FOLDER   (a folder with kiosk.ini)" >&2
   exit 2
 fi
+if [ -e "$2/kiosk-config.json" ]; then
+  echo "kiosk-config.json is not used any more. Move its settings to kiosk.ini and delete it." >&2
+  exit 2
+fi
 app=io.github.ptrkhh.kiosk
 door=content://$app.setup
 temporary=/data/local/tmp/kiosk-setup

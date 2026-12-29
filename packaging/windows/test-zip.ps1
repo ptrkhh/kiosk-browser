@@ -104,7 +104,7 @@ Check 'without the launcher the kiosk ends too' (Wait-For 10 { -not (Get-Process
 
 $ini | Set-Content "$folder\kiosk.ini"
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
-Start-Sleep 20 # nobody is there, so the screen saver can start even before the site has opened
+Start-Sleep 20 # no check of the site here: it can come from the cache, or the screen saver can be faster
 Save-Screen 'screensaver'
 $loads = Get-PageLoads
 Click-Screen

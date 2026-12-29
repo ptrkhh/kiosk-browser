@@ -12,9 +12,10 @@ if [ "$(id -u)" != 0 ]; then
   exit 1
 fi
 
-if [ "${1:-}" = --remove ]; then
+case "${1:-}" in
+  "") ;;
   # In braces, because this file goes away with the package.
-  {
+  --remove) {
     apt-mark unhold libwebkit2gtk-4.1-0
     # shellcheck disable=SC2086
     systemctl unmask $sleeps $logins
@@ -23,45 +24,64 @@ if [ "${1:-}" = --remove ]; then
     apt-get purge -y kiosk
     echo "Done. Restart the PC now: reboot"
     exit
-  }
-fi
+  } ;;
+  *)
+    echo "Usage: kiosk-setup [--remove]" >&2
+    exit 2
+    ;;
+esac
 
 ask() { # QUESTION: the answer is in $answer
   printf '%s ' "$1"
   read -r answer
 }
-put() { # NAME VALUE: the line can be there, be switched off or be missing
+has() { # NAME: the line is there and has a value
+  grep -q "^ *$1 *= *[^ ;#]" "$ini"
+}
+put() { # NAME VALUE: instead of the line, or of the first one that is switched off, or at the end
   value=$(printf '%s' "$2" | sed 's/[&|\\]/\\&/g')
-  grep -q "^;* *$1 *=" "$ini" || sed -i "\$a $1 =" "$ini"
-  sed -i "s|^;* *$1 *=.*|$1 = $value|" "$ini"
+  line="^ *$1 *=.*"
+  grep -q "$line" "$ini" || line="^; *$1 *=.*"
+  grep -q "$line" "$ini" || sed -i "\$a ;$1 =" "$ini"
+  sed -i "0,/$line/s|$line|$1 = $value|" "$ini"
 }
 
+if [ -e /etc/kiosk/kiosk-config.json ]; then
+  echo "kiosk-config.json is not used any more. Move its settings to $ini and delete it." >&2
+  exit 1
+fi
 if [ ! -x /usr/sbin/sshd ]; then
   echo "There is no SSH on this PC (apt install openssh-server). After the restart nobody can log in here."
   ask "Go on without it? [y/N]"
   [ "$answer" = y ] || exit 1
 fi
 
-[ -e "$ini" ] || cp /usr/share/kiosk/kiosk.ini.example "$ini"
+[ -s "$ini" ] || cp /usr/share/kiosk/kiosk.ini.example "$ini"
+sed -i 's/\r$//' "$ini" # from Windows
 for video in /usr/share/kiosk/kiosk-*.mp4; do
   [ -e "/etc/kiosk/${video##*/}" ] || cp "$video" /etc/kiosk/
 done
-while grep -q '^url *= *https://example.com/$' "$ini"; do
+while ! has url || grep -q '^ *url *= *https://example.com/ *$' "$ini"; do
   ask "Address of the site, with https:// in front:"
   case "$answer" in
     http://?* | https://?*) put url "$answer" ;;
     *) echo "That is not an address." ;;
   esac
 done
-if ! grep -q '^pin_hash *=' "$ini"; then
-  ask "PIN for the staff exit (empty: the kiosk has no exit):"
-  [ -z "$answer" ] || put pin_hash "$(/usr/lib/kiosk/kioskctl hash-pin "$answer")"
-fi
+while ! has pin_hash; do
+  ask "PIN for the staff exit, only digits (empty: the kiosk has no exit):"
+  [ -n "$answer" ] || break
+  if hash=$(/usr/lib/kiosk/kioskctl hash-pin "$answer" 2>/dev/null); then
+    put pin_hash "$hash"
+  else
+    echo "That is not a PIN."
+  fi
+done
 # The kiosk reads these files and cannot change them.
-chown root:kiosk /etc/kiosk/*
+chown root:kiosk-browser /etc/kiosk/*
 chmod 0640 /etc/kiosk/*
 if [ -e "$key" ]; then # a key that others can read is not used
-  chown kiosk: "$key"
+  chown kiosk-browser: "$key"
   chmod 0600 "$key"
 fi
 

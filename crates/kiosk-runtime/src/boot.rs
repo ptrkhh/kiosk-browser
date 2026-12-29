@@ -75,7 +75,11 @@ pub fn load(ini_path: &Path, machine_id: Option<&str>) -> (Booted, Option<String
     let ini = std::fs::read_to_string(ini_path);
     let (booted, errors) = boot(ini.as_deref().unwrap_or_default(), machine_id);
     let error = if let Err(e) = ini {
-        Some(format!("cannot read {} ({e})", ini_path.display()))
+        let hint = match e.kind() {
+            std::io::ErrorKind::InvalidData => "; save it as UTF-8",
+            _ => "",
+        };
+        Some(format!("cannot read {} ({e}{hint})", ini_path.display()))
     } else if !errors.is_empty() {
         let errors: Vec<_> = errors.iter().map(FieldError::to_string).collect();
         Some(format!("kiosk.ini: {}", errors.join("; ")))
@@ -102,6 +106,16 @@ mod tests {
         let path = dir.path().join("kiosk.ini");
         std::fs::write(&path, ini).unwrap();
         load(&path, Some("machine-01"))
+    }
+
+    /// Notepad can also save a file as "UTF-16".
+    #[test]
+    fn a_file_in_another_encoding_says_how_to_save_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kiosk.ini");
+        std::fs::write(&path, b"\xff\xfeu\0r\0l\0").unwrap();
+        let (_, error) = load(&path, None);
+        assert!(error.unwrap().contains("save it as UTF-8"));
     }
 
     #[test]

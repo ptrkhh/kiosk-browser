@@ -32,8 +32,8 @@ test -x /usr/lib/kiosk/kiosk-main
 test -x /usr/sbin/kiosk-setup
 test -d /etc/kiosk
 test -d /var/lib/kiosk
-test "$(stat -c '%a %U:%G' /etc/kiosk)" = "750 root:kiosk"
-test "$(stat -c '%a %U:%G' /var/lib/kiosk)" = "750 kiosk:kiosk"
+test "$(stat -c '%a %U:%G' /etc/kiosk)" = "750 root:kiosk-browser"
+test "$(stat -c '%a %U:%G' /var/lib/kiosk)" = "750 kiosk-browser:kiosk-browser"
 test -f /usr/share/kiosk/kiosk.ini.example
 test ! -e /etc/kiosk/kiosk.ini
 test ! -e /etc/kiosk/kiosk-credential.json

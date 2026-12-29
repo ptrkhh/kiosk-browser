@@ -25,8 +25,7 @@ pub struct NavPolicy {
 
 impl NavPolicy {
     /// `active_url` is the home URL already expanded through
-    /// `identity::expand_device_id_template` (i.e. `ConfigManager::home_url()`'s
-    /// return value) — never `url` directly, which may still carry the
+    /// `identity::expand_device_id_template` (`Booted::home_url`) — never `url` directly, which may still carry the
     /// `{device_id}` template.
     pub fn from_config(content: &Content, active_url: &str) -> NavPolicy {
         NavPolicy {

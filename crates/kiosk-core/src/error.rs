@@ -15,10 +15,15 @@ impl FieldError {
         reason: impl Into<String>,
         value: impl Into<String>,
     ) -> Self {
+        let mut value = value.into();
+        // Errors are on the screen and in the logs. Two lines can have become one.
+        if value.contains("$argon2") {
+            value.clear();
+        }
         FieldError {
             field: field.into(),
             reason: reason.into(),
-            value: value.into(),
+            value,
         }
     }
 }

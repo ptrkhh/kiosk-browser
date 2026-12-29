@@ -27,7 +27,7 @@ an empty screen.
 
 They are in `/etc/kiosk/kiosk.ini`; the [README](../../README.md#settings) explains them. Your own
 [videos](../../README.md#videos) go in the same folder. After a change: `systemctl restart kiosk`.
-For another PIN put a `;` in front of the `pin_hash` line and run `kiosk-setup` again.
+For another PIN delete what is after `pin_hash =` and run `kiosk-setup` again.
 
 **Logs.** Without a Google key they stay in `/var/lib/kiosk/spool`: `main` has those of the
 app, `launcher` those of the watchdog. To send them to Google Cloud, use a key for this device
@@ -80,3 +80,5 @@ This also deletes the settings, the logs and the Google key, and brings the log-
 kiosk-setup --remove
 reboot
 ```
+
+`apt remove kiosk` alone leaves the PC without a log-in.

@@ -12,8 +12,8 @@ After=plymouth-quit-wait.service
 
 [Service]
 Type=simple
-User=kiosk
-SupplementaryGroups=video input render
+User=kiosk-browser
+SupplementaryGroups=video input render audio
 ExecStart=/usr/lib/kiosk/kiosk-session
 Restart=always
 RestartSec=30

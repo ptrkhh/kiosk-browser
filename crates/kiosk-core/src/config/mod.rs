@@ -18,6 +18,18 @@ pub struct Parsed {
     pub warnings: Vec<String>,
 }
 
+/// Settings from before 0.2.0 whose loss nobody would notice.
+const RENAMED: &[(&str, &str)] = &[
+    (
+        "taps",
+        "is called exit_taps now, and the corner is exit_corner",
+    ),
+    (
+        "credential",
+        "is gone: call the key's file kiosk-credential.json and delete this line",
+    ),
+];
+
 /// One `name = value` per line. `;` and `#` start a comment, and a `[heading]` has no meaning: it
 /// only groups lines for the reader. An empty value is the default.
 pub fn parse(text: &str) -> Parsed {
@@ -33,32 +45,49 @@ pub fn parse(text: &str) -> Parsed {
 
     // Notepad can put a byte order mark in front.
     for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
-        let line = without_comment(line);
-        if line.is_empty() || line.starts_with('[') {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with([';', '#', '[']) {
             continue;
         }
-        // Errors about a line do not quote it: it can be the one with the PIN's hash.
-        let Some((name, text)) = line.split_once('=') else {
+        let (name, text) = line.split_once('=').unwrap_or_default();
+        let name = name.trim().to_ascii_lowercase();
+        // Not quoted, as it can be the PIN's hash, which has a "=" of its own.
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             let line = format!("line {}", index + 1);
             errors.push(FieldError::new(line, "is not `name = value`", ""));
             continue;
-        };
-        let (name, text) = (name.trim(), without_quotes(text.trim()));
-        let Some(default) = defaults.get(name) else {
+        }
+        if let Some((_, reason)) = RENAMED.iter().find(|(old, _)| *old == name) {
+            errors.push(FieldError::new(name, *reason, ""));
+            continue;
+        }
+        let Some(default) = defaults.get(&name) else {
             warnings.push(format!("unknown setting {name} (ignored)"));
             continue;
         };
-        if !names.insert(name) {
+        if !names.insert(name.clone()) {
             errors.push(FieldError::new(name, "is in the file twice", ""));
             continue;
         }
+        let text = match value_in(text.trim()) {
+            Ok(text) => text,
+            Err(reason) => {
+                errors.push(FieldError::new(name, reason, text.trim()));
+                continue;
+            }
+        };
         if text.is_empty() {
             continue;
         }
         let value = value_like(default, text).and_then(|value| {
             let mut values = values.clone();
-            values.insert(name.to_string(), value);
-            read(values.clone()).map_err(|e| e.to_string())?;
+            values.insert(name.clone(), value);
+            read(values.clone()).map_err(|e| {
+                match e.to_string().split_once("expected one of ") {
+                    Some((_, names)) => format!("must be one of {names}"),
+                    None => "is too large".to_string(),
+                }
+            })?;
             Ok(values)
         });
         match value {
@@ -104,7 +133,7 @@ fn value_like(default: &Value, text: &str) -> Result<Value, String> {
     }
 }
 
-/// `;` and `#` only start a comment at the start of the line or after a space. Inside a word they
+/// `;` and `#` only start a comment at the start or after a space. Inside a word they
 /// belong to the value: `https://app.example.com/#/kiosk`.
 fn without_comment(line: &str) -> &str {
     let mut after_space = true;
@@ -117,15 +146,25 @@ fn without_comment(line: &str) -> &str {
     line.trim()
 }
 
-fn without_quotes(value: &str) -> &str {
-    let inside = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
-    inside.unwrap_or(value)
+/// What is after the `=`, without a comment. In quotes everything belongs to the value.
+fn value_in(text: &str) -> Result<&str, &'static str> {
+    let Some(inside) = text.strip_prefix('"') else {
+        return Ok(without_comment(text));
+    };
+    match inside.split_once('"') {
+        Some((value, rest)) if without_comment(rest).is_empty() => Ok(value),
+        Some(_) => Err("has text after the closing quote"),
+        None => Err("has no closing quote"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::schema::{GestureRegion, UrlDetail};
     use super::*;
+
+    /// Of the PIN 1234.
+    const HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$fsrz9R8cQjyfR0fI1Unrsg$yP77kmD/LziluK9uN0QEZSSJDOlEYGSeb2X9qkT1dDI";
 
     fn good(text: &str) -> Settings {
         let parsed = parse(text);
@@ -200,9 +239,8 @@ mod tests {
 
     #[test]
     fn the_pin_hash_is_read_whole() {
-        let hash = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA";
-        let s = good(&format!("pin_hash = {hash}\n"));
-        assert_eq!(s.input.pin_hash.as_deref(), Some(hash));
+        let s = good(&format!("pin_hash = {HASH}\n"));
+        assert_eq!(s.input.pin_hash.as_deref(), Some(HASH));
     }
 
     #[test]
@@ -228,6 +266,12 @@ mod tests {
             ("exit_corner = middle", "exit_corner"),
             ("idle_reset_seconds = 1.5", "idle_reset_seconds"),
             ("just words", "line 1"),
+            ("nightly_reload = 3am", "nightly_reload"),
+            ("restart_app = 25:00", "restart_app"),
+            ("timezone = Berlin", "timezone"),
+            ("connectivity_check_url = gstatic", "connectivity_check_url"),
+            ("site = \"Lobby", "site"),
+            ("site = \"Lobby\" 2", "site"),
         ] {
             assert_eq!(wrong(line), [field], "{line}");
         }
@@ -236,14 +280,44 @@ mod tests {
     /// A wrong value must not reach the app: the safe page would get the zoom of 900 %.
     #[test]
     fn every_error_is_found_at_once_and_the_rest_still_counts() {
-        let parsed =
-            parse("zoom = 9\nlog_max_mb = 0\nnonsense\ndevice_id = lobby\npin_hash = $h\n");
+        let parsed = parse(&format!(
+            "zoom = 9\nlog_max_mb = 0\nnonsense\ndevice_id = lobby\npin_hash = {HASH}\n"
+        ));
         let fields: Vec<_> = parsed.errors.iter().map(|e| e.field.as_str()).collect();
         assert_eq!(fields, ["line 3", "zoom", "log_max_mb"]);
         assert_eq!(parsed.settings.content.zoom, 1.0);
         assert_eq!(parsed.settings.logging.max_mb, 50);
         assert_eq!(parsed.settings.device.device_id.as_deref(), Some("lobby"));
-        assert_eq!(parsed.settings.input.pin_hash.as_deref(), Some("$h"));
+        assert_eq!(parsed.settings.input.pin_hash.as_deref(), Some(HASH));
+    }
+
+    /// Without this the PIN pad would open and refuse every PIN.
+    #[test]
+    fn a_pin_hash_that_no_pin_can_match_is_an_error() {
+        for hash in ["4291", "$argon2id$...", &format!("'{HASH}'"), &HASH[..60]] {
+            assert_eq!(wrong(&format!("pin_hash = {hash}")), ["pin_hash"], "{hash}");
+        }
+    }
+
+    /// The hash has a "=" of its own.
+    #[test]
+    fn a_forgotten_equals_sign_is_an_error() {
+        for line in [format!("pin_hash {HASH}"), format!("pin_hash: {HASH}")] {
+            assert_eq!(wrong(&line), ["line 1"], "{line}");
+        }
+    }
+
+    #[test]
+    fn quotes_protect_a_comment_sign() {
+        let s = good("site = \"Lobby #2\" ; upstairs\ndevice_id = \"a;b\"\n");
+        assert_eq!(s.device.site, "Lobby #2");
+        assert_eq!(s.device.device_id.as_deref(), Some("a;b"));
+    }
+
+    #[test]
+    fn a_name_can_have_capital_letters() {
+        assert_eq!(good("Zoom = 2").content.zoom, 2.0);
+        assert_eq!(wrong("Zoom = 2\nzoom = 1"), ["zoom"]);
     }
 
     #[test]
@@ -256,7 +330,12 @@ mod tests {
     fn no_error_shows_the_pin_hash() {
         for text in [
             "pin_hash $argon2id$x",
-            "pin_hash = $argon2id$x\npin_hash = $argon2id$x",
+            "pin_hash: $argon2id$v=19$x",
+            "pin_hash = $argon2id$x",
+            "screensaver_seconds = 300pin_hash = $argon2id$x",
+            "exit_corner = top-leftpin_hash = $argon2id$x",
+            "log_level = infopin_hash = $argon2id$x",
+            &format!("pin_hash = {HASH}\npin_hash = {HASH}"),
         ] {
             let errors = parse(text).errors;
             assert_eq!(errors.len(), 1, "{text}");
@@ -264,20 +343,35 @@ mod tests {
         }
     }
 
-    /// From before 0.2.0. The address and the PIN still count, and the log names the rest.
+    /// For people who set a kiosk up, not for programmers.
     #[test]
-    fn an_old_file_still_opens_the_site() {
-        let parsed = parse(
-            "[kiosk]\nconfig_url = https://x.test/c.json\nregion = hq\n[bootstrap]\n\
-             url = https://a.test/\n[exit_gesture]\npin_hash = $h\ntaps = 7\nregion = top-left\n",
+    fn an_error_says_what_is_allowed() {
+        let error = |text| parse(text).errors[0].to_string();
+        assert_eq!(
+            error("exit_taps = 300"),
+            "exit_taps: is too large (got \"300\")"
         );
-        assert_eq!(parsed.errors, []);
+        let corner = error("exit_corner = middle");
+        assert!(
+            corner.starts_with("exit_corner: must be one of `top-left`"),
+            "{corner}"
+        );
+    }
+
+    /// From before 0.2.0. The staff exit would move, and the logs would no longer be sent.
+    #[test]
+    fn an_old_file_says_what_to_change() {
+        let parsed = parse(&format!(
+            "[kiosk]\nconfig_url = https://x.test/c.json\ncredential = my-key.json\n[bootstrap]\n\
+             url = https://a.test/\n[exit_gesture]\npin_hash = {HASH}\ntaps = 5\nregion = center\n",
+        ));
+        let errors: Vec<_> = parsed.errors.iter().map(FieldError::to_string).collect();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].contains("kiosk-credential.json"), "{errors:?}");
+        assert!(errors[1].contains("exit_taps") && errors[1].contains("exit_corner"));
         assert_eq!(parsed.settings.device.url, "https://a.test/");
-        assert_eq!(parsed.settings.input.pin_hash.as_deref(), Some("$h"));
-        let warnings = parsed.warnings.join("\n");
-        for name in ["config_url", "region", "taps"] {
-            assert!(warnings.contains(name), "{name}: {warnings}");
-        }
+        assert_eq!(parsed.settings.input.pin_hash.as_deref(), Some(HASH));
+        assert!(parsed.warnings.join("\n").contains("config_url"));
     }
 
     /// The file we ship must work as it is, and so must every line in it that is switched off.
@@ -293,7 +387,8 @@ mod tests {
                     .unwrap_or(line)
             })
             .collect::<Vec<_>>()
-            .join("\n");
+            .join("\n")
+            .replace("$argon2id$...", HASH);
         let all = good(&all);
         assert!(all.input.pin_hash.is_some() && !all.content.allowlist.is_empty());
     }

@@ -270,10 +270,10 @@ def install(pc, deb):
     # The log-in screen of Ubuntu Desktop.
     pc.run("DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends gdm3")
 
-    print(pc.run(f"printf 'http://10.0.2.2:{SITE_PORT}/?a=1&b=2\\n1234\\n' | kiosk-setup"))
+    print(pc.run(f"printf 'http://10.0.2.2:{SITE_PORT}/?a=1&b=2\\nab12\\n1234\\n' | kiosk-setup"))
     settings = pc.run("cat /etc/kiosk/kiosk.ini")
     assert f"\nurl = http://10.0.2.2:{SITE_PORT}/?a=1&b=2\n" in settings and "\npin_hash = $argon2" in settings, settings
-    pc.run("kiosk-setup </dev/null")
+    pc.run("sed -i 's/$/\\r/' /etc/kiosk/kiosk.ini; kiosk-setup </dev/null")  # as saved on Windows
     assert pc.run("cat /etc/kiosk/kiosk.ini") == settings, "a second set-up changed the settings"
     print("ok: kiosk-setup", flush=True)
 
@@ -370,6 +370,8 @@ def use(pc, deb):
 
     settings = "sha256sum /etc/kiosk/*"
     before = pc.run(settings)
+    # Before 0.2.0 the kiosk ran as root, and so did its files.
+    pc.run("chown -R root: /etc/kiosk /var/lib/kiosk")
     opens(pc, "after an update",
           lambda: pc.run(f"DEBIAN_FRONTEND=noninteractive apt-get install -yq --reinstall ./{deb.name}"),
           "9-updated")
@@ -386,10 +388,12 @@ def use(pc, deb):
     assert pc.run("systemctl is-active kiosk || true") == "inactive", "the kiosk came back by itself"
     print("ok: the kiosk stays closed", flush=True)
     assert not pc.run("grep -rl egress.filter_absent /var/lib/kiosk/spool || true"), "nothing was blocked"
+    warnings = pc.run("grep -rh config.warn /var/lib/kiosk/spool || true")
+    assert not warnings, f"needless warnings in the log: {warnings[:900]}"
 
     opens(pc, "started again", lambda: pc.run("systemctl start kiosk"), "11-started")
-    assert pc.run("ps -o user= -C kiosk-main | sort -u") == "kiosk", "it runs with too many rights"
-    pc.run("runuser -u kiosk -- sh -c '! [ -w /etc/kiosk ] && ! [ -w /etc/kiosk/kiosk.ini ]'")
+    assert pc.run("ps -o user:20= -C kiosk-main | sort -u") == "kiosk-browser", "it runs with too many rights"
+    pc.run("runuser -u kiosk-browser -- sh -c '! [ -w /etc/kiosk ] && ! [ -w /etc/kiosk/kiosk.ini ]'")
 
     pc.run("DEBIAN_FRONTEND=noninteractive kiosk-setup --remove")
     assert pc.run("ls -d /etc/kiosk /var/lib/kiosk || true") == "", "files of the kiosk are left"

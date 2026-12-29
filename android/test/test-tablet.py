@@ -164,7 +164,9 @@ class Tablet:
 
     def text(self):
         shell("uiautomator dump /sdcard/view.xml", check=False)
-        return " ".join(re.findall(r'text="([^"]+)"', shell("cat /sdcard/view.xml", check=False)))
+        # In single quotes when the text itself has a double one.
+        found = re.finditer(r"""text=(["'])(.*?)\1""", shell("cat /sdcard/view.xml", check=False), re.S)
+        return " ".join(text[2] for text in found)
 
     def front(self):
         line = re.search(r"(?:topResumedActivity|ResumedActivity)\S*[:=].*", shell("dumpsys activity activities"))

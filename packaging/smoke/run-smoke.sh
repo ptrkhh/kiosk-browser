@@ -332,8 +332,6 @@ event_count() { spool_events | grep -cF "\"event\":\"$1\""; }
 # Count spool lines whose jsonPayload.event equals $1 AND jsonPayload.reason equals $2.
 event_count_with_reason() { spool_events | grep -F "\"event\":\"$1\"" | grep -cF "\"reason\":\"$2\""; }
 
-config_rev_at_least() { [ "$(config_applied_rev_count "$1")" -ge "$2" ]; }
-
 # --- offline-page oracle -------------------------------------------------------
 # The one externally observable proof that the bundled offline page actually
 # rendered. On Linux offline.html opens the video by the `file://` address the app
@@ -478,7 +476,7 @@ scenario_1() {
   start_kiosk x11
   wait_until 15 httpd_get_at_least /home.html 1
   # The spool is written on its own thread, so the event can come after the page load.
-  wait_until 20 config_rev_at_least 1 1
+  wait_until 20 event_at_least config.applied 1
 
   check "kiosk-main alive after boot" "$(kiosk_alive && echo yes || echo no)" yes
   check "config.applied exactly once" "$(event_count config.applied)" 1
