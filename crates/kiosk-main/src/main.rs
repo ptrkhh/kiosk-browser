@@ -917,6 +917,11 @@ async fn main() {
             // yields a fullscreen kiosk on whatever monitor Tauri picked, rather than a
             // small floating window.
             if !windowed {
+                // cage 0.2 (Ubuntu 26.04) crashes if a window asks for full screen before it is
+                // on the screen.
+                if cfg!(target_os = "linux") {
+                    let _ = window.show();
+                }
                 let _ = window.set_fullscreen(true);
             }
             let _ = window.show();

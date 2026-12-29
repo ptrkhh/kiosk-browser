@@ -1,7 +1,11 @@
 [Unit]
 Description=kiosk browser
+# Without settings there is no staff exit: whoever just installed the package could not go on.
+ConditionPathExists=/etc/kiosk/kiosk.ini
 StartLimitIntervalSec=0
 After=systemd-user-sessions.service
+# The start-up logo has the screen until then.
+After=plymouth-quit-wait.service
 
 [Service]
 Type=simple
@@ -12,6 +16,9 @@ RestartPreventExitStatus=86
 SuccessExitStatus=86
 RuntimeDirectory=kiosk
 RuntimeDirectoryMode=0700
+# Only for PCs that draw without a graphics chip: with several threads Ubuntu 24.04 shows pictures
+# that are not finished yet.
+Environment=LP_NUM_THREADS=0
 # cage does not start without it, and systemd does not set it for a system service.
 Environment=XDG_RUNTIME_DIR=/run/kiosk
 KillMode=control-group

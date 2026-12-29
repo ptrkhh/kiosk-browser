@@ -1,124 +1,152 @@
-# Linux kiosk lockdown runbook
+# Linux kiosk
 
-Target: Debian 12, cage 0.1.4-4 floor (the in-session probe used cage 0.1.5).
-Run every command as root on a newly provisioned or disposable device.
+For PCs with Ubuntu 24.04 LTS or 26.04 LTS, 64-bit Intel or AMD. Ubuntu Server is the better
+start, because it has no desktop; Ubuntu Desktop works too. Use a PC that is only a kiosk, and run
+every command as root (`sudo -i`), in this order.
 
-## 1. Provision operator files
+**After step 4 nobody can log in at the PC itself.** To service it later, install SSH now and try
+it from another computer. Without SSH the only way back in is a USB stick.
 
-The package installs examples only. The settings themselves belong to the device, so an
-update never changes them:
+```sh
+apt update
+apt install openssh-server
+apt install ./kiosk_*_amd64.deb
+```
 
-    install -d -m 0750 -o root -g root /etc/kiosk /var/lib/kiosk
-    install -m 0640 -o root -g root /usr/share/kiosk/kiosk.ini.example /etc/kiosk/kiosk.ini
-    install -m 0640 -o root -g root /usr/share/kiosk/kiosk-config.json.example /etc/kiosk/kiosk-config.json
-    install -m 0644 /path/to/kiosk-offline.mp4 /etc/kiosk/kiosk-offline.mp4
+The kiosk runs in cage, a small window manager that shows one program on the whole screen and has
+no desktop behind it. It starts only when there is a `kiosk.ini`.
 
-Set the address of the site in `/etc/kiosk/kiosk.ini`. The README explains the settings. Then:
+## 1. Settings
 
-    systemctl enable --now kiosk.service
+The package brings examples only. Your settings stay as they are when you update the package.
 
-After a later change: `systemctl restart kiosk.service`.
+```sh
+install -m 0640 /usr/share/kiosk/kiosk.ini.example /etc/kiosk/kiosk.ini
+install -m 0640 /usr/share/kiosk/kiosk-config.json.example /etc/kiosk/kiosk-config.json
+nano /etc/kiosk/kiosk.ini
+```
+
+Set the address of the site in `kiosk.ini`. The [README](../../README.md#settings) explains the
+settings. The offline video goes to `/etc/kiosk/kiosk-offline.mp4`.
+
+This adds the staff exit to `kiosk.ini`: seven taps in the top left corner, then the PIN. Use your
+own PIN instead of 4291:
+
+```sh
+printf '\n[exit_gesture]\npin_hash = %s\ntaps = 7\nregion = top-left\n' \
+  "$(/usr/lib/kiosk/kioskctl hash-pin 4291)" >> /etc/kiosk/kiosk.ini
+```
+
+After a later change: `systemctl restart kiosk`.
 
 **Logs.** Without a Google key they stay in `/var/lib/kiosk/spool`: `main` has those of the
 app, `launcher` those of the watchdog. To send them to Google Cloud, use a key for this device
 only, with nothing but `logging.logWriter`, and turn on the `credential` line in `kiosk.ini`:
 
-    /usr/lib/kiosk/kiosk-provision-credential /path/to/device-key.json
-    stat -c '%a %U:%G' /etc/kiosk/kiosk-credential.json    # 600 root:root
+```sh
+/usr/lib/kiosk/kiosk-provision-credential /path/to/device-key.json
+```
 
 A key file that other users can read is not used: the site still shows, and the log has a
 `config.warn` for `kiosk.credential`.
 
-Verify:
+## 2. Sleep and updates
 
-    test -f /etc/kiosk/kiosk.ini
-    test -s /etc/kiosk/kiosk-offline.mp4
-    systemctl is-enabled kiosk.service
+The package cannot be installed next to the usual screen savers. Turn off sleep, and choose
+yourself when the browser part is updated:
 
-## 2. Console and seat
+```sh
+systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+apt-mark hold libwebkit2gtk-4.1-0
+```
 
-cage is invoked without -s; cage 0.1.4-4 therefore leaves VT switching
-disabled by default. Remove alternate login paths:
+**The hold also stops security updates of the browser part.** Update it regularly, together with
+the kiosk:
 
-    sed -i 's/^#\?NAutoVTs=.*/NAutoVTs=0/;s/^#\?ReserveVT=.*/ReserveVT=0/' /etc/systemd/logind.conf
-    systemctl mask getty@.service
-    systemctl disable getty.target
+```sh
+apt-mark unhold libwebkit2gtk-4.1-0
+apt update && apt upgrade
+apt install ./kiosk_*_amd64.deb
+apt-mark hold libwebkit2gtk-4.1-0
+reboot
+```
 
-Verify:
+If the screen freezes and does not recover within a minute, turn the PC off and on.
 
-    systemctl list-units 'getty@*' --all --no-legend | grep -q . && exit 1 || true
-    loginctl seat-status seat0
+## 3. An account of its own
 
-The technician chord is the in-session escape. The image intentionally leaves
-no VT/getty route.
+By default the kiosk runs as root, which needs no further setup. An account of its own is safer:
+somebody who breaks into the browser then does not own the whole PC.
 
-## 3. Blanking, sleep and updates
+```sh
+systemctl stop kiosk
+apt install -y seatd
+adduser --system --group --home /var/lib/kiosk --no-create-home kiosk
+chown -R kiosk:kiosk /var/lib/kiosk
+chown -R root:kiosk /etc/kiosk
+mkdir -p /etc/systemd/system/kiosk.service.d
+cat > /etc/systemd/system/kiosk.service.d/account.conf <<'END'
+[Unit]
+Wants=seatd.service
+After=seatd.service
+[Service]
+User=kiosk
+SupplementaryGroups=video input render
+END
+systemctl daemon-reload
+```
 
-The package conflicts with common idle blankers. Explicitly mask sleep paths
-and keep logind idle actions disabled:
+If you use a Google key, give it to that account, and again after you replace the key:
+`chown kiosk: /etc/kiosk/kiosk-credential.json`. If you do this step later, end it with
+`systemctl start kiosk`.
 
-    systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
-    sed -i 's/^#\?IdleAction=.*/IdleAction=ignore/' /etc/systemd/logind.conf
-    systemctl daemon-reload
+## 4. Screen and log-in
 
-Verify:
+The first line keeps the login screen of Ubuntu Desktop from starting; it would take the screen.
+The others remove the text log-ins that a keyboard could reach:
 
-    for unit in sleep.target suspend.target hibernate.target hybrid-sleep.target; do test "$(systemctl is-enabled "$unit")" = masked; done
-    dpkg -l | grep -E 'swayidle|xautolock|xscreensaver|light-locker|gnome-screensaver|xfce4-power-manager' && exit 1 || true
-    systemctl is-enabled unattended-upgrades 2>/dev/null | grep -Eq 'disabled|masked' || true
-    apt-mark hold libwebkit2gtk-4.1-0
-    apt-mark showhold | grep -q '^libwebkit2gtk-4.1-0$'
+```sh
+systemctl set-default multi-user.target
+mkdir -p /etc/systemd/logind.conf.d
+printf '[Login]\nNAutoVTs=0\nReserveVT=0\nIdleAction=ignore\n' > /etc/systemd/logind.conf.d/kiosk.conf
+systemctl mask getty@.service getty@tty1.service
+reboot
+```
 
-For a frozen screen that has not recovered within 60 seconds, power-cycle.
-There is intentionally no VT, getty or SSH recovery route on a conforming
-image.
+The kiosk is on the screen a few seconds after the start. cage does not switch to another text
+screen with Ctrl+Alt+F1 to F12. The staff exit ends at an empty screen; to work on the PC, use SSH
+or a USB stick.
 
-## 4. On-screen keyboard
+## 5. Check
 
-No OSK package is required. cage 0.1.4-4 and 0.1.5 expose no layer-shell or
-input-method surface for an independent OSK; the application therefore injects
-its bundled keyboard into the deployed page at document start. It is a
-usability feature, not a security boundary. Walk every text-entry surface on
-the target site and record the result in H4b of the hardware checklist.
+Try every field of your site by touch. The kiosk brings its own on-screen keyboard (English layout)
+and opens it for every text field, but not for fields inside a frame from another page.
 
-## 5. Service user
+Over SSH:
 
-The shipped default is root because it needs no additional seat package. The
-non-root promotion recipe is:
+```sh
+systemctl status kiosk --no-pager
+grep -rl egress.filter_absent /var/lib/kiosk/spool
+```
 
-    adduser --system --group kiosk
-    usermod -aG _seatd,video,input,render kiosk
-    systemctl enable --now seatd
-    chown -R kiosk:kiosk /etc/kiosk /var/lib/kiosk
-    sed -i 's/^ExecStart=/User=kiosk\nSupplementaryGroups=video input render _seatd\nExecStart=/' /lib/systemd/system/kiosk.service
-    systemctl daemon-reload
-    systemctl restart kiosk.service
+The kiosk must be active, and the second command must find nothing. An `egress.filter_absent` in
+the log means that the addresses the site loads from are not limited. The very first page after a
+start can load before the limit is ready.
 
-Verify:
+Every pull request installs the package on both Ubuntu versions in a virtual PC, with the commands
+of this page, and tries the start, the keyboard, an update and the staff exit
+([`test-vm.py`](test-vm.py)). It cannot try your screen, touch device or graphics card: use the
+[hardware checklist](../../docs/testing/linux-hardening-checklist.md) for those.
 
-    loginctl seat-status seat0
-    stat -c '%a %U:%G' /etc/kiosk/kiosk-credential.json
-    systemctl show -p User kiosk.service
+## 6. Remove the kiosk
 
-## 6. Evidence and recovery
+This also deletes the settings, the logs and the Google key, and brings the log-in back:
 
-Capture package and image state:
-
-    dpkg -l > "snapshot-$(date +%F).txt"
-    dpkg-query -W -f='${binary:Package}\t${Version}\t${db:Status-Abbrev}\n' > "snapshot-$(date +%F).tsv"
-    cage -v >> "snapshot-$(date +%F).tsv"
-
-Verify the local durable record before sign-off:
-
-    find /var/lib/kiosk/spool -name '*.jsonl' -type f -exec grep -H -E 'egress\.filter_absent' {} + && exit 1 || true
-    systemctl status kiosk.service --no-pager
-    journalctl -u kiosk.service -b --no-pager | tail -50
-
-The native WebKit content filter is the only egress block on Linux (there is no
-CSP belt — it ran before `<head>` existed and never took effect). An
-`egress.filter_absent` line in the log means nothing is blocked, so operators
-must alert on it. The first page load can also start before the filter is
-ready, so boot-time subresources may leak once.
-
-H5 remains a real-device 72-hour offline-video soak. The CI harness is not a
-substitute for hardware visual and compositor checks.
+```sh
+apt purge -y kiosk
+apt-mark unhold libwebkit2gtk-4.1-0
+systemctl unmask getty@.service getty@tty1.service sleep.target suspend.target hibernate.target hybrid-sleep.target
+rm -rf /etc/systemd/logind.conf.d/kiosk.conf /etc/systemd/system/kiosk.service.d /etc/kiosk /var/lib/kiosk
+systemctl set-default graphical.target
+reboot
+```
