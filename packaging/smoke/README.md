@@ -7,38 +7,20 @@ the Debian endurance job invoke them through the ignored tests in
 ## Run it
 
 ```bash
-KIOSK_CONFIG_PUBKEY_B64=<see below> cargo build --release -p kiosk-main
-cargo build --release -p kiosk-core --example kioskctl
-cargo test --release -p kiosk-smoke --no-run
-SMOKE_TEST="$(find target/release/deps -maxdepth 1 -type f -name 'smoke_linux-*' -perm -111 | head -n 1)"
+cargo build --release -p kiosk-main -p kiosk-launcher
+cargo build --release -p kiosk-main --example clear_probe
+cargo build --release -p kiosk-smoke --bin fixture-httpd
+SMOKE_TEST="$(cargo test --release -p kiosk-smoke --no-run --message-format=json |
+  jq -r 'select(.target.name == "smoke_linux") | .executable // empty')"
 KIOSK_SMOKE_I_MEAN_IT=1 KIOSK_BIN=target/release/kiosk-main \
-  KIOSKCTL_BIN=target/release/examples/kioskctl \
-  KIOSK_SIGNING_KEY_B64=<ephemeral-seed> \
+  KIOSK_LAUNCHER=target/release/kiosk-launcher \
+  KIOSK_HTTPD_BIN=target/release/fixture-httpd \
   KIOSK_SMOKE_DRIVER="$PWD/packaging/smoke/run-smoke.sh" \
   "$SMOKE_TEST" --ignored --exact scenario_1_boot_and_fullscreen
 ```
 
-Scenarios 8–17 also require the release `kioskctl`, a matching ephemeral
-`KIOSK_SIGNING_KEY_B64`, and the release `fixture-httpd`; CI supplies all three.
 The harness deliberately wipes `/var/lib/kiosk` between scenarios, so the
 explicit `KIOSK_SMOKE_I_MEAN_IT=1` acknowledgement is required.
-
-`kiosk-main` must be built with the pinned public key that matches the signed
-fixtures below baked in via `option_env!` at **compile time** — `signature::pinned_key()`
-reads `KIOSK_CONFIG_PUBKEY_B64` through `option_env!`, not `std::env::var`, so
-setting the variable only for the harness run (not the build) leaves the binary
-rejecting every signed config fail-closed. The pinned key for this fixture set:
-
-```
-KIOSK_CONFIG_PUBKEY_B64=ZVW08teLiFV5pIQ7YKNrMZMP8EFqJHyHcHvKYQ9Pyeo=
-```
-
-The matching private signing seed was used once, locally, to sign the static
-fixtures below and then discarded — it is not committed (same discipline as
-`docs/testing/p1d2-signed-config-smoke.md`'s "Security" section). Probe
-scenarios generate their signed variants at runtime with the ephemeral seed;
-if a static fixture changes, regenerate a key pair, sign the fixture with
-`kioskctl`, and rebuild `kiosk-main` with the new public key.
 
 `KIOSK_BIN` (or the legacy `KIOSK_MAIN`) overrides the binary path.
 
@@ -64,17 +46,17 @@ asserting the black fallback.
 
 | # | Proves | Mechanism |
 |---|---|---|
-| 1 | Boot → splash → remote home commits, on a genuinely signed+verified config, window reaches fullscreen | boots against `fixtures/config.json`; the fixture httpd's access log is the "the browser really fetched this" oracle, `config.applied{revision:1}` in the spool is the "the signature verified and the FSM applied it" oracle |
+| 1 | Boot → splash → remote home commits, window reaches fullscreen | boots against `fixtures/config.json`; the fixture httpd's access log is the "the browser really fetched this" oracle, `config.applied{revision:1}` in the spool is the "kiosk-config.json was used" oracle |
 | 2 | Off-allowlist main-frame nav is blocked exactly once; target=_blank semantics | `fixtures/home.html` drives itself (see "Why the pages drive themselves") |
 | 3 | Offline fallback: a failed reload falls to the bundled offline page | stops the fixture httpd, the page's own `location.reload()` hits a closed port |
 | 4 | Renderer crash → `webview.crash` spooled, recovery navigates home | `pkill -f WebKitWebProcess` against the real subprocess (confirmed via `ps` before writing this: `/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess`) |
 | 5 | Iframe main-frame-scope pin: an off-allowlist iframe is blocked with no leak into the top-level FSM | `fixtures/iframe-host.html`, loaded directly as `content.url` via `fixtures/config-iframe.json` |
 | 6 | Profile clear completion: the privacy gate receives exactly one completion event | `kiosk-main --example clear_probe` uses the production `clear::clear` callback |
-| 7 | Malformed bootstrap enters the safe renderer without a remote fetch | `fixtures/kiosk-malformed.ini`; device id is sourced from `/etc/machine-id` |
+| 7 | A broken `kiosk.ini` or `kiosk-config.json` shows the safe page and never opens the site | `fixtures/kiosk-malformed.ini`, then a `kiosk-config.json` cut off after `{` |
 | 8 | Native egress filter and the filter-degrade path | `hardening.html` drives off-list image/CSS/fetch/beacon/service-worker requests; the regular-file filter variant must emit `config.error` |
 | 9 | Attachment downloads are cancelled before persistence | `download.html` reaches the attachment response, while the spool records `nav.blocked{reason:download}` and `/var/lib/kiosk` stays clear |
 | 10 | Dialog/chrome suppression, bundled keyboard, print and beforeunload | `controls.html` plus real XTest right-click on the Xwayland floor |
-| 11 | Permission default-deny and signed camera capability | `permissions.html` records geolocation/camera outcomes in denied and capability-enabled boots |
+| 11 | Permission default-deny and the camera setting | `permissions.html` records geolocation/camera outcomes in denied and capability-enabled boots |
 | 12 | Bus-less keep-awake degradation is non-fatal | `systemd-inhibit` child failure becomes `config.warn{field:display.keep_awake}` |
 | 13 | cage → launcher → main chain and child restart | the real release launcher runs under cage; killing its main child must produce a fresh home load |
 | 14 | Technician exit through the real cage chain | Xwayland chord and pin pad drive exit status 86 through cage |
@@ -113,39 +95,6 @@ undisturbed. `on_new_window`/`handle_user_message`'s double-borrow question
 (the first carry-forward — see Concerns) is therefore **not settled** by this
 run; it needs a real input device.
 
-## The boot/fetch race (why bootstrap.url must match content.url per scenario)
-
-`ConfigManager::boot()` (`crates/kiosk-core/src/config/mod.rs`) resolves the
-FIRST navigation target synchronously, from local state only — last-good (none,
-on a wiped `/var/lib/kiosk`) or `[bootstrap] url` — before any network fetch has
-even started. That first `AppEvent::ConfigApplied` is sent from a task spawned
-inside `.setup()`. Independently, `fetch::run` is spawned much earlier in
-`main()`, before `tauri::Builder` even starts, and its `tokio::time::interval`
-fires its first tick immediately — so against a local fixture httpd, the whole
-fetch → JCS canonicalize → Ed25519 verify → apply → `tx.send` round trip was
-observed completing in **~14ms**, plausibly before `.setup()` (real GTK/WebKit
-window construction) has even run. Both `AppEvent::ConfigApplied` sends land in
-the driver's channel, in whichever order won that race, and the driver
-processes both — but when their URLs differ, that is *two* real
-`window.navigate()` calls in quick succession, and the second cancels the
-first's in-flight load before it ever reaches the network. Confirmed
-empirically: pointing `content.url` at `iframe-host.html` while `[bootstrap] url`
-stayed on `home.html` produced **zero** `GET /iframe-host.html` in the fixture
-httpd's access log even after three minutes — the boot navigation to
-`home.html` always won, and `home.html`'s own script (not any iframe) was what
-produced the one `nav.blocked` that made this failure look, at a glance, like a
-passing iframe test.
-
-This is a fixture-specific race, not a `kiosk-main` bug: production points
-`config_url` at a real remote host, where network latency alone would put the
-fetch's completion safely after boot's own navigation; only a local, near-zero-
-latency loopback fixture makes the two land close enough to interleave.
-`kiosk-reload.ini`/`kiosk-iframe.ini` fix this the direct way — make
-`[bootstrap] url` equal that scenario's signed `content.url`, so either the
-first navigation already lands on the intended page, or a same-URL
-`ConfigApplied` arriving later is a documented no-op (`state.rs`'s `Online +
-ConfigApplied` arm) rather than a second, colliding navigate.
-
 ## Fixtures
 
 - `fixtures/home.html` — scenario 2/3's content: self-drives an off-allowlist
@@ -157,22 +106,11 @@ ConfigApplied` arm) rather than a second, colliding navigate.
   one off-allowlist iframe (`http://evil.test/...`, never served — the guard
   must cancel before any DNS attempt, which it does: no external network is
   ever touched).
-- `fixtures/kiosk.ini`, `fixtures/kiosk-reload.ini`, `fixtures/kiosk-iframe.ini`
-  — three bootstrap configs; `config_url` always points at
-  `http://localhost:8099/config.json`, which the harness serves from a
-  refreshable staging copy of `fixtures/`, swapping in whichever signed variant
-  the current scenario needs via `stage_config`. `[bootstrap] url` in each ini
-  is **deliberately set to the same page as that scenario's signed
-  `content.url`** — see "The boot/fetch race" below for why that has to match
-  rather than differ.
+- `fixtures/kiosk.ini` — the device settings of every scenario but the malformed one.
 - `fixtures/config.json`, `fixtures/config-reload.json`, `fixtures/config-iframe.json`
-  — three genuinely signed configs (all `revision: 1`, all `device_id: smoke-01`
-  matching each ini's `[kiosk] device_id`), differing only in `content.url`.
-  **Three config variants and three ini variants, not one-of-each** — the extra
-  variants keep the bootstrap URL aligned with each probe
-  (no click mechanism exists to chain scenario progression through a single
-  config the way the brief's design implicitly assumed, and the boot/fetch race
-  below forced the ini variants specifically).
+  — three variants of `kiosk-config.json` that differ only in `content.url`.
+  `stage_config` picks one for the next start; `stage_probe_config` makes one with `jq` for
+  the other pages.
 - `fixtures/kiosk-credential.json` — a syntactically well-formed but fake
   service-account JSON. `ServiceAccount::from_json` only checks the three
   fields are non-empty (no PEM validation at boot or at telemetry-build time —

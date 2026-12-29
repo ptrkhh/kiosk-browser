@@ -12,7 +12,7 @@ pub struct Args {
     /// <path>` names a DIRECTORY, not the ini file itself — `kiosk.ini` inside it.
     pub config: Option<String>,
     /// P1-F1 Task 2: the launcher's watchdog escalation flag. When set, `main`
-    /// skips the config fetch / prober / remote driver entirely and renders the
+    /// skips the prober and the site entirely and renders the
     /// bundled `safe.html` instead — see `main.rs`'s `args.safe` branch.
     pub safe: bool,
 }

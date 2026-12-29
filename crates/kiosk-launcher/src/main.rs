@@ -33,7 +33,7 @@ fn resolve_config_dir(args: impl Iterator<Item = String>) -> PathBuf {
     }
 }
 
-/// The data dir (spool, cache, last-good) — `%ProgramData%\kiosk\` (spec §4),
+/// The data dir (spool, cache, PIN lockout) — `%ProgramData%\kiosk\` (spec §4),
 /// never operator-overridden. The same rule as kiosk-main's `resolve_data_dir`:
 /// the launcher's `spool/launcher` partition and the `spool/main` partition it
 /// drains have to land in the same place.

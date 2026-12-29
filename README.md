@@ -3,28 +3,19 @@
 A locked-down, single-URL kiosk browser (Rust + Tauri 2 / WebView2) for unattended
 displays. Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-design.md`](docs/superpowers/specs/2026-07-05-kiosk-browser-design.md).
 
-> **Status: P1 — Windows deployable MVP, code-complete.** Landed: `kiosk.ini` bootstrap +
-> signed remote config (Ed25519, device-binding, anti-rollback), Cloud Logging telemetry
-> (trusted time, tiered spool), the connectivity prober + navigation allowlist, the full
-> §7 webview hardening set, the native idle-reset privacy gate + exit gesture + PIN pad
-> (exit 86), the app's own hang check, the launcher watchdog (restart, backoff, safe mode,
-> Job-Object kill-on-close), nightly reload, and the WiX MSI + §7.2 lockdown runbook. **Before
-> a secure production deploy:** hardware smoke validation, and two SEC-09 release blockers (the
-> credential check is switched off in new installs, and the credential is not in an OS keystore
-> — see [`packaging/windows/lockdown.md`](packaging/windows/lockdown.md) §7).
-> Linux (P2, WebKitGTK) is built too: a `.deb` for Debian 12, with its own guide in
-> [`packaging/linux/lockdown.md`](packaging/linux/lockdown.md). It has not run on a real kiosk
-> yet. Android (P3) is a later phase.
+> **Status: not finished yet, and not run on a real kiosk since 2026-12-29.** The Windows and
+> Linux apps are built and tested automatically. The Android app is being built. What the app
+> will not do, on purpose, is under [Known limitations](#known-limitations).
 
-### What's in P1 (Windows MVP)
+### What it does
 
-- **Config** — `kiosk.ini` bootstrap + remote JSON, **Ed25519-signed** (RFC 8785 JCS) with per-device binding + anti-rollback, whole-document validation, last-good store.
-- **Telemetry** — Google Cloud Logging (RS256 JWT auth), NTP-independent trusted time, crash-durable severity-tiered spool, rate limiting.
-- **Connectivity + navigation** — damped online/offline prober, default-deny URLPattern allowlist + scheme guard (`nav::decide`).
+- **Settings** — two files next to the app: `kiosk.ini` for the device and `kiosk-config.json` for the site. No server and no account needed. With a wrong value in them the kiosk shows a page with the error instead of the site; a misspelled name only gives a warning in the log.
+- **Logs** — kept on the device, and sent to Google Cloud Logging if you add a key.
+- **Connectivity + navigation** — damped online/offline prober, default-deny URLPattern allowlist + scheme guard (`nav::decide`). A video plays while the site cannot be reached.
 - **Webview hardening (§7)** — context-menu/devtools/zoom/pinch/autofill off, script-dialog + permission policy, egress containment (subresource allowlist), document-start injection, shortcut blocking, renderer crash/hang recovery.
 - **Native input (§3.5)** — idle-session reset with an async **profile-clear privacy gate**, tap + technician-chord exit gesture, **argon2id PIN pad** (exit code 86) with persisted lockout.
-- **Supervision** — `kiosk-main` checks itself and ends when it hangs; the `kiosk-launcher` watchdog starts it again: backoff, **safe mode + escalation**, Job-Object kill-on-close, single-instance mutex, orphan-spool drain.
-- **Lifecycle + security** — `--safe` page, DST-safe nightly reload, SEC-09 credential permission check (built, but `dist-template/kiosk.ini` switches it off), WiX MSI + Authenticode + the §7.2 OS-lockdown runbook.
+- **Supervision** — `kiosk-main` checks itself and ends when it hangs; the `kiosk-launcher` watchdog starts it again: backoff, **safe mode + escalation**, Job-Object kill-on-close, single-instance mutex.
+- **Lifecycle** — `--safe` page, DST-safe nightly reload.
 
 All subsystems host-tested where pure (600+ tests across the crates). The Windows layers were smoke-tested on a real device against real GCP, but the changes since 2026-12-29 (the app's own hang check, one offline screen) have not run on one yet. Design of record: the spec linked above; per-phase specs/plans live under [`docs/superpowers/`](docs/superpowers/).
 
@@ -40,7 +31,7 @@ All subsystems host-tested where pure (600+ tests across the crates). The Window
 
 ```bash
 cargo build --workspace
-cargo run -p kiosk-main -- --config <dir>   # <dir> holds kiosk.ini (+ credential, offline mp4)
+cargo run -p kiosk-main -- --config <dir>   # <dir>: a copy of dist-template/
 cargo run -p kiosk-main -- --windowed       # dev: decorated 1280×800
 cargo run -p kiosk-main -- --safe           # bundled safe page (device id + last error), no remote
 cargo test --workspace
@@ -48,8 +39,6 @@ cargo test --workspace
 
 Lint gates (CI + before every commit): `cargo fmt --check`,
 `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
-
-Release CI must sign `kiosk-main.exe` and `kiosk-launcher.exe`, build and sign the MSI, then build the Burn bundle from that signed MSI and sign the bundle. Use [`packaging/windows/sign.ps1`](packaging/windows/sign.ps1); store the PFX and its password as protected CI secrets, never repository files or command-line literals. The current CI workflow builds unsigned test artifacts only; unsigned releases must fail the release gate because SmartScreen and enterprise GPO can block them (spec §9). Full commands are in [`packaging/windows/README.md`](packaging/windows/README.md#authenticode-signing).
 
 **Windows deployment target: x64 (Intel/AMD, `x86_64-pc-windows-msvc`) only** — aarch64
 Windows is not a target. The section below is a build tip for developers whose *workstation*
@@ -74,6 +63,44 @@ cargo +stable-x86_64-pc-windows-msvc build -p kiosk-main
 The resulting x64 binary runs under emulation; WebView2 and the Win32 input hooks behave
 identically (the P0 gate below was validated this way).
 
+## Settings
+
+Both files are read once, when the app starts, so restart the kiosk after a change. Copy them
+from [`dist-template/`](dist-template). On Windows they stay next to the programs, on Linux
+they go in `/etc/kiosk`.
+
+**`kiosk.ini`** — this device:
+
+| Setting | Meaning |
+|---|---|
+| `[bootstrap] url` | the address of the site; the only required setting |
+| `[kiosk] device_id` | the device's name in the logs; empty: the computer's own ID |
+| `[kiosk] site`, `region` | where the device stands, for the logs |
+| `[kiosk] credential` | the file name of a Google key; without it the logs stay on the device |
+| `[kiosk] project_id` | the Google Cloud project, if it is not the one in the key |
+| `[exit_gesture] pin_hash`, `taps`, `region` | the staff exit: how many taps, where (`top-left`, `top-right`, `bottom-left`, `bottom-right`, `center`), and the PIN |
+
+**`kiosk-config.json`** — the site; every setting is optional, and so is the file:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `content.url` | — | an address that replaces the one in `kiosk.ini`; `{device_id}` in it becomes the device's name |
+| `content.allowlist` | `[]` | what the site may open and load. Empty: everything on the site's own server and nothing else. If you fill it in, list the site's own server too: `["https://example.com/*", "https://cdn.example.com/*"]` |
+| `content.idle_reset_seconds` | `180` | go back to the start page after this long without a touch; `0`: never |
+| `content.clear_data_on_reset` | `true` | also delete cookies, forms and logins at that moment |
+| `content.zoom` | `1.0` | page size |
+| `content.permissions` | all `false` | `camera`, `microphone`, `geolocation`, `notifications`, `clipboard_read` |
+| `display.monitor`, `display.cursor_autohide_seconds`, `display.keep_awake` | `0`, `5`, `true` | which screen, hide the mouse pointer, keep the screen on |
+| `maintenance.nightly_reload` | off | reload the site every day, for example at `"03:00"` |
+| `maintenance.max_webview_mem_mb` | `1500` | reload when the page uses more memory than this |
+| `network.connectivity_check_url` | Google's | the address used to check the connection |
+| `logging.level`, `logging.url_detail` | `"info"`, `"path"` | how much to log; `url_detail`: `"host"`, `"path"` or `"full"` |
+| `logging.spool_max_mb` | `50` | how much space the logs may use on the device; the oldest are deleted first |
+
+The files are not signed: whoever can change them decides what the kiosk shows. Make sure the
+kiosk account can read but not change them. The few settings that are not listed here, such as
+timings of the connection check, are in [`schema.rs`](crates/kiosk-core/src/config/schema.rs).
+
 ## Runtime controls (spec §3.5, §7)
 
 All of these are **native** (Windows, P1) — no page-world JavaScript drives them, so
@@ -81,14 +108,13 @@ remote content cannot neutralize them (spec §8).
 
 | Control | Behaviour | Configured by |
 |---|---|---|
-| **Idle-session reset** | After no user input for `idle_reset_seconds`, the kiosk reloads the home URL. If `clear_data_on_reset`, the **full profile is cleared first** — cookies, storage, IndexedDB, autofill/Web-Data, Login-Data — and re-display is gated until the async clear completes (no next session sees the last one's data). `0` = off. | remote `content.idle_reset_seconds` / `content.clear_data_on_reset` |
-| **Exit gesture** | A technician exit. **Two triggers, both open the PIN pad:** (1) `taps` rapid taps in the configured screen `region` (top-left/…/center); (2) a reserved keyboard chord as a fallback (kept because native tap-capture over a focused WebView2 is not universally guaranteed — spec §3.5). | remote `input.exit_gesture` → `kiosk.ini [exit_gesture]` |
+| **Idle-session reset** | After no user input for `idle_reset_seconds`, the kiosk reloads the home URL. If `clear_data_on_reset`, the **full profile is cleared first** — cookies, storage, IndexedDB, autofill/Web-Data, Login-Data — and re-display is gated until the async clear completes (no next session sees the last one's data). `0` = off. | `content.idle_reset_seconds` / `content.clear_data_on_reset` |
+| **Exit gesture** | A technician exit. **Two triggers, both open the PIN pad:** (1) `taps` rapid taps in the configured screen `region` (top-left/…/center); (2) a reserved keyboard chord as a fallback (kept because native tap-capture over a focused WebView2 is not universally guaranteed — spec §3.5). | `[exit_gesture]` in `kiosk.ini`, or `input.exit_gesture` in `kiosk-config.json`, which wins |
 | **PIN pad** | A bundled app-origin page. The PIN is verified with **argon2id** against the per-device `pin_hash` (a PHC string). Correct PIN → the process exits with **code 86** (the launcher treats 86 as an intentional technician exit, not a crash). Wrong PINs trigger an on-device lockout with exponential backoff that **survives a restart** (SEC-05); the backoff is held in memory so a disk-write failure can't erode it. | `pin_hash`, `taps`, `region` in the gesture config |
 
-**No `pin_hash` configured (neither remote nor `[exit_gesture]`) ⇒ the exit gesture is
-disabled** (cfg-12) — there is no no-PIN escape. On such a device the only exit is the
-OS-level lockdown layer below. Generate a `pin_hash` and sign per-device config with
-`cargo run -p kiosk-core --example kioskctl` (see `docs/testing/p1d2-signed-config-smoke.md`).
+**No `pin_hash` ⇒ the exit gesture is disabled** (cfg-12) — there is no no-PIN escape. On such
+a device the only exit is the OS-level lockdown layer below. Make a `pin_hash` with
+`cargo run -p kiosk-core --example kioskctl -- hash-pin 4291`.
 
 ## Security & deployment: OS-level lockdown is **mandatory**
 
@@ -160,3 +186,37 @@ WebView2 window. Full results and evidence:
 - ✅ **Pointer capture works:** the native corner-tap exit gesture (spec §3.5) is seen over
   the focused webview. A keyboard-chord trigger ships alongside it as belt-and-suspenders
   (spec §3.5), so a locked device is never unexitable even where tap-capture is unreliable.
+
+## Known limitations
+
+These are accepted, not open work. Closing them would mean fighting the operating system or
+the browser engine, so cover them with the setup named here.
+
+**Windows**
+
+- **System shortcuts:** the app cannot block Alt+Tab, Alt+F4, the Windows key or Ctrl+Alt+Del.
+  The keyboard hook that tried to was removed because it did not work (see the gate above).
+- **Home and Pro:** they have no Shell Launcher or Keyboard Filter, so they cannot meet the
+  secure baseline above. Use them only where the public cannot reach a keyboard or a USB port.
+- **Touch gestures:** the app can only ask Windows to ignore edge swipes, and not swipes with
+  three or four fingers. Turn both off in Windows. On Home there is no switch for the bottom
+  edge, so there only the app's request covers it.
+- **Printing:** WebView2 has no switch to turn it off. The app blocks `window.print()` and
+  Ctrl+P.
+
+**Linux**
+
+- **First page load:** WebKitGTK installs the network filter in the background, so a request
+  to a server that is not allowed can get out during the first load after a start.
+- **Blocked requests are not logged:** WebKitGTK does not report what the filter blocked. If the
+  filter is missing, nothing is blocked and the log says `egress.filter_absent`: set an alert on it.
+- **Frozen display:** if cage itself freezes, nothing restarts it. Power-cycle the device.
+
+**All platforms**
+
+- **Google key:** on Windows and Linux it is a plain file that only the kiosk account and the
+  system may read, not an entry in protected system storage. Accepted on 2026-12-29 on two
+  conditions: the disk is encrypted, and each device has its own key that may only write logs.
+- **Suspended app:** the hang check runs inside the app, so it does not notice when the whole
+  process is suspended.
+- **PDFs:** they are not blocked. Do not link to them from the kiosk site.

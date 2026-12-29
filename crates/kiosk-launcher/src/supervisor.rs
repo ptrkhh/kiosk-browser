@@ -31,21 +31,14 @@ use crate::clock::{now, wall_clock};
 use crate::credential_acl;
 use crate::job::Job;
 
-/// The exact message SEC-09's launcher gate reports (mirrors kiosk-main's boot
-/// gate — same wording, same fault, two separate binaries reading the same
-/// credential). Surfaces via `build_telemetry`'s `Err`, which `Supervisor::new`
-/// already treats exactly like any other degraded-telemetry start: breadcrumb,
-/// `telemetry: None`, supervision continues unaffected.
-const CREDENTIAL_PERMISSIONS_MESSAGE: &str =
-    "credential file permissions are not owner-only — refusing to load";
-
 /// The launcher's telemetry: its own `Logger` (spooling to `spool/launcher`) plus
 /// a second `GclClient`, on its own thread, used only to drain a dead main's orphaned spool. Both share
 /// one `TrustedClock` so a skew observed on either path is known to both.
 struct Telemetry {
     logger: Logger,
-    /// Wakes the thread that uploads a dead main's logs (see [`spawn_uploader`]).
-    uploads: Sender<()>,
+    /// Wakes the thread that uploads a dead main's logs (see [`spawn_uploader`]). `None`
+    /// without a Google key.
+    uploads: Option<Sender<()>>,
 }
 
 /// The launcher's spool partition (spec arch-01). `Spool::open` appends its own
@@ -67,33 +60,10 @@ const ORPHAN_DIRS: [&str; 2] = ["spool.orphaned", "spool.orphaned.1"];
 /// `Err` is not fatal to the launcher — see [`Supervisor::new`].
 fn build_telemetry(
     bootstrap: &BootstrapConfig,
-    config_dir: &Path,
+    account: Option<ServiceAccount>,
     data_dir: &Path,
     machine_id: Option<&str>,
 ) -> Result<Telemetry, Box<dyn std::error::Error>> {
-    // The ini's `credential` names a file next to `kiosk.ini` (spec §4), not
-    // inline JSON — same resolution kiosk-main does.
-    let credential_path = config_dir.join(&bootstrap.credential);
-
-    // SEC-09 launcher gate: verify the DACL before ever reading the credential's
-    // contents. `Ok(false)`/`Err` (fail closed) surfaces as an `Err` here, which
-    // `Supervisor::new` already treats exactly like a missing/malformed
-    // credential — `telemetry: None`, a breadcrumb, and supervision is untouched because
-    // it never needs `self.telemetry`. The explicit local MVP bypass flag
-    // skips only this gate; file reading and JSON parsing still apply.
-    if bootstrap.allow_insecure_credential_permissions {
-        eprintln!(
-            "kiosk-launcher: WARNING: credential ACL check bypassed by allow_insecure_credential_permissions"
-        );
-    }
-    if !bootstrap.allow_insecure_credential_permissions
-        && credential_acl::is_violation(credential_acl::credential_is_owner_only(&credential_path))
-    {
-        return Err(CREDENTIAL_PERMISSIONS_MESSAGE.into());
-    }
-
-    let credential_json = std::fs::read_to_string(&credential_path)?;
-    let service_account = ServiceAccount::from_json(&credential_json)?;
     let device_id =
         kiosk_core::identity::effective_device_id(bootstrap.device_id.as_deref(), machine_id)?;
 
@@ -109,30 +79,24 @@ fn build_telemetry(
     // supervisor costs the screen. P2: give the sink a flush thread, or route
     // it through `Logger::tick` so the backoff applies, and this can go back up.
     let transport: Arc<dyn Transport> = Arc::new(ReqwestTransport::new(Duration::from_secs(3))?);
-    let token_source = TokenSource::new(service_account, transport.clone(), clock.clone());
-    let client = GclClient::new(token_source, transport.clone(), clock.clone());
-    // Deliberately NOT the Logger's client: `Logger` owns its own, and the orphan
-    // drain writes entries kiosk-main already stamped (its device/site context,
-    // its insertIds) rather than anything this process authored.
-    let drain_client = GclClient::new(
-        TokenSource::new(
-            ServiceAccount::from_json(&credential_json)?,
-            transport.clone(),
-            clock.clone(),
-        ),
-        transport,
-        clock.clone(),
-    );
+    let client = |account| {
+        let token_source = TokenSource::new(account, transport.clone(), clock.clone());
+        GclClient::new(token_source, transport.clone(), clock.clone())
+    };
+    // Two clients: `Logger` owns its own, and the orphan drain writes entries kiosk-main
+    // already stamped (its device/site context, its insertIds).
+    let drain_client = account.clone().map(client);
+    let client = account.map(client);
 
     // Spec defaults, single-sourced from kiosk-core's `Logging` exactly as
-    // kiosk-main does: the launcher never fetches remote config.
+    // kiosk-main does: the launcher does not read `kiosk-config.json`.
     let logging = Logging::default();
     let spool = Spool::open(
         &data_dir.join("spool").join(LAUNCHER_PARTITION),
         SpoolConfig::from_logging(&logging),
     )?;
     let ctx = EntryContext {
-        project_id: bootstrap.project_id.clone(),
+        project_id: bootstrap.project_id.clone().unwrap_or_default(),
         device_id,
         site: bootstrap.site.clone(),
         region: bootstrap
@@ -150,15 +114,18 @@ fn build_telemetry(
         kiosk_core::logging::ratelimit::RateLimiter::new(clock.clone()),
         clock,
     );
-    let uploads = spawn_uploader(data_dir.to_path_buf(), drain_client);
-    // Whatever the previous launcher did not finish uploading.
-    let _ = uploads.send(());
+    let uploads = drain_client.map(|client| {
+        let uploads = spawn_uploader(data_dir.to_path_buf(), client);
+        // Whatever the previous launcher did not finish uploading.
+        let _ = uploads.send(());
+        uploads
+    });
     Ok(Telemetry { logger, uploads })
 }
 
 /// Operator-facing breadcrumb file for a degraded start (`<data>/startup-degraded.txt`).
 ///
-/// Under a Scheduled Task or an MSI-installed service there is NO console, so the
+/// Under a Scheduled Task there is NO console, so the
 /// `eprintln!`s on these paths go nowhere and a telemetry-dead device is
 /// indistinguishable from a healthy one. This file is the signal that survives
 /// having no console — same discipline as kiosk-main's `crash-panic.txt`: data
@@ -172,7 +139,7 @@ fn build_telemetry(
 /// empty, or truncated.
 ///
 /// Lifecycle: written on any degraded start, removed on the next fully-healthy
-/// start (bootstrap config parsed AND telemetry built). Presence therefore means
+/// start (`kiosk.ini` parsed, and its Google key, if it names one, usable). Presence therefore means
 /// "the LAST boot was degraded", not "some boot, once, was degraded" — a fleet
 /// check must read it that way.
 pub fn breadcrumb(data_dir: &Path, reason: &str, detail: &str) {
@@ -241,10 +208,8 @@ fn drain_dir(dir: &Path, client: &mut GclClient) -> io::Result<usize> {
         let committed = spool.commit_drained(&batch).map_err(spool_err)?;
         delivered += committed;
         if committed == 0 {
-            // A blocked commit prefix (see `Logger::flush`'s poison-entry notes)
-            // would otherwise re-drain the same batch forever. Return WITHOUT
-            // removing the directory: everything behind the poison prefix is
-            // still undelivered, and the next restart retries the partition.
+            // Never send the same batch forever. Keep the directory: what is left is
+            // undelivered, and the next restart tries again.
             return Ok(delivered);
         }
     }
@@ -327,7 +292,7 @@ pub struct Supervisor {
     /// closes: a `Job` dropped early kills the kiosk on the spot. `None` when it could not be
     /// created at startup.
     job: Option<Job>,
-    /// `None` when the credential/config could not be read: the supervisor runs
+    /// `None` when `kiosk.ini` or the log folder could not be used: the supervisor runs
     /// blind rather than refusing to start (a black screen is worse than a
     /// telemetry gap — the same trade kiosk-main makes with `Telemetry::disabled`).
     telemetry: Option<Telemetry>,
@@ -358,13 +323,17 @@ impl Supervisor {
     ) -> Supervisor {
         let machine_id = crate::machine_id::machine_id();
         let telemetry = bootstrap.and_then(|b| {
-            match build_telemetry(b, &config_dir, &data_dir, machine_id.as_deref()) {
+            let owner_only = credential_acl::credential_is_owner_only;
+            let account = ServiceAccount::load(b, &config_dir, owner_only);
+            let key_problem = account.as_ref().err().cloned();
+            match build_telemetry(b, account.unwrap_or(None), &data_dir, machine_id.as_deref()) {
                 Ok(t) => {
-                    // Bootstrap parsed AND telemetry built: this boot took no
-                    // degraded path, so any breadcrumb left by a PAST degraded boot
-                    // is now stale. Best-effort, same as `breadcrumb` itself — a
-                    // failed delete must never affect startup.
-                    let _ = std::fs::remove_file(data_dir.join(DEGRADED_FILE));
+                    match key_problem {
+                        Some(e) => breadcrumb(&data_dir, "telemetry", &e),
+                        // This start had no problem, so the breadcrumb of an earlier one is
+                        // stale. Best-effort: a failed delete must never affect startup.
+                        None => drop(std::fs::remove_file(data_dir.join(DEGRADED_FILE))),
+                    }
                     Some(t)
                 }
                 Err(e) => {
@@ -451,12 +420,13 @@ impl Supervisor {
         }
     }
 
+    /// Without an upload the logs stay where they are, and the next main adds to them.
     fn upload_dead_spool(&self) {
-        if let Some(t) = self.telemetry.as_ref() {
+        if let Some(uploads) = self.telemetry.as_ref().and_then(|t| t.uploads.as_ref()) {
             if let Err(e) = set_aside(&self.data_dir) {
                 eprintln!("kiosk-launcher: moving the dead spool aside failed: {e}");
             }
-            let _ = t.uploads.send(());
+            let _ = uploads.send(());
         }
     }
 
@@ -619,7 +589,7 @@ mod tests {
                 url_detail: UrlDetail::Path,
             },
             spool,
-            fake_client(FakeTransport::new()),
+            Some(fake_client(FakeTransport::new())),
             RateLimiter::new(clock.clone()),
             clock,
         );
@@ -748,16 +718,10 @@ mod tests {
         assert_eq!(inner.insert_ids().len(), 1, "still delivered, only later");
     }
 
-    /// A poisoned commit prefix must NOT cost the operator the entries behind it.
-    ///
-    /// The poison is built the way `Spool` actually produces one: `drain_batch`
-    /// takes up to `MAX_BATCH` from EACH ring, merges, sorts by `(timestamp,
-    /// insert_id)` and truncates back to `MAX_BATCH`. Give each ring 100 entries
-    /// whose FIRST on-disk line is the newest, and the global truncate cuts both
-    /// heads — so `Ring::commit` stops dead at line 0 in both rings and
-    /// `commit_drained` returns 0 for a full 100-entry batch.
+    /// The clock can jump, so the first entry on the disk can be the newest. With that in
+    /// both rings no batch could be confirmed, and nothing was ever uploaded again.
     #[test]
-    fn a_blocked_commit_prefix_keeps_the_partition_and_reports_zero_delivered() {
+    fn a_partition_that_starts_with_its_newest_entry_is_still_delivered() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path();
         {
@@ -783,7 +747,7 @@ mod tests {
                     let mut e = LogEntry::new(event, &ctx, seq, &clock, Map::new());
                     seq += 1;
                     e.timestamp = Some(if i == 0 {
-                        "2026-07-12T09:00:00+00:00".into() // the head: newest, so it sorts out of the batch
+                        "2026-07-12T09:00:00+00:00".into()
                     } else {
                         format!("2026-07-12T08:30:{:02}+00:00", i % 60)
                     });
@@ -797,19 +761,9 @@ mod tests {
         set_aside(data).expect("rename succeeds");
         let n = drain_orphans(data, &mut client);
 
-        assert_eq!(
-            n, 0,
-            "the count must reflect committed entries only, not the batch that was posted"
-        );
-        assert!(
-            data.join(ORPHAN_DIRS[0]).exists(),
-            "a partition with undelivered entries behind a poison prefix must survive"
-        );
-        assert_eq!(
-            transport.insert_ids().len(),
-            MAX_BATCH,
-            "one batch was posted, then the drain stopped instead of re-posting it forever"
-        );
+        assert_eq!(n, 2 * MAX_BATCH);
+        assert_eq!(transport.insert_ids().len(), 2 * MAX_BATCH);
+        assert!(!data.join(ORPHAN_DIRS[0]).exists());
     }
 
     /// The degraded-start breadcrumb: one line, `<unix_seconds> <reason>: <detail>`,
@@ -870,341 +824,74 @@ mod tests {
         );
     }
 
-    /// A fully-healthy start (bootstrap parses AND telemetry builds) must clear a
-    /// breadcrumb left by a PAST degraded boot — otherwise presence of the file
-    /// stops meaning "the last boot was degraded" and a fixed device looks
-    /// permanently sick to any fleet check shaped as "does this file exist".
-    #[test]
-    fn a_healthy_start_clears_a_pre_existing_breadcrumb() {
-        let dir = tempfile::tempdir().unwrap();
-        let config_dir = dir.path().join("config");
-        let data_dir = dir.path().join("data");
-        std::fs::create_dir_all(&config_dir).unwrap();
-
-        // A breadcrumb from some earlier, degraded boot.
-        breadcrumb(
-            &data_dir,
-            "config",
-            "stale, from a boot that has since healed",
-        );
-        assert!(data_dir.join(DEGRADED_FILE).exists());
-
-        // A real, parseable credential next to `kiosk.ini`, exactly as
-        // `build_telemetry` expects to find it. Forced owner-only (see
-        // `force_owner_only_acl`'s doc): a fresh temp file's inherited ACL is not
-        // guaranteed owner-only, and this test needs the SEC-09 gate to pass, not
-        // merely the JSON to parse.
-        let cred_path = config_dir.join("cred.json");
-        std::fs::write(&cred_path, test_service_account_json()).unwrap();
-        #[cfg(windows)]
-        force_owner_only_acl(&cred_path);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            std::fs::set_permissions(&cred_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-            if !credential_acl::credential_is_owner_only(&cred_path).unwrap_or(false) {
-                eprintln!("skipping owner-only credential test on a mode-insensitive filesystem");
-                return;
-            }
-        }
-        let bootstrap = BootstrapConfig::parse(
-            "[kiosk]\nconfig_url = https://e/c.json\nsite = hq\nproject_id = p\n\
-             credential = cred.json\ndevice_id = lobby-01\n\n[bootstrap]\nurl = https://app.example.com/\n",
-        )
-        .expect("valid ini");
-
+    /// A launcher whose `kiosk.ini` has these `[kiosk]` lines, and its data folder.
+    fn supervisor_with(dir: &Path, kiosk: &str) -> (Supervisor, PathBuf) {
+        let ini =
+            format!("[kiosk]\ndevice_id = lobby-01\n{kiosk}\n[bootstrap]\nurl = https://a.test/\n");
+        let data = dir.join("data");
         let supervisor = Supervisor::new(
-            PathBuf::from("kiosk-main.exe"),
-            config_dir,
-            data_dir.clone(),
-            Some(&bootstrap),
-            None, // no job object: these tests only exercise the breadcrumb lifecycle
+            PathBuf::from("kiosk-main"),
+            dir.to_path_buf(),
+            data.clone(),
+            Some(&BootstrapConfig::parse(&ini).unwrap()),
+            None,
         );
-
-        assert!(
-            supervisor.telemetry.is_some(),
-            "telemetry must have built successfully for this to be the healthy path under test"
-        );
-        assert!(
-            !data_dir.join(DEGRADED_FILE).exists(),
-            "a fully-healthy start must clear the stale breadcrumb"
-        );
+        (supervisor, data)
     }
 
-    /// The degraded telemetry path (unreadable credential) must leave a
-    /// pre-existing breadcrumb in place — only a fully-healthy start clears it.
     #[test]
-    fn a_degraded_telemetry_start_leaves_a_pre_existing_breadcrumb() {
+    fn without_a_key_the_dead_apps_logs_stay_in_place() {
         let dir = tempfile::tempdir().unwrap();
-        let config_dir = dir.path().join("config");
-        let data_dir = dir.path().join("data");
-        std::fs::create_dir_all(&config_dir).unwrap();
-        // No credential file written: `build_telemetry` fails reading it.
+        let (supervisor, data) = supervisor_with(dir.path(), "");
+        spool_main_entries(&data, 3);
 
-        breadcrumb(&data_dir, "config", "stale, still unresolved");
-        assert!(data_dir.join(DEGRADED_FILE).exists());
+        supervisor.upload_dead_spool();
 
-        let bootstrap = BootstrapConfig::parse(
-            "[kiosk]\nconfig_url = https://e/c.json\nsite = hq\nproject_id = p\n\
-             credential = missing.json\ndevice_id = lobby-01\n\n[bootstrap]\nurl = https://app.example.com/\n",
-        )
-        .expect("valid ini");
-
-        let supervisor = Supervisor::new(
-            PathBuf::from("kiosk-main.exe"),
-            config_dir,
-            data_dir.clone(),
-            Some(&bootstrap),
-            None, // no job object: these tests only exercise the breadcrumb lifecycle
+        assert_eq!(
+            Spool::open(
+                &data.join("spool").join(MAIN_PARTITION),
+                SpoolConfig::from_logging(&Logging::default()),
+            )
+            .unwrap()
+            .uncommitted_count(),
+            3
         );
-
-        assert!(
-            supervisor.telemetry.is_none(),
-            "telemetry must have failed to build for this to be the degraded path under test"
-        );
-        assert!(
-            data_dir.join(DEGRADED_FILE).exists(),
-            "a degraded start must not erase a live warning"
-        );
+        assert!(!data.join(ORPHAN_DIRS[0]).exists());
     }
 
-    /// Forces `path` to an owner-only DACL (current user only) — mirrors
-    /// `kiosk-main`'s `credential_acl::tests::credential_is_owner_only_reflects_real_dacl`
-    /// fixture setup: a freshly created temp file's inherited ACL is NOT
-    /// owner-only on a typical dev/CI host, so a test that needs a genuinely
-    /// TRUSTED credential (or a controlled starting point before widening it)
-    /// must force it rather than assume it.
-    #[cfg(windows)]
-    fn force_owner_only_acl(path: &Path) {
-        use std::process::Command;
-
-        let out = Command::new("whoami")
-            .args(["/user", "/fo", "csv", "/nh"])
-            .output()
-            .expect("failed to spawn whoami");
-        let sid = String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .rsplit(',')
-            .next()
-            .expect("whoami /user csv output should have a SID field")
-            .trim_matches('"')
-            .to_string();
-
-        assert!(Command::new("icacls")
-            .arg(path)
-            .arg("/setowner")
-            .arg(format!("*{sid}"))
-            .output()
-            .expect("failed to spawn icacls /setowner")
-            .status
-            .success());
-        assert!(Command::new("icacls")
-            .arg(path)
-            .arg("/inheritance:r")
-            .arg("/grant:r")
-            .arg(format!("*{sid}:(F)"))
-            // Not everything is inherited: on CI runners Administrators has its own entry.
-            .args(["/remove:g", "*S-1-5-32-544"])
-            .output()
-            .expect("failed to spawn icacls /inheritance:r")
-            .status
-            .success());
-    }
-
-    /// Non-Windows coverage for the MVP escape hatch: a valid credential with
-    /// group/world-readable mode still builds telemetry when the local config
-    /// explicitly opts into bypassing the permission check.
-    #[cfg(unix)]
     #[test]
-    fn insecure_permission_bypass_allows_a_bad_mode_when_enabled() {
-        use std::os::unix::fs::PermissionsExt;
-
+    fn without_a_key_a_restart_is_still_logged_on_the_device() {
         let dir = tempfile::tempdir().unwrap();
-        let config_dir = dir.path().join("config");
-        let data_dir = dir.path().join("data");
-        std::fs::create_dir_all(&config_dir).unwrap();
-        let cred_path = config_dir.join("cred.json");
-        std::fs::write(&cred_path, test_service_account_json()).unwrap();
-        std::fs::set_permissions(&cred_path, std::fs::Permissions::from_mode(0o644))
-            .expect("chmod 0644 fixture credential");
-
-        let bootstrap = BootstrapConfig::parse(
-            "[kiosk]\nconfig_url = https://e/c.json\nsite = hq\nproject_id = p\n\
-             credential = cred.json\ndevice_id = lobby-01\n\
-             allow_insecure_credential_permissions = true\n\n[bootstrap]\n\
-             url = https://app.example.com/\n",
-        )
-        .expect("valid ini");
-
-        assert!(
-            build_telemetry(&bootstrap, &config_dir, &data_dir, None).is_ok(),
-            "explicit permission bypass must allow telemetry with a valid credential"
+        let (mut supervisor, data) = supervisor_with(dir.path(), "");
+        supervisor.log(&WatchdogEvent::Hang);
+        let spool = Spool::open(
+            &data.join("spool").join(LAUNCHER_PARTITION),
+            SpoolConfig::from_logging(&Logging::default()),
         );
+        assert_eq!(spool.unwrap().uncommitted_count(), 1);
     }
 
-    /// Windows-host: SEC-09 launcher gate. A credential whose DACL grants read to
-    /// `BUILTIN\Users` (a non-owner principal) must refuse before the JSON is ever
-    /// read, with the distinct owner-only message — not the generic
-    /// `std::io::Error` a missing/malformed file would produce.
-    #[cfg(windows)]
+    /// The file means "the last start had a problem", so a good start removes it. Having no key
+    /// is not a problem; having one that cannot be used is.
     #[test]
-    fn build_telemetry_fails_closed_on_a_bad_credential_dacl() {
-        use std::process::Command;
-
-        let dir = tempfile::tempdir().unwrap();
-        let config_dir = dir.path().join("config");
-        let data_dir = dir.path().join("data");
-        std::fs::create_dir_all(&config_dir).unwrap();
-        let cred_path = config_dir.join("cred.json");
-        std::fs::write(&cred_path, test_service_account_json()).unwrap();
-        force_owner_only_acl(&cred_path);
-
-        let out = Command::new("icacls")
-            .arg(&cred_path)
-            .arg("/grant")
-            .arg("*S-1-5-32-545:(R)")
-            .output()
-            .expect("failed to spawn icacls");
-        assert!(
-            out.status.success(),
-            "icacls /grant failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-
-        let bootstrap = BootstrapConfig::parse(
-            "[kiosk]\nconfig_url = https://e/c.json\nsite = hq\nproject_id = p\n\
-             credential = cred.json\ndevice_id = lobby-01\n\n[bootstrap]\nurl = https://app.example.com/\n",
-        )
-        .expect("valid ini");
-
-        match build_telemetry(&bootstrap, &config_dir, &data_dir, None) {
-            Err(e) => assert_eq!(e.to_string(), CREDENTIAL_PERMISSIONS_MESSAGE),
-            Ok(_) => panic!("a bad credential DACL must refuse to build telemetry"),
+    fn only_a_start_without_problems_removes_the_breadcrumb() {
+        for (kiosk, kept) in [("", false), ("credential = missing.json", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            breadcrumb(&dir.path().join("data"), "config", "from an earlier start");
+            let (supervisor, data) = supervisor_with(dir.path(), kiosk);
+            assert!(supervisor.telemetry.is_some(), "it logs either way");
+            assert_eq!(data.join(DEGRADED_FILE).exists(), kept, "{kiosk:?}");
         }
-    }
-
-    /// Windows-host: the explicit local MVP bypass skips only the DACL gate;
-    /// valid credential JSON must still build the telemetry stack.
-    #[cfg(windows)]
-    #[test]
-    fn build_telemetry_allows_a_bad_credential_dacl_when_bypass_is_enabled() {
-        use std::process::Command;
-
-        let dir = tempfile::tempdir().unwrap();
-        let config_dir = dir.path().join("config");
-        let data_dir = dir.path().join("data");
-        std::fs::create_dir_all(&config_dir).unwrap();
-        let cred_path = config_dir.join("cred.json");
-        std::fs::write(&cred_path, test_service_account_json()).unwrap();
-        force_owner_only_acl(&cred_path);
-
-        let out = Command::new("icacls")
-            .arg(&cred_path)
-            .arg("/grant")
-            .arg("*S-1-5-32-545:(R)")
-            .output()
-            .expect("failed to spawn icacls");
-        assert!(
-            out.status.success(),
-            "icacls /grant failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-
-        let bootstrap = BootstrapConfig::parse(
-            "[kiosk]\nconfig_url = https://e/c.json\nsite = hq\nproject_id = p\n\
-             credential = cred.json\ndevice_id = lobby-01\n\
-             allow_insecure_credential_permissions = true\n\n[bootstrap]\n\
-             url = https://app.example.com/\n",
-        )
-        .expect("valid ini");
-
-        assert!(
-            build_telemetry(&bootstrap, &config_dir, &data_dir, None).is_ok(),
-            "explicit permission bypass must allow telemetry with valid credential JSON"
-        );
     }
 
     /// Both shipped sample configs leave `device_id` empty; the launcher must still log.
     #[test]
     fn an_empty_device_id_falls_back_to_the_machine_id() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("cred.json"), test_service_account_json()).unwrap();
-        let bootstrap = BootstrapConfig::parse(
-            "[kiosk]\nconfig_url = https://e/c.json\nsite = hq\nproject_id = p\n\
-             credential = cred.json\ndevice_id =\n\
-             allow_insecure_credential_permissions = true\n\n[bootstrap]\n\
-             url = https://app.example.com/\n",
-        )
-        .expect("valid ini");
-        let build = |id| build_telemetry(&bootstrap, dir.path(), &dir.path().join("data"), id);
+        let bootstrap = BootstrapConfig::parse("[bootstrap]\nurl = https://a.test/\n").unwrap();
+        let build = |id| build_telemetry(&bootstrap, None, dir.path(), id);
         assert!(build(None).is_err(), "premise: no id at all is refused");
         assert!(build(Some("machine-1")).is_ok());
-    }
-
-    /// The same bad-DACL credential, driven through `Supervisor::new` (not just
-    /// `build_telemetry` directly): telemetry degrades to `None` and a breadcrumb
-    /// is written — the launcher itself starts and would keep supervising exactly
-    /// as the missing-credential path already does.
-    #[cfg(windows)]
-    #[test]
-    fn a_bad_credential_dacl_degrades_telemetry_but_still_constructs_the_sink() {
-        use std::process::Command;
-
-        let dir = tempfile::tempdir().unwrap();
-        let config_dir = dir.path().join("config");
-        let data_dir = dir.path().join("data");
-        std::fs::create_dir_all(&config_dir).unwrap();
-        let cred_path = config_dir.join("cred.json");
-        std::fs::write(&cred_path, test_service_account_json()).unwrap();
-        force_owner_only_acl(&cred_path);
-        let out = Command::new("icacls")
-            .arg(&cred_path)
-            .arg("/grant")
-            .arg("*S-1-5-32-545:(R)")
-            .output()
-            .expect("failed to spawn icacls");
-        assert!(
-            out.status.success(),
-            "icacls /grant failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-
-        let bootstrap = BootstrapConfig::parse(
-            "[kiosk]\nconfig_url = https://e/c.json\nsite = hq\nproject_id = p\n\
-             credential = cred.json\ndevice_id = lobby-01\n\n[bootstrap]\nurl = https://app.example.com/\n",
-        )
-        .expect("valid ini");
-
-        let supervisor = Supervisor::new(
-            PathBuf::from("kiosk-main.exe"),
-            config_dir,
-            data_dir.clone(),
-            Some(&bootstrap),
-            None,
-        );
-
-        assert!(
-            supervisor.telemetry.is_none(),
-            "a bad credential DACL must skip building the GCL client"
-        );
-        assert!(
-            data_dir.join(DEGRADED_FILE).exists(),
-            "the refusal must leave the same degraded-start breadcrumb a missing credential does"
-        );
-    }
-
-    /// JSON for a real, runtime-generated RSA keypair, in the shape
-    /// `ServiceAccount::from_json` expects — reused by the breadcrumb-lifecycle
-    /// tests above, which need `build_telemetry` to actually succeed.
-    fn test_service_account_json() -> String {
-        let private_pem = &*TEST_KEY_PEM;
-        serde_json::json!({
-            "private_key": private_pem,
-            "client_email": "kiosk-logger@test-project.iam.gserviceaccount.com",
-            "token_uri": "https://oauth2.googleapis.com/token",
-        })
-        .to_string()
     }
 
     #[test]

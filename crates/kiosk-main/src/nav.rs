@@ -65,7 +65,7 @@ pub(crate) const ENFORCE_ALL_FRAMES: bool = true;
 /// caller (`main.rs`'s builder line) always passes [`ENFORCE_ALL_FRAMES`] (`true`), so on
 /// Linux every frame — sub-frames included — is covered here as the navigation-policy
 /// fallback; the WebKit content filter in `egress.rs` independently enforces resource
-/// egress for the same signed origin set.
+/// egress for the same origin set.
 pub(crate) fn should_block(
     policy: &NavPolicy,
     url: &str,
@@ -221,7 +221,7 @@ mod windows_impl {
                     // subscribes to). So every navigation reaching this handler already
                     // satisfies the guard's main-frame scope; `is_main_frame` is always
                     // `true` here.
-                    if let Some(reason) = super::should_block(&policy_start.load(), &uri, true) {
+                    if let Some(reason) = super::should_block(&policy_start, &uri, true) {
                         args.SetCancel(true)?;
                         telem_start.nav_blocked(reason.as_str(), &uri);
                         // A blocked first address is not recorded, so its NavigationCompleted

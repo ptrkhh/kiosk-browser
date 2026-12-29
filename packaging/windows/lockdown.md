@@ -32,8 +32,8 @@ This project's secure Windows baseline requires **Enterprise, Enterprise LTSC, E
 
 Choose exactly one model:
 
-- **Shell Launcher, preferred:** replaces `explorer.exe` for `kiosk` with `kiosk-launcher.exe`. No desktop shell exists to escape into. Shell Launcher owns initial shell launch; disable the MSI-installed `KioskLauncher` Scheduled Task to prevent a duplicate launcher.
-- **Assigned Access plus Scheduled Task:** Assigned Access supplies the restricted user experience; the MSI-installed task starts `kiosk-launcher.exe` at `kiosk` logon with `InteractiveToken`, `LeastPrivilege`, and no `RestartOnFailure`. Use this where the organization's MDM/provisioning system already owns Assigned Access. Do not use legacy `Set-AssignedAccess` single-app syntax for this desktop launcher.
+- **Shell Launcher, preferred:** replaces `explorer.exe` for `kiosk` with `kiosk-launcher.exe`. No desktop shell exists to escape into. Shell Launcher owns initial shell launch; do not create the `KioskLauncher` Scheduled Task as well, or two launchers start.
+- **Assigned Access plus Scheduled Task:** Assigned Access supplies the restricted user experience; the `KioskLauncher` task ([how to create it](README.md#start-at-sign-in)) starts `kiosk-launcher.exe` at `kiosk` logon with `InteractiveToken`, `LeastPrivilege`, and no `RestartOnFailure`. Use this where the organization's MDM/provisioning system already owns Assigned Access. Do not use legacy `Set-AssignedAccess` single-app syntax for this desktop launcher.
 
 Microsoft references: [Shell Launcher edition requirements and enablement](https://learn.microsoft.com/windows/configuration/shell-launcher/configure), [Shell Launcher WMI provider](https://learn.microsoft.com/windows/configuration/shell-launcher/wesl-usersetting), and [Assigned Access configuration](https://learn.microsoft.com/windows/configuration/assigned-access/configure-multi-app-kiosk).
 
@@ -55,7 +55,7 @@ if ($result.ReturnValue -ne 0) { throw "SetCustomShell failed: $($result.ReturnV
 $result = $shell.SetEnabled($true)
 if ($result.ReturnValue -ne 0) { throw "SetEnabled failed: $($result.ReturnValue)" }
 
-Disable-ScheduledTask -TaskName KioskLauncher
+Disable-ScheduledTask -TaskName KioskLauncher -ErrorAction SilentlyContinue
 Restart-Computer
 ```
 
@@ -97,7 +97,7 @@ Configure a Windows 11 multi-app/restricted-user Assigned Access profile through
 - Intune: **Devices > Configuration > Create > Windows 10 and later > Templates > Kiosk**, assign it to the device group, choose the local `kiosk` account, and allow `C:\Program Files\kiosk\kiosk-launcher.exe` plus only site-approved support applications.
 - CSP/provisioning package: apply the version-correct Assigned Access XML at `./Vendor/MSFT/AssignedAccess/Configuration`. Validate the XML against the schema for the deployed Windows build; do not copy an XML from another release blindly.
 
-The MSI task remains enabled and is the only startup entry. Verify its exact contract:
+The `KioskLauncher` task is the only startup entry. Verify its exact contract:
 
 ```powershell
 schtasks /Query /TN KioskLauncher /V /FO LIST
@@ -146,7 +146,7 @@ The legacy alternative uses these real values under `HKLM\SOFTWARE\Microsoft\Win
 - `DefaultDomainName` (`REG_SZ`) = local computer name
 - `DefaultPassword` (`REG_SZ`) = the password
 
-**Warning:** the legacy alternative stores `DefaultPassword` as clear text in the registry and may expose it remotely to authenticated users. Use it only when the device is physically secured, remote registry access is blocked, and the organization explicitly accepts the risk. Never put the password in a script, MSI property, ticket, or command line.
+**Warning:** the legacy alternative stores `DefaultPassword` as clear text in the registry and may expose it remotely to authenticated users. Use it only when the device is physically secured, remote registry access is blocked, and the organization explicitly accepts the risk. Never put the password in a script, ticket, or command line.
 
 Verify only non-secret values:
 
@@ -440,26 +440,20 @@ msinfo32.exe
 
 `Confirm-SecureBootUEFI` must return `True`; System Information must show **BIOS Mode: UEFI** and **Secure Boot State: On**. With approved test media and network boot service available, cold boot and invoke the one-time boot menu: USB and PXE must be unavailable or require the supervisor credential. Disk removal must not reveal plaintext because BitLocker is active. Firmware changes require a maintenance ticket and full retest.
 
-## 7. Per-device credential, ACL, and rotation (SEC-03/SEC-09)
+## 7. Google key, ACL, and rotation (SEC-03/SEC-09)
 
-Production target is a token proxy: each device authenticates with a per-device certificate/key and receives short-lived, downscoped access only to its config object plus a logging token. No long-lived GCP service-account key remains on disk. Protect the device authenticator with TPM/DPAPI/Credential Manager when that client is implemented. Pilot/interim deployments may use one service account per device, with `logging.logWriter` only; never use a shared fleet key or bucket-wide `roles/storage.objectViewer`. Per-device service accounts stop scaling near GCP's default project service-account quota and are not the production design.
+The key is optional: without it the logs stay on the device (`%ProgramData%\kiosk\spool`) and
+this section only matters for the folder check below.
 
-**The app sends no login when it downloads `config_url`.** The service account is used only to write logs. Do not put an IAM condition or any other login on the config object yet: the server would refuse the download, the device would keep its last good settings, and the log would show `config server answered HTTP 401` or `403`. Until login is built, anyone who knows the URL can read the file, so use an unguessable URL, limit it by network where you can, and keep secrets out of the file (the `pin_hash` in it can be guessed offline; see SEC-05 below). The signature still stops anyone from changing the settings.
+Use one service account per device, with `logging.logWriter` only. Never use one key for all
+devices, and give it no access to storage. **Owner waiver, 2026-12-29:** a plain key file is
+accepted instead of protected Windows storage, on condition that the disk is encrypted (§6), the
+app's own check of the file's permissions is on, and each device has its own key.
 
-Current MSI/application contract uses the ACL-protected JSON file below. The installer sets the owner-only ACL. The app's own check of that ACL is switched off in the shipped `kiosk.ini` (see the release blocker below), and the file is not an OS keystore. Do not describe it as equivalent to the parent spec's DPAPI/Credential Manager requirement. Token-proxy/keystore migration remains an explicit production hardening gap until implemented or formally waived.
-
-The MSI installs an obviously fake placeholder at `C:\Program Files\kiosk\kiosk-credential.json` and gives only the local kiosk SID read access plus `SYSTEM` full access. Provision the real file from protected removable/management staging by overwriting the existing file, not deleting and recreating it:
-
-```powershell
-$credential = 'C:\Program Files\kiosk\kiosk-credential.json'
-$staged = Read-Host 'Full path to protected per-device credential JSON'
-Copy-Item -LiteralPath $staged -Destination $credential -Force
-icacls $credential
-```
-
-Expected ACL: only `NT AUTHORITY\SYSTEM` and the device's local `kiosk` identity; inheritance disabled; no `Users`, `Authenticated Users`, `Everyone`, technician group, or stale SID. Copy tools can change a destination DACL, so the `icacls` recheck is mandatory after every provision, rotation, repair, upgrade, restore, or file-copy tool change.
-
-If the ACL was lost, stop kiosk processes and restore it from the technician administrator:
+Copy the key to `C:\Program Files\kiosk\kiosk-credential.json`, turn on the `credential` line in
+`kiosk.ini`, and allow only the kiosk account and `SYSTEM` to read it. Do this again after every
+copy, restore or update, because copying can change the permissions. From the technician
+administrator:
 
 ```powershell
 $credential = 'C:\Program Files\kiosk\kiosk-credential.json'
@@ -474,51 +468,52 @@ Set-Acl -LiteralPath $credential -AclObject $acl
 icacls $credential
 ```
 
-Also verify the anti-rollback/spool directory:
+Expected: only `NT AUTHORITY\SYSTEM` and the local `kiosk` account, without inheritance.
+
+Also verify the data directory, which holds the logs and the count of wrong PINs:
 
 ```powershell
 icacls "$env:ProgramData\kiosk"
 ```
 
-Expected directory ACL: only `SYSTEM` and local `kiosk`, inheritable to children; no world-readable/writeable ACE. This protects the disk-derived `config-lastgood.json` anti-rollback floor, but does not eliminate its known reboot-reset limitation. SEC-08 boot controls prevent offline ACL bypass; a TPM monotonic counter is outside v1.
-
-**Open SEC-09 release blocker:** `kiosk-main` can check this ACL at boot and before every settings download, and `kiosk-launcher` checks it before it uses the key for logging. A key file that anyone but its owner and `SYSTEM` can read is then refused, and the app shows the safe page. But the shipped `kiosk.ini` switches the check off with `allow_insecure_credential_permissions = true`, so today nothing notices a readable key file. Do not just remove that line: from reading the code, a normal MSI install fails the check, because the `kiosk` account can read the file but does not own it. Until the installer and the check agree, rely on the MSI ACL and the `icacls` checks above. A secure-image gate cannot pass until the check is on and tested on a device, or the owner formally waives/changes SEC-09. The separate gap, a flat file instead of DPAPI/Credential Manager, also remains open.
+**Open point (SEC-09):** the app checks the key file at start, and does not use a key that others
+can read; the site still shows. On Windows this check is too strict: from reading the code, it
+also refuses the permissions above, because the `kiosk` account can read the file but does not
+own it. Until that is fixed, `allow_insecure_credential_permissions = true` in `kiosk.ini`
+switches the check off, and the permissions above are the only protection.
 
 Rotation procedure:
 
-1. Mint the replacement per-device identity/key with the same per-object read boundary; never widen to bucket-level viewer.
+1. Make the new key for this device, with `logging.logWriter` only.
 2. Stop/exit the kiosk under an approved maintenance session.
 3. Overwrite the existing credential, recheck ACL, and start the launcher.
-4. Confirm config fetch and telemetry from that device.
+4. Confirm that new log lines arrive from that device.
 5. Revoke the old service-account key/device credential, then confirm it can no longer authenticate.
 6. Record device ID, new credential identifier, activation time, revocation time, and operator; never record private key material.
 
-If compromise is suspected, revoke first, accept that the single kiosk goes offline, then re-provision. Token-proxy short-lived tokens make routine rotation automatic; rotate the device authenticator through the same per-device revoke/re-enroll flow.
+If compromise is suspected, revoke first, accept that the single kiosk goes offline, then re-provision.
 
 ## 8. Application-layer security evidence
 
-These §8 controls are not firmware/GPO settings. Release engineering must attach passing evidence from [the signed-config smoke runbook](../../docs/testing/p1d2-signed-config-smoke.md) and the current release test report before this OS image is approved:
+These §8 controls are not firmware/GPO settings. They are covered by the automated tests; check them on the device too:
 
-- **SEC-11 config integrity and binding:** remote config has an Ed25519 signature over RFC 8785 JCS, signed `device_id`, and monotonic `revision`; validation order is signature, device binding, anti-rollback, then schema on fetch and boot/last-good paths. Wrong-device, stale, unsigned, and invalid-signature cases keep last-good and emit distinct errors. The public key is pinned in the signed binary, not beside the read credential.
-- **SEC-01 config authority:** a config only counts with a valid signature, and it cannot inject scripts or styles. The subresource/navigation allowlist constrains egress. Whoever can write to the config bucket and sign configs decides what the whole fleet shows, so restrict both.
-- **SEC-08 repoint resistance:** a changed local `config_url` cannot make a forged config pass. Device binding must also reject another kiosk's genuinely signed config. This complements, not replaces, Secure Boot and disk/boot protection.
+- **Settings:** `kiosk.ini` and `kiosk-config.json` are not signed. Whoever can change them decides what the kiosk shows, so the kiosk account must not be able to write in `C:\Program Files\kiosk`. Check it with `icacls "C:\Program Files\kiosk"`. They cannot inject scripts or styles into the site.
 - **Remote-origin boundary:** remote pages have no Tauri IPC/navigation-sentinel bridge; remote `kiosk://` navigation is logged and blocked.
-- **SEC-05 exit secret:** `pin_hash` is a per-device Argon2id PHC string outside fleet-readable config; persisted exponential lockout passes restart testing. Use a longer PIN or hardware token where four digits are insufficient.
+- **SEC-05 exit secret:** `pin_hash` is an Argon2id hash; use another PIN on each device; persisted exponential lockout passes restart testing. Use a longer PIN or hardware token where four digits are insufficient.
 - **Native privacy controls:** main-frame navigation allowlist and idle reset remain native and cannot be disabled by page JavaScript.
-- **Repository secret hygiene:** installed credential begins as the obviously fake `dist-template/kiosk-credential.json`; verify `.gitignore` still blocks real credential files and scan the release payload before signing.
+- **Secrets:** a release contains no key and no PIN; `.gitignore` blocks key files.
 
 These checks are application/release gates. OS provisioning cannot repair a build missing them; quarantine that build.
 
 ## 9. Fresh-install black-screen diagnostic
 
-A fresh device that remains black may have an unreadable or invalid `kiosk.ini`, a placeholder/malformed credential, wrong credential ACL, missing WebView2, or a task/shell startup fault. Do not assume `safe.html` must appear: configuration faults historically occurred before safe rendering and can still indicate a broken/mismatched build.
+A fresh device that remains black has no WebView2, or the task or shell did not start the launcher. Wrong settings show the safe page with the error, and a wrong key only turns off the logs to Google.
 
 From the technician account or management channel:
 
 ```powershell
 Test-Path 'C:\Program Files\kiosk\kiosk.ini'
-Test-Path 'C:\Program Files\kiosk\kiosk-credential.json'
-icacls 'C:\Program Files\kiosk\kiosk-credential.json'
+Get-ChildItem 'C:\ProgramData\kiosk\spool' -Recurse
 Get-Content 'C:\ProgramData\kiosk\crash-panic.txt' -ErrorAction SilentlyContinue
 schtasks /Query /TN KioskLauncher /V /FO LIST
 Get-ScheduledTaskInfo -TaskName KioskLauncher
@@ -528,7 +523,7 @@ Get-WinEvent -LogName 'Microsoft-Windows-TaskScheduler/Operational' -MaxEvents 5
   Select-Object TimeCreated, Id, LevelDisplayName, Message
 ```
 
-Do not print credential JSON into logs or tickets. Validate `kiosk.ini` against the shipped template and check that its `credential` names the file beside it. Re-provision the per-device credential by the procedure above. If using Shell Launcher, query `WESL_UserSetting` instead of expecting the task to be enabled. A healthy current build should show `safe.html` for credential read/parse errors. It does **not** detect a permissive DACL while `allow_insecure_credential_permissions = true` is set; black output remains an escalation signal, not proof that config or ACL is valid.
+Never copy the key into logs or tickets. If using Shell Launcher, query `WESL_UserSetting` instead of expecting the task to exist.
 
 ## 10. Final deployment gate
 
@@ -544,10 +539,8 @@ Run after provisioning, after every base-image/feature-update change, and after 
 - [ ] Update active hours, deadlines/deferral, maintenance reboot, autologon, and launcher return are proven.
 - [ ] `manage-bde -status C:` reports **Conversion Status: Fully Encrypted** and **Protection Status: Protection On**; protector type/ID-only evidence, escrow confirmation, and recovery drill passed.
 - [ ] UEFI supervisor password is escrowed; Secure Boot on; USB and PXE boot disabled and physically tested.
-- [ ] Per-device credential scope is documented; no shared production key or bucket-wide viewer exists.
-- [ ] Credential and `%ProgramData%\kiosk` ACLs contain only local `kiosk` and `SYSTEM` by operator verification.
-- [ ] **RELEASE BLOCKER:** `kiosk.ini` has no `allow_insecure_credential_permissions = true` and the app starts normally with the installed credential, or SEC-09 has a recorded owner waiver/spec change. The current MSI cannot check this box.
-- [ ] **RELEASE BLOCKER:** credential is protected by the required OS keystore, or the flat-file exception has a recorded owner waiver/spec change. Current MSI JSON cannot check this box.
+- [ ] The kiosk account cannot write in `C:\Program Files\kiosk`.
+- [ ] With a Google key: it belongs to this device only, may only write logs, and only `kiosk` and `SYSTEM` can read the file.
 - [ ] Fresh-install black-screen diagnostics and recovery administrator path are tested.
 
 ### Spec cross-check
@@ -563,14 +556,11 @@ Run after provisioning, after every base-image/feature-update change, and after 
 | Disable/secure screen saver | §4 |
 | Update active hours, reboot deferral, reboot into kiosk (M8) | §5 |
 | SEC-08 full-disk encryption, UEFI password, Secure Boot, USB/PXE disabled | §6; Windows, firmware, procurement ownership separated |
-| SEC-03 per-device interim identity, token-proxy target, revoke/re-provision rotation | §7 |
-| SEC-04 per-object scope/no bucket-wide viewer | §7 |
-| SEC-09 owner-only credential/data ACL | §7 MSI/operator check; the app's own check exists but is **switched off** in the shipped `kiosk.ini` |
-| SEC-11 disk-floor residual and physical mitigation | §7 |
-| SEC-11 signed config, device binding, anti-rollback, pinned key | §8 release evidence |
-| SEC-01 authenticated injection and bounded egress | §8 release evidence |
-| Remote-origin IPC/sentinel boundary | §8 release evidence |
-| SEC-05 per-device exit secret and persisted lockout | §8 release evidence |
-| Native navigation allowlist and idle reset | §8 release evidence |
-| Fake installer credential and repository secret hygiene | §§7–8 |
+| SEC-03 one key per device, rotation | §7 |
+| SEC-09 key file readable by the kiosk only | §7 |
+| SEC-01 settings cannot inject scripts; bounded egress | §8 |
+| Remote-origin IPC/sentinel boundary | §8 |
+| SEC-05 per-device exit secret and persisted lockout | §8 |
+| Native navigation allowlist and idle reset | §8 |
+| No secrets in a release | §8 |
 | Fresh-install black diagnostic | §9 |

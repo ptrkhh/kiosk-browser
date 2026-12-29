@@ -28,37 +28,19 @@ impl FieldError {
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     /// Whole-document rejection: the config is never applied partially (spec cfg-11).
-    #[error("invalid config: {} field error(s)", .errors.len())]
-    Invalid {
-        errors: Vec<FieldError>,
-        rejected_revision: Option<i64>,
-    },
-    #[error("signature: {0}")]
-    Signature(String),
-    #[error("anti-rollback: revision {got} <= last applied {last}")]
-    Rollback { got: i64, last: i64 },
+    #[error("{}", list(.errors))]
+    Invalid { errors: Vec<FieldError> },
     #[error("unsupported_version: {0}")]
     UnsupportedVersion(u32),
-    /// A security-control rejection, NOT a disk problem: the revision the signature
-    /// authoritatively verified disagrees with (or is missing from) the document body.
-    /// Persisting such a document would collapse the anti-rollback floor (spec §8/SEC-11).
-    #[error("revision mismatch: document says {document:?}, signature verified {verified}")]
-    RevisionMismatch {
-        document: Option<i64>,
-        verified: i64,
-    },
-    /// The document is genuinely signed, but for a DIFFERENT device (or for none at all).
-    /// A signed config is bound to exactly one device: without this gate, any principal
-    /// who can read the bucket (SEC-04) or influence which object we fetch (SEC-08) could
-    /// replay kiosk B's genuinely-signed, higher-revision config — including its
-    /// `content.url` — at kiosk A (spec §8/SEC-11).
-    #[error("device binding: config is for device {got:?}, this device is {expected}")]
-    DeviceMismatch {
-        expected: String,
-        got: Option<String>,
-    },
-    #[error("io: {0}")]
-    Io(String),
-    #[error("parse: {0}")]
+    #[error("{0}")]
     Parse(String),
+}
+
+/// The safe page shows this to whoever sets the kiosk up, so it names every field.
+fn list(errors: &[FieldError]) -> String {
+    let lines: Vec<String> = errors
+        .iter()
+        .map(|e| format!("{}: {} (got {:?})", e.field, e.reason, e.value))
+        .collect();
+    lines.join("; ")
 }

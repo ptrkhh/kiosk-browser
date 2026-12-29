@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
+use crate::logging::auth::AuthError;
 use crate::logging::client::{ClientError, GclClient};
 use crate::logging::entry::{EntryContext, LogEntry};
 use crate::logging::event::Event;
@@ -275,9 +276,12 @@ impl SuppressState {
 pub struct Logger {
     ctx: EntryContext,
     spool: Spool,
-    client: GclClient,
+    /// `None` without a Google key: the spool then is the log, and its size limit applies.
+    client: Option<GclClient>,
     limiter: RateLimiter,
     clock: TrustedClock,
+    /// `token.error` is logged once, not at every retry.
+    key_refused: bool,
 
     /// Entries known to be awaiting delivery — see [`Logger::pending`].
     pending: usize,
@@ -299,7 +303,7 @@ impl Logger {
     pub fn new(
         ctx: EntryContext,
         spool: Spool,
-        client: GclClient,
+        client: Option<GclClient>,
         limiter: RateLimiter,
         clock: TrustedClock,
     ) -> Logger {
@@ -324,6 +328,7 @@ impl Logger {
             client,
             limiter,
             clock,
+            key_refused: false,
             pending,
             last_flush: Instant::now(),
             backoff: BACKOFF_MIN,
@@ -437,6 +442,9 @@ impl Logger {
     /// * The retry budget and the loss counters are **persisted** — see
     ///   [`RejectState`]; a crash loop must not reset them.
     pub fn flush(&mut self) -> Result<(), LoggerError> {
+        let Some(client) = self.client.as_mut() else {
+            return Ok(());
+        };
         let batch = match self.spool.drain_batch(MAX_BATCH) {
             Ok(b) => b,
             Err(e) => {
@@ -454,7 +462,7 @@ impl Logger {
             return Ok(());
         }
 
-        match self.client.write(&batch) {
+        match client.write(&batch) {
             Ok(()) => {
                 self.spool.commit_drained(&batch)?;
                 let mut changed = false;
@@ -491,8 +499,26 @@ impl Logger {
                 // insertIds and are retried after the backoff.
                 self.pending += batch.len();
                 self.fail();
+                self.report_refused_key(&e);
                 Err(e.into())
             }
+        }
+    }
+
+    fn report_refused_key(&mut self, e: &ClientError) {
+        let refused = match e {
+            ClientError::Unauthorized | ClientError::Http { status: 403, .. } => true,
+            // No answer, or none with the time in it: that is the network, not the key.
+            ClientError::Auth(e) => {
+                !matches!(e, AuthError::Transport(_) | AuthError::NoTrustedTime)
+            }
+            _ => false,
+        };
+        if refused && !self.key_refused {
+            self.key_refused = true;
+            let mut fields = Map::new();
+            fields.insert("error".into(), Value::from(e.to_string()));
+            self.emit(Event::TokenError, fields);
         }
     }
 
@@ -639,6 +665,7 @@ impl Logger {
     }
 
     fn succeed(&mut self) {
+        self.key_refused = false;
         self.backoff = BACKOFF_MIN;
         self.retry_after = None;
     }
@@ -660,6 +687,11 @@ impl Logger {
     /// A bounded record of which entries were quarantined and why. Also durable.
     pub fn quarantined(&self) -> &[Quarantined] {
         &self.state.quarantined
+    }
+
+    /// The device's clock is wrong. Each entry's `device_ts_raw` shows what it says.
+    pub fn clock_skewed(&self) -> bool {
+        self.clock.is_skewed()
     }
 
     /// Entries lost to the spool's drop-oldest budget (TEL-07).
@@ -855,7 +887,76 @@ mod tests {
     fn logger_with(dir: &std::path::Path, t: Arc<FakeTransport>) -> Logger {
         let c = clock();
         let client = GclClient::new(TokenSource::new(sa(), t.clone(), c.clone()), t, c.clone());
-        Logger::new(ctx(), spool_at(dir), client, RateLimiter::new(c.clone()), c)
+        let limiter = RateLimiter::new(c.clone());
+        Logger::new(ctx(), spool_at(dir), Some(client), limiter, c)
+    }
+
+    fn logger_without_a_key(dir: &std::path::Path, max_mb: u64) -> Logger {
+        let config = SpoolConfig {
+            max_mb,
+            reserve_high_mb: 1,
+            segment_mb: 1,
+        };
+        let spool = Spool::open(dir, config).unwrap();
+        let c = clock();
+        Logger::new(ctx(), spool, None, RateLimiter::new(c.clone()), c)
+    }
+
+    #[test]
+    fn without_a_client_entries_stay_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = logger_without_a_key(dir.path(), 5);
+        l.log(Event::AppStart, Map::new());
+        l.log(Event::NetOffline, Map::new());
+        l.flush().expect("no key is not a failure");
+        assert_eq!(l.pending(), 2);
+        assert_eq!(spooled_lines(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn without_a_client_the_spool_stays_under_its_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut l = logger_without_a_key(dir.path(), 3);
+        let mut fields = Map::new();
+        fields.insert("text".into(), Value::from("x".repeat(64 * 1024)));
+        for _ in 0..100 {
+            l.log(Event::AppStart, fields.clone()); // 6.4 MB in all
+            l.tick();
+        }
+        let size: u64 = ["high", "low"]
+            .iter()
+            .flat_map(|ring| std::fs::read_dir(dir.path().join("spool").join(ring)).unwrap())
+            .map(|f| f.unwrap().metadata().unwrap().len())
+            .sum();
+        assert!(size <= 3 * 1024 * 1024, "{size} bytes on disk");
+        assert!(l.dropped_expired() > 0, "the oldest entries make room");
+    }
+
+    /// The operator sees in the log file why nothing arrives, once and not at every retry.
+    #[test]
+    fn a_refused_key_is_logged_once_until_it_works_again() {
+        // 401 is tried again at once with a new token. 403: the key may not write logs.
+        for (status, answers) in [(401, 4), (403, 2)] {
+            refused_key(status, answers);
+        }
+    }
+
+    fn refused_key(status: u16, answers: usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut responses: Vec<_> = (0..answers).map(|_| resp(status, "{}")).collect();
+        responses.push(ok(200));
+        let t = FakeTransport::new(responses);
+        let mut l = logger_with(dir.path(), t.clone());
+        l.log(Event::AppStart, Map::new());
+        let token_errors = |dir: &std::path::Path| {
+            let is_one = |e: &&Value| e["jsonPayload"]["event"] == "token.error";
+            spooled_lines(dir).iter().filter(is_one).count()
+        };
+        for _ in 0..2 {
+            assert!(l.flush().is_err());
+            assert_eq!(token_errors(dir.path()), 1);
+        }
+        l.flush().unwrap();
     }
 
     /// Every JSONL line under the spool root, of any ring.

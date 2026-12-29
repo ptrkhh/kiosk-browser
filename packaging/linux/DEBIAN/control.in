@@ -9,4 +9,4 @@ Architecture: amd64
 Depends: ${shlibs:Depends}, cage, xwayland, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
 Conflicts: swayidle, xautolock, xscreensaver, light-locker, gnome-screensaver, xfce4-power-manager
 Description: locked-down kiosk browser
- A signed-configuration kiosk browser with a supervised WebView.
+ A locked-down kiosk browser for one web site, with a watchdog.

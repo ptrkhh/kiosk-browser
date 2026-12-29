@@ -2,17 +2,7 @@ name: build
 
 on:
   workflow_call:
-    inputs:
-      pubkey_b64:
-        description: SEC-01 public config key baked through KIOSK_CONFIG_PUBKEY_B64
-        required: true
-        type: string
   workflow_dispatch:
-    inputs:
-      pubkey_b64:
-        description: SEC-01 public config key baked through KIOSK_CONFIG_PUBKEY_B64
-        required: true
-        type: string
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,9 +11,6 @@ jobs:
   linux:
     runs-on: ubuntu-22.04
     steps:
-      - name: Guard — SEC-01 key must be non-empty
-        shell: bash
-        run: '[ -n "${{ inputs.pubkey_b64 }}" ] || { echo "::error::pubkey_b64 empty"; exit 1; }'
       - uses: actions/checkout@v4
       - name: Install Linux dependencies
         run: |
@@ -33,8 +20,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build Linux release artifacts
-        env:
-          KIOSK_CONFIG_PUBKEY_B64: ${{ inputs.pubkey_b64 }}
         run: |
           cargo build --release -p kiosk-main -p kiosk-launcher
           cargo build --release -p kiosk-main --example clear_probe
@@ -61,15 +46,10 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - name: Guard — SEC-01 key must be non-empty
-        shell: bash
-        run: '[ -n "${{ inputs.pubkey_b64 }}" ] || { echo "::error::pubkey_b64 empty"; exit 1; }'
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build Windows release artifacts
-        env:
-          KIOSK_CONFIG_PUBKEY_B64: ${{ inputs.pubkey_b64 }}
         run: |
           cargo build --release -p kiosk-main -p kiosk-launcher
           cargo build --release -p kiosk-core --example kioskctl

@@ -10,7 +10,7 @@ use std::process::Command;
 use kiosk_smoke::preflight::preflight_from_env;
 
 fn run_scenario(id: &str, compositor: &str) -> Result<(), String> {
-    let _binaries = preflight_from_env().map_err(|error| format!("environment: {error:?}"))?;
+    preflight_from_env().map_err(|error| format!("environment: {error:?}"))?;
     let driver = std::env::var_os("KIOSK_SMOKE_DRIVER")
         .ok_or_else(|| "environment: KIOSK_SMOKE_DRIVER is required".to_string())?;
     let status = Command::new(driver)

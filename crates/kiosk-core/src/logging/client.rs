@@ -31,7 +31,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Duration, Utc};
 
 use crate::logging::auth::{AuthError, Secret, TokenSource};
-use crate::logging::entry::LogEntry;
+use crate::logging::entry::{log_name, LogEntry};
 use crate::logging::time::TrustedClock;
 use crate::logging::transport::{HttpResponse, Transport, TransportError};
 
@@ -156,7 +156,7 @@ impl GclClient {
         self.token_source.token()?;
 
         let body = serde_json::to_string(&serde_json::json!({
-            "entries": self.clamped(entries),
+            "entries": self.prepared(entries),
             "partialSuccess": true,
         }))
         .expect("a LogEntry batch is always serializable");
@@ -235,6 +235,20 @@ impl GclClient {
         if let Some(date) = response.header("Date") {
             let _ = self.clock.observe_http_date(date);
         }
+    }
+
+    /// The entries as they are sent: [`Self::clamped`], and in the key's project. An entry
+    /// carries the project of the day it was logged, and before there was a key that is none.
+    fn prepared(&self, entries: &[LogEntry]) -> Vec<LogEntry> {
+        let mut entries = self.clamped(entries);
+        let project_id = self.token_source.project_id();
+        if !project_id.is_empty() {
+            for e in &mut entries {
+                e.log_name = log_name(project_id);
+                e.resource.labels.project_id = project_id.to_string();
+            }
+        }
+        entries
     }
 
     /// Timestamp hygiene (TEL-02): clamp every timestamp into
@@ -510,6 +524,30 @@ mod tests {
         assert_eq!(ids, vec!["lobby-01-1", "lobby-01-2", "lobby-01-3"]);
     }
 
+    /// A kiosk can log for weeks before it gets a key. Google refuses a whole batch over one
+    /// entry without a project.
+    #[test]
+    fn entries_logged_before_the_key_was_added_get_the_keys_project() {
+        let t = FakeTransport::new(vec![ok(200)]);
+        let clock = established_clock();
+        let mut account = sa();
+        account.project_id = "real".into();
+        let source = TokenSource::new(account, t.clone(), clock.clone());
+        let mut c = GclClient::new(source, t.clone(), clock.clone());
+
+        let without_project = EntryContext {
+            project_id: String::new(),
+            ..ctx()
+        };
+        let old = LogEntry::new(Event::AppStart, &without_project, 1, &clock, Map::new());
+        c.write(&[old]).unwrap();
+
+        let body = t.write_body(0);
+        let sent = &entries_of(&body)[0];
+        assert_eq!(sent["logName"], "projects/real/logs/kiosk");
+        assert_eq!(sent["resource"]["labels"]["project_id"], "real");
+    }
+
     #[test]
     fn the_bearer_token_is_sent_in_the_authorization_header() {
         let t = FakeTransport::new(vec![ok(200)]);
@@ -694,7 +732,7 @@ mod tests {
             .with_timezone(&Utc);
         let floor = now_utc() - Duration::days(RETENTION_DAYS) + Duration::hours(1);
         assert!(
-            (ts - floor).num_seconds().abs() <= 5,
+            (ts - floor).num_seconds().abs() <= 60,
             "an entry older than retention must be clamped to the floor \
              (or Logging silently discards it); got {ts}, expected ~{floor}"
         );

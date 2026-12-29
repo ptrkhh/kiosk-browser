@@ -799,6 +799,9 @@ baseline is **not** a secure kiosk (§1 goal wording; RT-11/RT-12/RT-15).
   its required restrictive mode the device refuses to load it and enters safe mode (last-
   good display, spooled `config.error`) rather than only logging. Note
   `C:\Program Files\kiosk\` is world-readable by default — the installer MUST tighten it.
+  *Owner waiver, 2026-12-29: on Windows a flat file is accepted instead of the keystore, if
+  the disk is encrypted, the fail-closed check is on, and the key is per device and can only
+  write logs. The config download may stay without a login (SEC-04), with an unguessable URL.*
 - **Config read scoping (SEC-04).** Bucket-level `roles/storage.objectViewer` grants read
   to every object in the bucket, exposing every device config and exit-secret hash to any
   single credential. Instead bind the per-device principal with an IAM Condition

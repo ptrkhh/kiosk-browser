@@ -21,7 +21,7 @@ use super::{BlockReason, Decision};
 ///    expanded through [`crate::identity::expand_device_id_template`]; this type does not
 ///    expand it.
 /// 3. **An empty allowlist origin-locks** to the home URL's origin — scheme + host + port,
-///    all paths (arch-08). It emphatically does **not** mean "allow everything": a signed
+///    all paths (arch-08). It emphatically does **not** mean "allow everything": an
 ///    `{}` config leaves the device locked to its home origin.
 /// 4. Otherwise the URL must match one compiled **URLPattern** (spec §3.6 — URLPattern
 ///    semantics, not globs), matched on parsed components.
@@ -433,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn a_signed_empty_config_stays_origin_locked_rather_than_open() {
+    fn an_empty_config_stays_origin_locked_rather_than_open() {
         // The `{}` document: `Content::default()` carries an empty allowlist.
         let content = crate::config::schema::Content::default();
         assert!(
@@ -723,7 +723,7 @@ mod tests {
         // Pinned as a WARNING, not an endorsement — config validation should reject a
         // wildcard *protocol* component, because it silently un-kiosks the device. It is
         // not reachable by the threat model's adversary (the user at the kiosk cannot
-        // author signed config), but it is a live operator footgun.
+        // change the settings), but it is a live operator footgun.
         let wide = allowlist(&["*://*/*"], HOME);
         assert_eq!(wide.allows("https://evil.com/x"), Decision::Allow);
         assert_eq!(wide.allows("file:///etc/passwd"), Decision::Allow);

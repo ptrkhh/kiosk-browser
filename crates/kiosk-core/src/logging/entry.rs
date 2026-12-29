@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntryContext {
+    /// Empty when `kiosk.ini` names none; the key's own project is filled in when sending.
     pub project_id: String,
     pub device_id: String,
     pub site: String,
@@ -66,6 +67,10 @@ pub struct LogEntry {
     pub json_payload: Map<String, Value>,
 }
 
+pub fn log_name(project_id: &str) -> String {
+    format!("projects/{project_id}/logs/kiosk")
+}
+
 impl LogEntry {
     pub fn new(
         event: Event,
@@ -95,7 +100,7 @@ impl LogEntry {
         );
 
         LogEntry {
-            log_name: format!("projects/{}/logs/kiosk", ctx.project_id),
+            log_name: log_name(&ctx.project_id),
             resource: Resource {
                 r#type: "generic_node".into(),
                 labels: ResourceLabels {

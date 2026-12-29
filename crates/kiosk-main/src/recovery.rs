@@ -181,7 +181,7 @@ mod windows_impl {
                         // the crash cycle (no CPU spin) and webview_crash is rate-capped,
                         // so no flood; add a crash-count circuit-breaker if that loop ever
                         // shows up in practice.
-                        let home = nav_policy.load().home().to_string();
+                        let home = nav_policy.home().to_string();
                         if let Err(e) = webview2_failed.Navigate(&windows::core::HSTRING::from(&home)) {
                             eprintln!("recovery: Navigate(home) after ProcessFailed failed: {e}");
                         }
@@ -231,7 +231,7 @@ mod linux_impl {
             webview.connect_web_process_terminated(move |_wv, reason| {
                 let label = super::termination_label(reason);
                 telem.webview_crash(label);
-                let home = nav_policy.load().home().to_string();
+                let home = nav_policy.home().to_string();
                 match tauri::Url::parse(&home) {
                     Ok(url) => {
                         if let Err(e) = window_handle.navigate(url) {

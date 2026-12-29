@@ -3,8 +3,7 @@
 //! an effect shows is a plain data decision, so it lives here rather than inline in
 //! `TauriSink`, where it would only be exercisable on the Windows host.
 //!
-//! `RefetchConfig`/`ClearProfile` are not page transitions — `TauriSink` handles them
-//! directly (refetch ping / D2c no-op) without ever consulting this mapping.
+//! `ClearProfile` is not a page transition: `TauriSink` handles it directly.
 
 use kiosk_core::app::state::Effect;
 
@@ -20,13 +19,13 @@ pub enum PageTarget {
 }
 
 /// Pure: which page an effect shows, or `None` for an effect that is not a page
-/// transition at all (`RefetchConfig` pings the fetch task; `ClearProfile` is D2c).
+/// transition at all.
 pub fn page_for(effect: &Effect) -> Option<PageTarget> {
     match effect {
         Effect::Navigate(u) => Some(PageTarget::Remote(u.clone())),
         Effect::ShowVideo => Some(PageTarget::Offline),
         Effect::ShowSplash => Some(PageTarget::Splash),
-        Effect::RefetchConfig | Effect::ClearProfile { .. } => None,
+        Effect::ClearProfile { .. } => None,
     }
 }
 
@@ -50,11 +49,6 @@ mod tests {
     #[test]
     fn show_splash_maps_to_splash() {
         assert_eq!(page_for(&Effect::ShowSplash), Some(PageTarget::Splash));
-    }
-
-    #[test]
-    fn refetch_config_is_not_a_page_transition() {
-        assert_eq!(page_for(&Effect::RefetchConfig), None);
     }
 
     #[test]

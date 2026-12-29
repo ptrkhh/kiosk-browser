@@ -17,8 +17,8 @@
 //!    behind an unbounded stack of native dialogs.
 //! 3. **Permissions** (`PermissionRequested`, spec M9): every request is mapped to a
 //!    local [`crate::nav_policy::PermissionKind`] and decided by
-//!    [`crate::nav_policy::permission_allowed`] against the LIVE `NavPolicy` — default-
-//!    deny, same store Task 1 already built (no second `ArcSwap` cell).
+//!    [`crate::nav_policy::permission_allowed`] against the `NavPolicy` — default-
+//!    deny, the one the navigation guard uses.
 //!
 //! ## The `SetAreDefaultScriptDialogsEnabled(false)` ↔ `ScriptDialogOpening` interaction
 //!
@@ -291,7 +291,7 @@ mod windows_impl {
                     let mut raw_kind = webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION;
                     args.PermissionKind(&mut raw_kind)?;
                     let kind = super::classify_permission_kind(raw_kind.0);
-                    let allowed = permission_allowed(kind, nav_policy.load().permissions());
+                    let allowed = permission_allowed(kind, nav_policy.permissions());
                     args.SetState(if allowed {
                         COREWEBVIEW2_PERMISSION_STATE_ALLOW
                     } else {
@@ -463,9 +463,9 @@ mod linux_impl {
 
                 let allowed = match verdict {
                     Verdict::Deny => false,
-                    Verdict::Kind(kind) => permission_allowed(kind, policy.load().permissions()),
+                    Verdict::Kind(kind) => permission_allowed(kind, policy.permissions()),
                     Verdict::Both => {
-                        let permissions = policy.load();
+                        let permissions = &policy;
                         permission_allowed(PermissionKind::Camera, permissions.permissions())
                             && permission_allowed(
                                 PermissionKind::Microphone,

@@ -19,11 +19,14 @@
 //!    rather than signing with a clock we know may be wrong - a clean, named
 //!    failure the caller can retry, instead of an undiagnosable 400 forever.
 
+use std::io;
+use std::path::Path;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::config::bootstrap::BootstrapConfig;
 use crate::logging::time::TrustedClock;
 use crate::logging::transport::{Transport, TransportError};
 
@@ -146,7 +149,7 @@ impl std::fmt::Display for Secret {
 }
 
 /// The fields we need from a Google service-account key file. Everything else
-/// (`project_id`, `private_key_id`, ...) is ignored here.
+/// (`private_key_id`, ...) is ignored here.
 ///
 /// `Debug` is derived - and that is safe *by construction*, because the private
 /// key is a [`Secret`], which redacts itself. There is no hand-written `Debug`
@@ -158,9 +161,38 @@ pub struct ServiceAccount {
     /// module) needs it, so no accessor is offered.
     private_key: Secret,
     pub token_uri: String,
+    /// Where the logs go.
+    #[serde(default)]
+    pub project_id: String,
 }
 
 impl ServiceAccount {
+    /// The key `kiosk.ini` names, or `None` when it names none. `owner_only` is the platform's
+    /// check that no other account can read the file; it runs before the file is opened.
+    /// `Err` says why the key cannot be used. The kiosk then runs without it.
+    pub fn load(
+        bootstrap: &BootstrapConfig,
+        config_dir: &Path,
+        owner_only: impl FnOnce(&Path) -> io::Result<bool>,
+    ) -> Result<Option<Self>, String> {
+        let Some(name) = &bootstrap.credential else {
+            return Ok(None);
+        };
+        let path = config_dir.join(name);
+        let failed = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+        if !bootstrap.allow_insecure_credential_permissions
+            && !owner_only(&path).map_err(|e| failed(&e))?
+        {
+            return Err(failed(&"other accounts can read this file"));
+        }
+        let json = std::fs::read_to_string(&path).map_err(|e| failed(&e))?;
+        let mut account = Self::from_json(&json).map_err(|e| failed(&e))?;
+        if let Some(project_id) = &bootstrap.project_id {
+            account.project_id = project_id.clone();
+        }
+        Ok(Some(account))
+    }
+
     pub fn from_json(json: &str) -> Result<Self, AuthError> {
         let sa: ServiceAccount =
             serde_json::from_str(json).map_err(|e| AuthError::MalformedJson(e.to_string()))?;
@@ -240,6 +272,10 @@ impl TokenSource {
             clock,
             cached: None,
         }
+    }
+
+    pub fn project_id(&self) -> &str {
+        &self.service_account.project_id
     }
 
     /// Drops the cached token, forcing the next [`TokenSource::token`] call to
@@ -431,6 +467,46 @@ mod tests {
 
     fn sa() -> ServiceAccount {
         ServiceAccount::from_json(&sa_json()).expect("fixture parses")
+    }
+
+    fn bootstrap(kiosk: &str) -> BootstrapConfig {
+        let ini = format!("[kiosk]\n{kiosk}\n[bootstrap]\nurl = https://a.test/\n");
+        BootstrapConfig::parse(&ini).unwrap()
+    }
+
+    fn load(kiosk: &str, owner_only: bool) -> Result<Option<ServiceAccount>, String> {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("key.json"), sa_json()).unwrap();
+        std::fs::write(dir.path().join("broken.json"), "{}").unwrap();
+        ServiceAccount::load(&bootstrap(kiosk), dir.path(), |_| Ok(owner_only))
+    }
+
+    #[test]
+    fn a_kiosk_without_a_key_is_not_an_error() {
+        assert!(load("site = hq", true).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_keys_own_project_is_used_unless_the_ini_names_one() {
+        let project = |kiosk| load(kiosk, true).unwrap().unwrap().project_id;
+        assert_eq!(project("credential = key.json"), "test-project");
+        assert_eq!(project("credential = key.json\nproject_id = mine"), "mine");
+    }
+
+    #[test]
+    fn a_key_that_others_can_read_is_not_used() {
+        let e = load("credential = key.json", false).unwrap_err();
+        assert!(e.contains("other accounts"), "{e}");
+        let bypass = "credential = key.json\nallow_insecure_credential_permissions = true";
+        assert!(load(bypass, false).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_missing_or_broken_key_says_which_file() {
+        for name in ["absent.json", "broken.json"] {
+            let e = load(&format!("credential = {name}"), true).unwrap_err();
+            assert!(e.contains(name), "{e}");
+        }
     }
 
     struct FakeTransport {

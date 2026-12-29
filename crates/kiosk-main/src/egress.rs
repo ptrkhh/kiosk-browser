@@ -14,9 +14,8 @@
 //! See `windows_impl::install` for the exact bindings.rs call sites.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use crate::nav_policy::{NavPolicy, SharedNavPolicy};
+use crate::nav_policy::SharedNavPolicy;
 use crate::telemetry::Telemetry;
 
 /// Stable, greppable `nav.blocked` reason label for this module's block class (plan-
@@ -24,14 +23,11 @@ use crate::telemetry::Telemetry;
 /// `kiosk_core::nav::BlockReason` variant exists for it, and adding one is out of scope).
 const REASON_EGRESS: &str = "egress";
 
-pub type PolicyUpdates = std::sync::mpsc::Receiver<Arc<NavPolicy>>;
-
 #[cfg(windows)]
 pub fn install(
     window: &tauri::WebviewWindow,
     telem: Telemetry,
     nav_policy: SharedNavPolicy,
-    _policy_updates: PolicyUpdates,
     _data_dir: PathBuf,
 ) {
     windows_impl::install(window, telem, nav_policy);
@@ -42,10 +38,9 @@ pub fn install(
     window: &tauri::WebviewWindow,
     telem: Telemetry,
     nav_policy: SharedNavPolicy,
-    policy_updates: PolicyUpdates,
     data_dir: PathBuf,
 ) {
-    linux_impl::install(window, telem, nav_policy, policy_updates, data_dir);
+    linux_impl::install(window, telem, nav_policy, data_dir);
 }
 
 #[cfg(windows)]
@@ -135,7 +130,7 @@ mod windows_impl {
                     request.Uri(&mut uri_pw)?;
                     let uri = webview2_com::take_pwstr(uri_pw);
 
-                    if nav_policy.load().resource_allowed(&uri) {
+                    if nav_policy.resource_allowed(&uri) {
                         return Ok(());
                     }
 
@@ -193,42 +188,25 @@ mod linux_impl {
     //! pointer alive until the async callback completes. Enforcement belongs to
     //! the native filter; resource-load signals are observation only.
 
-    use std::cell::RefCell;
     use std::ffi::CString;
     use std::path::{Path, PathBuf};
     use std::ptr;
-    use std::rc::Rc;
-    use std::time::Duration;
 
-    use kiosk_core::nav::filter::FilterOutput;
     use webkit2gtk::glib::translate::{from_glib_full, ToGlibPtr};
     use webkit2gtk::{gio, glib};
-    use webkit2gtk::{URIRequestExt, UserContentManagerExt, WebResourceExt, WebViewExt};
+    use webkit2gtk::{URIRequestExt, WebResourceExt, WebViewExt};
 
-    use super::PolicyUpdates;
     use crate::nav_policy::{NavPolicy, SharedNavPolicy};
     use crate::telemetry::Telemetry;
 
-    struct FilterRequest {
-        identifier: String,
-        output: FilterOutput,
-    }
-
-    struct FilterState {
-        active: Option<String>,
-        pending: Option<FilterRequest>,
-        saving: bool,
-        next_identifier: u64,
-    }
+    /// One name for every start, so the store replaces the last start's file.
+    const FILTER_ID: &str = "kiosk";
 
     struct SaveState {
         manager: webkit2gtk::UserContentManager,
         store: *mut webkit2gtk_sys::WebKitUserContentFilterStore,
-        source: webkit2gtk::glib::Bytes,
+        source: glib::Bytes,
         identifier: CString,
-        previous: Option<String>,
-        controller: Rc<RefCell<FilterState>>,
-        storage_path: PathBuf,
         telem: Telemetry,
     }
 
@@ -236,7 +214,6 @@ mod linux_impl {
         window: &tauri::WebviewWindow,
         telem: Telemetry,
         nav_policy: SharedNavPolicy,
-        policy_updates: PolicyUpdates,
         data_dir: PathBuf,
     ) {
         let telem_for_webview = telem.clone();
@@ -249,77 +226,26 @@ mod linux_impl {
                 return;
             };
 
+            // Layer 1: the native filter that does the blocking.
             let storage_path = data_dir.join("content-filters");
-            let storage_available = match std::fs::create_dir_all(&storage_path) {
-                Ok(()) => true,
-                Err(error) => {
-                    telem.config_error("egress.filter_absent");
-                    eprintln!("egress: cannot create {}: {error}", storage_path.display());
-                    false
-                }
-            };
-
-            // Layer 1: compile and queue the initial native filter.
-            let filter_state = Rc::new(RefCell::new(FilterState {
-                active: None,
-                pending: None,
-                saving: false,
-                next_identifier: 0,
-            }));
-            if storage_available {
-                enqueue_policy(
-                    &manager,
-                    &filter_state,
-                    &storage_path,
-                    &telem,
-                    &nav_policy.load(),
-                );
+            if let Err(error) = save_filter(&manager, &storage_path, &telem, &nav_policy) {
+                telem.config_error("egress.filter_absent");
+                eprintln!("egress: {}: {error}", storage_path.display());
             }
 
             // Layer 2 companion: record only failed off-policy resources. The
             // filter remains the enforcement authority, so this callback never
             // cancels, rewrites, or otherwise changes a request.
-            let policy_observe = nav_policy.clone();
-            let telem_observe = telem.clone();
             webview.connect_resource_load_started(move |_wv, resource, request| {
                 let Some(uri) = request.uri() else { return };
                 let uri = uri.to_string();
-                let policy = policy_observe.clone();
-                let telem = telem_observe.clone();
+                let policy = nav_policy.clone();
+                let telem = telem.clone();
                 resource.connect_failed(move |_resource, _error| {
-                    if !policy.load().resource_allowed(&uri) {
+                    if !policy.resource_allowed(&uri) {
                         telem.nav_blocked(super::REASON_EGRESS, &uri);
                     }
                 });
-            });
-
-            let manager_updates = manager.clone();
-            let state_updates = filter_state.clone();
-            let policy_updates = Rc::new(RefCell::new(policy_updates));
-            let policy_updates_policy = nav_policy.clone();
-            let storage_updates = storage_path.clone();
-            let telem_updates = telem.clone();
-            webkit2gtk::glib::source::timeout_add_local(Duration::from_millis(100), move || {
-                let mut latest = None;
-                while let Ok(policy) = policy_updates.borrow().try_recv() {
-                    latest = Some(policy);
-                }
-                if let Some(policy) = latest {
-                    if storage_available {
-                        enqueue_policy(
-                            &manager_updates,
-                            &state_updates,
-                            &storage_updates,
-                            &telem_updates,
-                            &policy,
-                        );
-                    }
-                } else {
-                    // The receiver is allowed to outlive fetch during normal
-                    // shutdown; ArcSwap remains the source for the observer.
-                    let _ = &policy_updates_policy;
-                }
-                glib::ControlFlow::Continue
             });
         });
         if let Err(e) = result {
@@ -328,111 +254,39 @@ mod linux_impl {
         }
     }
 
-    fn enqueue_policy(
+    /// Compiles the policy into the store; `save_finished` then adds it to the webview.
+    fn save_filter(
         manager: &webkit2gtk::UserContentManager,
-        controller: &Rc<RefCell<FilterState>>,
         storage_path: &Path,
         telem: &Telemetry,
         policy: &NavPolicy,
-    ) {
+    ) -> Result<(), String> {
         let output = policy.egress_filter();
         for pattern in &output.refused {
             telem.config_warn("egress.filter_pattern", pattern);
         }
-        let identifier = {
-            let mut state = controller.borrow_mut();
-            state.next_identifier = state.next_identifier.saturating_add(1);
-            format!("kiosk-{}-{}", std::process::id(), state.next_identifier)
-        };
-        let request = FilterRequest { identifier, output };
-        let start_now = {
-            let mut state = controller.borrow_mut();
-            if state.saving {
-                state.pending = Some(request);
-                None
-            } else {
-                state.saving = true;
-                Some(request)
-            }
-        };
-        if let Some(request) = start_now {
-            start_save(
-                manager.clone(),
-                controller.clone(),
-                storage_path.to_path_buf(),
-                telem.clone(),
-                request,
-            );
-        }
-    }
-
-    fn start_save(
-        manager: webkit2gtk::UserContentManager,
-        controller: Rc<RefCell<FilterState>>,
-        storage_path: PathBuf,
-        telem: Telemetry,
-        request: FilterRequest,
-    ) {
-        let previous = controller.borrow().active.clone();
-        let Ok(identifier) = CString::new(request.identifier.clone()) else {
-            telem.config_error("egress.filter_absent");
-            finish_save(
-                manager,
-                controller,
-                storage_path,
-                telem,
-                request.identifier,
-                false,
-                previous,
-            );
-            return;
-        };
-        let Ok(storage) = CString::new(storage_path.to_string_lossy().as_bytes()) else {
-            telem.config_error("egress.filter_absent");
-            finish_save(
-                manager,
-                controller,
-                storage_path,
-                telem,
-                request.identifier,
-                false,
-                previous,
-            );
-            return;
-        };
-        let source = webkit2gtk::glib::Bytes::from(request.output.json.as_bytes());
+        std::fs::create_dir_all(storage_path).map_err(|e| format!("cannot create it: {e}"))?;
+        let storage =
+            CString::new(storage_path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
         let store =
             unsafe { webkit2gtk_sys::webkit_user_content_filter_store_new(storage.as_ptr()) };
         if store.is_null() {
-            telem.config_error("egress.filter_absent");
-            finish_save(
-                manager,
-                controller,
-                storage_path,
-                telem,
-                request.identifier,
-                false,
-                previous,
-            );
-            return;
+            return Err("WebKit gave no filter store".into());
         }
         let state = Box::new(SaveState {
-            manager,
+            manager: manager.clone(),
             store,
-            source,
-            identifier,
-            previous,
-            controller,
-            storage_path,
-            telem,
+            source: glib::Bytes::from(output.json.as_bytes()),
+            identifier: CString::new(FILTER_ID).expect("no NUL in it"),
+            telem: telem.clone(),
         });
         let source_ptr = state.source.to_glib_none().0;
         let id_ptr = state.identifier.as_ptr();
-        let store_ptr = state.store;
         let raw_state = Box::into_raw(state);
+        // Safety: `raw_state` owns everything passed here until `save_finished` takes it back.
         unsafe {
             webkit2gtk_sys::webkit_user_content_filter_store_save(
-                store_ptr,
+                store,
                 id_ptr,
                 source_ptr,
                 ptr::null_mut(),
@@ -440,6 +294,7 @@ mod linux_impl {
                 raw_state as glib::ffi::gpointer,
             );
         }
+        Ok(())
     }
 
     unsafe extern "C" fn save_finished(
@@ -454,67 +309,20 @@ mod linux_impl {
             result,
             &mut error,
         );
-        let mut success = !filter.is_null();
         if !error.is_null() {
             let error: glib::Error = from_glib_full(error);
             eprintln!("egress: content-filter save failed: {error}");
-            state.telem.config_error("egress.filter_absent");
-            success = false;
         }
-        if success {
+        if filter.is_null() {
+            state.telem.config_error("egress.filter_absent");
+        } else {
             webkit2gtk_sys::webkit_user_content_manager_add_filter(
                 state.manager.to_glib_none().0,
                 filter,
             );
-            if let Some(previous) = &state.previous {
-                state.manager.remove_filter_by_id(previous);
-            }
-            webkit2gtk_sys::webkit_user_content_filter_unref(filter);
-        } else if !filter.is_null() {
             webkit2gtk_sys::webkit_user_content_filter_unref(filter);
         }
         glib::gobject_ffi::g_object_unref(state.store as *mut glib::gobject_ffi::GObject);
-        let manager = state.manager.clone();
-        let controller = state.controller.clone();
-        let storage_path = state.storage_path.clone();
-        let telem = state.telem.clone();
-        let identifier = state.identifier.to_string_lossy().into_owned();
-        let previous = state.previous.clone();
-        drop(state);
-        finish_save(
-            manager,
-            controller,
-            storage_path,
-            telem,
-            identifier,
-            success,
-            previous,
-        );
-    }
-
-    fn finish_save(
-        manager: webkit2gtk::UserContentManager,
-        controller: Rc<RefCell<FilterState>>,
-        storage_path: PathBuf,
-        telem: Telemetry,
-        identifier: String,
-        success: bool,
-        _previous: Option<String>,
-    ) {
-        let next = {
-            let mut state = controller.borrow_mut();
-            if success {
-                state.active = Some(identifier);
-            }
-            state.saving = false;
-            state.pending.take()
-        };
-        if let Some(request) = next {
-            let mut state = controller.borrow_mut();
-            state.saving = true;
-            drop(state);
-            start_save(manager, controller, storage_path, telem, request);
-        }
     }
 }
 

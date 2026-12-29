@@ -599,17 +599,29 @@ impl Spool {
     /// A `None` timestamp sorts first — it predates trusted time, so it is
     /// older than anything carrying a clock.
     pub fn drain_batch(&mut self, max: usize) -> Result<Vec<LogEntry>, SpoolError> {
-        // Each ring yields at most `max` (its oldest); the merge of the two
-        // then yields the global oldest `max`. Neither ring is read in full.
-        let mut all = self.high.read_entries(max)?;
-        all.extend(self.low.read_entries(max)?);
+        // Each ring yields at most `max` (its oldest). Neither ring is read in full.
+        let mut high = self.high.read_entries(max)?.into_iter().peekable();
+        let mut low = self.low.read_entries(max)?.into_iter().peekable();
         // The insert_id tiebreak is LEXICOGRAPHIC, so "d1-10" < "d1-9". That is
         // arbitrary-but-stable, NOT chronological — and that is fine: it only
         // breaks ties between entries sharing a timestamp. Cloud Logging orders
         // by timestamp; insertId is purely a dedup key, never an ordering key.
-        all.sort_by(|a, b| (&a.timestamp, &a.insert_id).cmp(&(&b.timestamp, &b.insert_id)));
-        all.truncate(max);
-        Ok(all)
+        //
+        // Always take the first entry of a ring, never one from its middle: `commit` only
+        // advances from the front, so a batch without either front would free nothing and be
+        // sent again forever.
+        let mut batch = Vec::new();
+        while batch.len() < max {
+            let from_high = match (high.peek(), low.peek()) {
+                (Some(h), Some(l)) => (&h.timestamp, &h.insert_id) <= (&l.timestamp, &l.insert_id),
+                (high, _) => high.is_some(),
+            };
+            match if from_high { high.next() } else { low.next() } {
+                Some(entry) => batch.push(entry),
+                None => break,
+            }
+        }
+        Ok(batch)
     }
 
     /// The ONLY thing that removes entries. Called after the network confirmed
@@ -829,6 +841,27 @@ mod tests {
         let batch = s.drain_batch(10).unwrap();
         let ids: Vec<&str> = batch.iter().map(|e| e.insert_id.as_str()).collect();
         assert_eq!(ids, vec!["d1-1", "d1-2", "d1-3"], "got {ids:?}");
+    }
+
+    /// A device that was offline after a restart has entries without a time behind entries
+    /// with one, in both rings. Each batch must still free something, or uploading stops.
+    #[test]
+    fn every_batch_can_be_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Spool::open(dir.path(), cfg()).unwrap();
+        for seq in 1..=8 {
+            let event = [Event::AppStart, Event::WatchdogSafeMode][seq as usize % 2];
+            let mut e = entry(event, seq);
+            if seq > 2 {
+                e.timestamp = None;
+            }
+            s.append(&e).unwrap();
+        }
+        for _ in 0..4 {
+            let batch = s.drain_batch(2).unwrap();
+            assert_eq!(s.commit_drained(&batch).unwrap(), 2);
+        }
+        assert_eq!(s.uncommitted_count(), 0);
     }
 
     /// TEL-10 durability. An `fsync` cannot be observed from safe Rust, so this

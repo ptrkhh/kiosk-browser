@@ -1,6 +1,5 @@
-//! The remote config document (spec §5.2). Every *content* field has a default, so a
-//! signed body of `{}` is schema-valid. Unknown fields are captured, not rejected —
-//! validation turns them into warnings.
+//! The `kiosk-config.json` document (spec §5.2). Every field has a default, so `{}` is
+//! valid. Unknown fields are captured, not rejected — validation turns them into warnings.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -28,9 +27,6 @@ fn d_probe_online() -> u64 {
 }
 fn d_probe_offline() -> u64 {
     10
-}
-fn d_config_poll() -> u64 {
-    300
 }
 fn d_max_mem() -> u64 {
     1500
@@ -119,7 +115,7 @@ impl Default for Display {
 }
 
 /// The screen corner (or centre) the exit-gesture taps must land in. Spec §5.2
-/// enumerates exactly these — a free string would let a signed-but-wrong value
+/// enumerates exactly these — a free string would let a wrong value
 /// reach the platform layer with no field-level `config.error` for the operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -164,8 +160,6 @@ pub struct Network {
     pub probe_online_s: u64,
     #[serde(default = "d_probe_offline")]
     pub probe_offline_s: u64,
-    #[serde(default = "d_config_poll")]
-    pub config_poll_s: u64,
     #[serde(flatten)]
     pub unknown: Map<String, Value>,
 }
@@ -226,18 +220,9 @@ impl Default for Logging {
 pub struct RemoteConfig {
     #[serde(default = "d_version")]
     pub version: u32,
-    /// REQUIRED on every *fetched* config (spec §5.2); absent is legal only for
-    /// locally-sourced config, which never passes through signature/rollback checks.
+    /// The operator's own label for this version of the file, for the logs.
     #[serde(default)]
     pub revision: Option<i64>,
-    /// REQUIRED on every *fetched* config (spec §5.2/§8 SEC-11): it binds the signed
-    /// document to one device and must equal the effective device_id. `Option` on the
-    /// type only so `RemoteConfig::default()` and locally-sourced config still work —
-    /// the requirement is enforced on the fetched/last-good paths, not by the type.
-    #[serde(default)]
-    pub device_id: Option<String>,
-    #[serde(default)]
-    pub sig: Option<String>,
     #[serde(default)]
     pub content: Content,
     #[serde(default)]
@@ -269,7 +254,6 @@ mod tests {
         let c: RemoteConfig = serde_json::from_str("{}").expect("empty body is valid");
         assert_eq!(c.version, 1);
         assert_eq!(c.revision, None);
-        assert_eq!(c.sig, None);
         assert_eq!(c.content.url, None);
         assert_eq!(c.content.allowlist, Vec::<String>::new());
         assert_eq!(c.content.zoom, 1.0);
@@ -287,7 +271,6 @@ mod tests {
         );
         assert_eq!(c.network.probe_online_s, 30);
         assert_eq!(c.network.probe_offline_s, 10);
-        assert_eq!(c.network.config_poll_s, 300);
         assert_eq!(c.maintenance.nightly_reload, None);
         assert_eq!(c.maintenance.max_webview_mem_mb, 1500);
         assert_eq!(c.logging.level, "info");
@@ -302,7 +285,6 @@ mod tests {
         let json = r#"{
           "version": 1,
           "revision": 42,
-          "sig": "ed25519:AAAA",
           "content": {
             "url": "https://app.example.com/kiosk?device={device_id}",
             "allowlist": ["https://app.example.com/*"],
@@ -314,7 +296,6 @@ mod tests {
         }"#;
         let c: RemoteConfig = serde_json::from_str(json).expect("valid");
         assert_eq!(c.revision, Some(42));
-        assert_eq!(c.sig.as_deref(), Some("ed25519:AAAA"));
         assert_eq!(
             c.content.url.as_deref(),
             Some("https://app.example.com/kiosk?device={device_id}")
@@ -326,7 +307,7 @@ mod tests {
         assert_eq!(g.region, GestureRegion::TopRight);
         assert_eq!(c.logging.url_detail, UrlDetail::Full);
         // Untouched sections still default.
-        assert_eq!(c.network.config_poll_s, 300);
+        assert_eq!(c.network.probe_online_s, 30);
     }
 
     #[test]
@@ -347,7 +328,7 @@ mod tests {
 
     #[test]
     fn exit_gesture_region_is_an_enum_not_a_free_string() {
-        // Spec §5.2 enumerates exactly five regions. A signed-but-wrong value must be
+        // Spec §5.2 enumerates exactly five regions. A wrong value must be
         // rejected at parse time, not passed through to the platform layer.
         for region in [
             "top-left",

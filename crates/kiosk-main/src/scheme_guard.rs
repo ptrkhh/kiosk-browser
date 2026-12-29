@@ -115,7 +115,7 @@ mod windows_impl {
                             // The scheme is everything before the first `:` — bare, no
                             // colon, matching `scheme_allowed`'s own contract.
                             let scheme = uri.split(':').next().unwrap_or("");
-                            if !super::scheme_allowed(scheme, policy.load().scheme_allowlist()) {
+                            if !super::scheme_allowed(scheme, policy.scheme_allowlist()) {
                                 args.SetCancel(true)?;
                                 telem_scheme.nav_blocked(BlockReason::SchemeNotAllowed.as_str(), &uri);
                             }

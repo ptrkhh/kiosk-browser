@@ -24,7 +24,6 @@ pub fn effective_device_id(
                 "empty and no machine id could be resolved",
                 "",
             )],
-            rejected_revision: None,
         }),
     }
 }
@@ -68,7 +67,7 @@ mod tests {
     fn errors_when_neither_source_yields_an_id() {
         let err = effective_device_id(None, None).expect_err("must fail");
         match err {
-            ConfigError::Invalid { errors, .. } => {
+            ConfigError::Invalid { errors } => {
                 assert_eq!(errors[0].field, "kiosk.device_id");
             }
             other => panic!("expected Invalid, got {other:?}"),
