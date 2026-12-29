@@ -100,7 +100,7 @@ fn reload_gate_violated(bootstrap: &BootstrapConfig, credential_path: &Path) -> 
 /// Poll every `poll_s`, or immediately when `Effect::RefetchConfig` pinged `refetch`.
 /// Emits `AppEvent::ConfigApplied{url}` AT LEVEL after every check, whatever its result: it is
 /// the only thing that brings the site back after a failed load on a healthy network, and it
-/// re-delivers a url the FSM dropped mid-retry. The FSM absorbs the repeats while `Online`.
+/// re-delivers a url the FSM dropped mid-clear. The FSM absorbs the repeats while `Online`.
 // Over clippy's 7-arg threshold: the live nav policy and exit PIN plus the SEC-09 reload
 // gate's credential path/violation channel. A struct wrapper would obscure
 // the call site for what is still a flat, one-purpose parameter list.

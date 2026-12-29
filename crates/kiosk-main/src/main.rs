@@ -11,7 +11,6 @@ mod fetch;
 mod gesture;
 mod hardening;
 mod health;
-mod heartbeat;
 mod idle;
 mod inject;
 mod maintenance;
@@ -22,6 +21,7 @@ mod pinpad;
 mod probe;
 mod recovery;
 mod scheme_guard;
+mod selfwatch;
 mod shortcuts;
 mod telemetry;
 
@@ -331,8 +331,7 @@ mod hold_safe_after_credential_violation_tests {
     /// profile-clear still runs").
     #[tokio::test]
     async fn a_reported_violation_leaves_the_driver_running_but_latched() {
-        use kiosk_core::app::state::{MachineConfig, DEFAULT_ERROR_RETRY_SECONDS};
-        use kiosk_core::config::schema::Fallback;
+        use kiosk_core::app::state::MachineConfig;
 
         #[derive(Clone, Default)]
         struct SharedRecordingSink(Arc<Mutex<Vec<Effect>>>);
@@ -342,12 +341,7 @@ mod hold_safe_after_credential_violation_tests {
             }
         }
 
-        let cfg = MachineConfig {
-            fallback: Fallback::Video,
-            error_max_retries: 5,
-            idle_clear: true,
-            error_retry_seconds: DEFAULT_ERROR_RETRY_SECONDS,
-        };
+        let cfg = MachineConfig { idle_clear: true };
         let (app_tx, app_rx) = mpsc::channel::<AppEvent>(8);
         let inner = SharedRecordingSink::default();
         let effects = inner.0.clone();
@@ -653,46 +647,6 @@ fn install_panic_hook(telem: telemetry::Telemetry, data_dir: PathBuf) {
     }));
 }
 
-/// The error page's retry timer. Arming it cancels the previous one: a timer left over from
-/// an earlier visit to that page would otherwise fire the first retry too early.
-#[derive(Clone, Default)]
-struct Countdown(Option<tokio::task::AbortHandle>);
-
-impl Countdown {
-    /// `ShowErrorPage`'s retry countdown is FSM-driven, not JS-driven (the bundled
-    /// error page is static): a one-shot timer here re-injects `CountdownExpired`,
-    /// cancel-aware so it never outlives shutdown.
-    fn arm(&mut self, seconds: u64, tx: mpsc::Sender<AppEvent>, cancel: CancellationToken) {
-        if let Some(previous) = self.0.take() {
-            previous.abort();
-        }
-        let timer = tokio::spawn(async move {
-            tokio::select! {
-                _ = cancel.cancelled() => {}
-                _ = tokio::time::sleep(Duration::from_secs(seconds)) => {
-                    let _ = tx.send(AppEvent::CountdownExpired).await;
-                }
-            }
-        });
-        self.0 = Some(timer.abort_handle());
-    }
-}
-
-#[cfg(test)]
-mod countdown_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn arming_again_cancels_the_previous_timer() {
-        let (tx, mut rx) = mpsc::channel(4);
-        let mut countdown = Countdown::default();
-        countdown.arm(1, tx.clone(), CancellationToken::new());
-        countdown.arm(60, tx, CancellationToken::new());
-        let early = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
-        assert!(early.is_err(), "the old timer still fired: {early:?}");
-    }
-}
-
 /// How long a profile clear waits for the splash to replace the page on screen. Bounded: a
 /// late clear is better than none.
 const SPLASH_WAIT: Duration = Duration::from_secs(2);
@@ -706,8 +660,6 @@ struct TauriSink {
     tx: mpsc::Sender<AppEvent>,
     refetch: Arc<Notify>,
     telem: telemetry::Telemetry,
-    cancel: CancellationToken,
-    countdown: Countdown,
     /// Whether the splash is the page on screen, from the webview's page-load events.
     splash_on_screen: watch::Receiver<bool>,
 }
@@ -736,13 +688,6 @@ impl EffectSink for TauriSink {
                 PageTarget::Remote(url) => self.navigate(&url),
                 PageTarget::Offline => self.navigate(&bundled_url("offline.html")),
                 PageTarget::Splash => self.navigate(&bundled_url("splash.html")),
-                PageTarget::Error {
-                    retry_after_seconds,
-                } => {
-                    self.navigate(&bundled_url("error.html"));
-                    self.countdown
-                        .arm(retry_after_seconds, self.tx.clone(), self.cancel.clone());
-                }
             }
             return;
         }
@@ -812,6 +757,12 @@ async fn main() {
     // ---- Extract-before-move: every field this main needs from `booted.manager` is
     // read out HERE, before `booted.manager` moves into `fetch::run` below. ----
     let bootstrap = booted.manager.bootstrap().clone();
+    let ready = selfwatch::Ready::default();
+    selfwatch::spawn(
+        ready.clone(),
+        Duration::from_secs(bootstrap.startup_grace_s),
+        args.safe,
+    );
     let device_id = booted.manager.device_id().to_string();
     // SEC-09 reload gate: cloned before `device_id` moves into the telemetry
     // thread's closure below — needed to build the `safe.html?device=` url if a
@@ -924,7 +875,7 @@ async fn main() {
     // polling, because `AppState::Safe` is entered out-of-band (no `Event`
     // transitions into it, by design — see `kiosk_core::app::state`) and neither
     // task was ever told to stop. A CHILD of `cancel` scoped to exactly
-    // `probe`/`fetch` (never `driver`, and never `idle`/`health`/`heartbeat`,
+    // `probe`/`fetch` (never `driver`, and never `idle`/`health`,
     // which must keep running and reporting regardless of safe mode) lets the
     // credential-violation handler in `.setup()` (below) permanently silence the
     // only two tasks that can PRODUCE a navigating `AppEvent`, without touching
@@ -1092,24 +1043,6 @@ async fn main() {
         cancel.clone(),
         max_webview_mem_mb,
     ));
-
-    // P1-E2 Task 5: heartbeat client. `ready` is pulsed by `nav::install` on the
-    // first committed navigation (arch-03); the client then sends `Frame::Ready`
-    // and pings the launcher. No `KIOSK_HEARTBEAT_PIPE` → nobody is supervising
-    // us (developer / direct launch) → no heartbeat, kiosk runs unchanged.
-    let ready = Arc::new(Notify::new());
-    let heartbeat_pipe = heartbeat::pipe_name_from_env();
-    #[cfg(windows)]
-    if let Some(pipe_name) = heartbeat_pipe.clone() {
-        tokio::spawn(heartbeat::run(pipe_name, ready.clone(), cancel.clone()));
-    }
-    #[cfg(target_os = "linux")]
-    if heartbeat_pipe.is_none() {
-        eprintln!(
-            "kiosk-main: {} unset; running standalone with no launcher heartbeat",
-            heartbeat::PIPE_ENV
-        );
-    }
 
     // Keep-awake (spec §7, display.keep_awake): asserted once at startup, for the
     // life of the process — WebView2/tao has no per-window "don't sleep" flag, so
@@ -1306,16 +1239,6 @@ async fn main() {
 
             let window = builder.build()?;
 
-            #[cfg(target_os = "linux")]
-            if let Some(pipe_name) = heartbeat_pipe {
-                tokio::spawn(heartbeat::run(
-                    pipe_name,
-                    ready_setup.clone(),
-                    cancel_setup.clone(),
-                    window.clone(),
-                ));
-            }
-
             // display.monitor (spec §5.2): an out-of-range index must never
             // leave the kiosk without a window or panic at startup — a
             // failed monitor query or a bad config index both fall back to
@@ -1401,8 +1324,6 @@ async fn main() {
                 tx: tx_setup.clone(),
                 refetch: refetch_setup.clone(),
                 telem: telem_setup.clone(),
-                cancel: cancel_setup.clone(),
-                countdown: Countdown::default(),
                 splash_on_screen,
             };
             // SEC-09 Critical 2 fix: the ONE `EffectSink` `driver::run` ever dispatches
@@ -1454,7 +1375,7 @@ async fn main() {
                 // machine's rules (state.rs rule 9): Online + idle_clear clears the
                 // profile first and re-navigates only after `ProfileCleared` (the
                 // privacy gate), Online without idle_clear reloads home, and any other
-                // state shows nothing new (Offline and ErrorPage only remember the clear) —
+                // state shows nothing new (Offline only remembers the clear) —
                 // a 04:00 reload must not replace the offline video with a doomed remote
                 // load, nor paint home over an in-progress clear. `--safe` never spawns this (same
                 // `if safe {} else {}` split as the FSM driver above).
@@ -1479,7 +1400,7 @@ async fn main() {
                 tokio::spawn(maintenance::run(
                     restart_app,
                     maintenance_timezone,
-                    || std::process::exit(0),
+                    || selfwatch::end_process(0),
                     move || {
                         restart_telem.config_warn(
                             "maintenance.restart_app",
@@ -1524,6 +1445,10 @@ async fn main() {
             if let tauri::RunEvent::Exit = event {
                 telem.app_stop();
                 cancel.cancel();
+                // Time for the logger thread to write that. Tauri would now exit normally,
+                // which can hang on Windows with the self-check already gone.
+                std::thread::sleep(Duration::from_millis(500));
+                selfwatch::end_process(0);
             }
         });
 }

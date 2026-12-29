@@ -1448,7 +1448,7 @@ cage_exited() {
 
 scenario_15() {
   command -v cage >/dev/null 2>&1 || {
-    check "cage is installed for the heartbeat hang arm" no yes
+    check "cage is installed for the page hang arm" no yes
     return
   }
   stage_config config.json
@@ -1459,14 +1459,17 @@ scenario_15() {
   fi
   wait_until 30 httpd_get_at_least /home.html 1
   local old_main="$(supervised_main_pid)"
-  check "launcher has a supervised child before SIGSTOP" "$([ -n "$old_main" ] && echo yes || echo no)" yes
-  if [ -n "$old_main" ]; then kill -STOP "$old_main" 2>/dev/null || true; fi
+  check "launcher has a supervised child before the hang" "$([ -n "$old_main" ] && echo yes || echo no)" yes
+  # The page's own process, not kiosk-main: the app checks itself, so it has to keep running.
+  local web_pid="$(pgrep -P "${old_main:-0}" -f WebKitWebProcess | head -1 || true)"
+  check "the page has its own process" "$([ -n "$web_pid" ] && echo yes || echo no)" yes
+  if [ -n "$web_pid" ]; then kill -STOP "$web_pid" 2>/dev/null || true; fi
   wait_until 45 supervised_main_changed "$old_main"
   local new_main="$(supervised_main_pid)"
-  check "heartbeat miss causes a restart" \
+  check "a page that stops answering causes a restart" \
     "$([ -n "$new_main" ] && [ "$new_main" != "$old_main" ] && echo yes || echo no)" yes
-  if [ -n "$old_main" ]; then kill -CONT "$old_main" 2>/dev/null || true; fi
-  check "the SIGSTOP corpse is no longer alive" \
+  if [ -n "$web_pid" ]; then kill -KILL "$web_pid" 2>/dev/null || true; fi
+  check "the old kiosk-main is no longer alive" \
     "$([ -z "$old_main" ] || ! kill -0 "$old_main" 2>/dev/null && echo yes || echo no)" yes
   check "watchdog hang telemetry is durable" \
     "$([ "$(event_count watchdog.hang)" -ge 1 ] && echo yes || echo no)" yes
@@ -1495,7 +1498,7 @@ main() {
     12) run_scenario 12 "keep-awake degradation" scenario_12 ;;
     13) run_scenario 13 "cage launcher chain and restart" scenario_13 ;;
     14) run_scenario 14 "technician exit through cage" scenario_14 ;;
-    15) run_scenario 15 "heartbeat hang and orphan reap" scenario_15 ;;
+    15) run_scenario 15 "page hang and restart" scenario_15 ;;
     16) run_scenario 16 "idle clear and latch" scenario_16 ;;
     17) run_scenario 17 "gesture, chord, and input activity" scenario_17 ;;
     all)
@@ -1513,7 +1516,7 @@ main() {
       run_scenario 12 "keep-awake degradation" scenario_12
       run_scenario 13 "cage launcher chain and restart" scenario_13
       run_scenario 14 "technician exit through cage" scenario_14
-      run_scenario 15 "heartbeat hang and orphan reap" scenario_15
+      run_scenario 15 "page hang and restart" scenario_15
       run_scenario 16 "idle clear and latch" scenario_16
       run_scenario 17 "gesture, chord, and input activity" scenario_17
       ;;

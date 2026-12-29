@@ -500,10 +500,10 @@ If compromise is suspected, revoke first, accept that the single kiosk goes offl
 These §8 controls are not firmware/GPO settings. Release engineering must attach passing evidence from [the signed-config smoke runbook](../../docs/testing/p1d2-signed-config-smoke.md) and the current release test report before this OS image is approved:
 
 - **SEC-11 config integrity and binding:** remote config has an Ed25519 signature over RFC 8785 JCS, signed `device_id`, and monotonic `revision`; validation order is signature, device binding, anti-rollback, then schema on fetch and boot/last-good paths. Wrong-device, stale, unsigned, and invalid-signature cases keep last-good and emit distinct errors. The public key is pinned in the signed binary, not beside the read credential.
-- **SEC-01 injection:** non-empty `inject_js`/`inject_css` is rejected unless signature verification works; CSP and the subresource/navigation allowlist constrain egress. Treat config-bucket write as fleet remote-code-execution authority and restrict it accordingly.
+- **SEC-01 config authority:** a config only counts with a valid signature, and it cannot inject scripts or styles. The subresource/navigation allowlist constrains egress. Whoever can write to the config bucket and sign configs decides what the whole fleet shows, so restrict both.
 - **SEC-08 repoint resistance:** a changed local `config_url` cannot make a forged config pass. Device binding must also reject another kiosk's genuinely signed config. This complements, not replaces, Secure Boot and disk/boot protection.
 - **Remote-origin boundary:** remote pages have no Tauri IPC/navigation-sentinel bridge; remote `kiosk://` navigation is logged and blocked.
-- **SEC-05 exit secret:** `pin_hash` is a per-device Argon2id PHC string outside fleet-readable config; persisted exponential lockout passes restart testing. Use a longer alphanumeric secret or hardware token where four digits are insufficient.
+- **SEC-05 exit secret:** `pin_hash` is a per-device Argon2id PHC string outside fleet-readable config; persisted exponential lockout passes restart testing. Use a longer PIN or hardware token where four digits are insufficient.
 - **Native privacy controls:** main-frame navigation allowlist and idle reset remain native and cannot be disabled by page JavaScript.
 - **Repository secret hygiene:** installed credential begins as the obviously fake `dist-template/kiosk-credential.json`; verify `.gitignore` still blocks real credential files and scan the release payload before signing.
 

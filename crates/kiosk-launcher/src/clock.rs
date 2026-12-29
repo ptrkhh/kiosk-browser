@@ -1,8 +1,8 @@
 //! The launcher's two clocks.
 //!
-//! Everything the watchdog measures (heartbeat misses, backoff, grace) runs on [`now`], which
-//! ignores changes to the date and time: a corrected clock must not look like a hang, nor
-//! stretch a restart wait. [`wall_clock`] is only for dates that people read.
+//! Everything the watchdog measures (how long the app ran, the crash-loop window) runs on [`now`], which
+//! ignores changes to the date and time: a corrected clock must not look like a
+//! healthy run or a crash loop. [`wall_clock`] is only for dates that people read.
 
 use std::sync::LazyLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};

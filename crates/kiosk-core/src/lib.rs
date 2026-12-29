@@ -8,7 +8,6 @@ pub mod config;
 pub mod error;
 pub mod exit;
 pub mod identity;
-pub mod ipc;
 pub mod logging;
 pub mod maintenance;
 pub mod memory;

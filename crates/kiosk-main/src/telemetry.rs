@@ -274,7 +274,7 @@ pub fn build(
     // `<data>/spool/main` aside when this process dies, so the two must agree
     // on that path. `Spool::open` appends its own `spool/` component, so the
     // partition ROOT (not the final on-disk dir) is what's passed here —
-    // mirrors kiosk-launcher's `LAUNCHER_PARTITION` in `sink.rs`.
+    // mirrors kiosk-launcher's `LAUNCHER_PARTITION` in `supervisor.rs`.
     let spool = Spool::open(
         &data_dir.join("spool").join("main"),
         SpoolConfig::from_logging(logging),
@@ -407,7 +407,7 @@ pub fn spool_boot_config_error(
 /// the async runtime) cannot call `Logger::dropped_expired(&self)` directly. This
 /// is the smallest correct plumbing — reusing the existing counter rather than
 /// inventing a second one — at the cost of the health sample reading a value that
-/// is at most one loop-iteration stale, which is fine for a 10s+ heartbeat metric.
+/// is at most one loop-iteration stale, which is fine for a metric sampled every 10s+.
 pub fn run(
     mut logger: Logger,
     rx: Receiver<LogReq>,
@@ -769,8 +769,6 @@ mod tests {
             credential: "cred.json".into(),
             startup_grace_s: 0,
             healthy_run_s: 0,
-            channel_grace_s: 0,
-            demo_mode: false,
             allow_insecure_credential_permissions: false,
             bootstrap_url: "https://site.test/".into(),
             exit_gesture: None,

@@ -99,6 +99,12 @@ identical path.
 
 ### 3.1 Process model — Windows & Linux
 
+> **Changed 2026-12-29:** there is no heartbeat channel any more. `kiosk-main` checks itself
+> and ends with an exit code that says why (70 hang, 71 no page within `startup_grace_s`,
+> 72 safe mode is over); the launcher waits for that and starts it again. Backoff, crash-loop
+> and safe-mode rules are unchanged. `channel_grace_s`, `watchdog.arm` and
+> `watchdog.channel_reset` are gone, and so is `demo_mode`, which nothing read. The heartbeat, READY and channel rules below are history.
+
 ```
 autostart (Startup shortcut / Scheduled Task / systemd unit)
         │
@@ -222,6 +228,10 @@ Safe state rendering the bundled safe page (the `--safe` equivalent) and (b) emi
 telemetry across all three platforms (arch-06). Min SDK: API 26.
 
 ### 3.3 State machine
+
+> **Changed 2026-12-29:** there is no error page any more, so no `content.fallback`, no
+> `content.error_max_retries` and no retry countdown. A failed load shows the offline video,
+> and every config check (`config_poll_s`) tries the site again.
 
 ```
 Boot ──▶ ConfigLoad ──▶ Online(url) ◀──▶ Offline(video)
@@ -457,6 +467,12 @@ region   = top-left
 ```
 
 ### 5.2 Remote config — JSON v1
+
+> **Removed 2026-12-29**, because nothing ever read them: `content.inject_js`,
+> `content.inject_css`, `content.pdf_view`, `content.frame_allowlist`,
+> `input.allow_context_menu`, `input.touch_keyboard`, `input.exit_gesture.min_len` and
+> `input.exit_gesture.alphanumeric`. A config that still has them loads, with an
+> "unknown field" warning.
 
 Fetched with the GCS object **generation** as the authoritative change-detector
 (persist it alongside the cached config; `If-None-Match`/ETag → 304 may remain as a

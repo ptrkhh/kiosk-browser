@@ -30,8 +30,8 @@ All subsystems host-tested where pure (700+ tests across the crates); the Window
 | Crate | Role |
 |---|---|
 | `kiosk-core` | platform-agnostic library (config, telemetry, …); host-testable; never depends on Tauri or any per-OS API |
-| `kiosk-main` | the Tauri 2 app — the fullscreen kiosk window |
-| `kiosk-launcher` | the watchdog — spawns/supervises `kiosk-main` over a named-pipe heartbeat (restart, backoff, safe mode, Job-Object kill-on-close, single-instance mutex) |
+| `kiosk-main` | the Tauri 2 app — the fullscreen kiosk window; it checks itself and ends when it hangs, so a device must start `kiosk-launcher` |
+| `kiosk-launcher` | the watchdog — starts `kiosk-main` and starts it again when it ends (backoff, safe mode, Job-Object kill-on-close, single-instance mutex) |
 
 ## Build & run
 
@@ -100,7 +100,7 @@ is a hard requirement, not an option.
 Use one of Microsoft's kiosk lockdown mechanisms as the covering boundary:
 
 - **Assigned Access** (single-app kiosk), **or**
-- **Shell Launcher** — replaces `explorer.exe` with `kiosk-main.exe` as the shell.
+- **Shell Launcher** — replaces `explorer.exe` with `kiosk-launcher.exe` as the shell.
 
 > ⚠️ **SKU requirement (PF-01 / SEC-07 / §12/OD-5):** Shell Launcher / robust Assigned
 > Access require **Windows Enterprise, IoT Enterprise, or Education**. **Windows Pro and

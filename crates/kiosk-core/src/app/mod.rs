@@ -1,5 +1,5 @@
 //! The app state machine (spec §3.3, §3.5): the pure decision core that drives what a
-//! locked, unattended kiosk shows — `Boot → ConfigLoad → Online ⇄ Offline → ErrorPage`,
+//! locked, unattended kiosk shows — `Boot → ConfigLoad → Online ⇄ Offline`,
 //! plus idle-reset gating — from events, emitting effects that the `kiosk-main` webview
 //! layer (P1-D2) executes.
 //!

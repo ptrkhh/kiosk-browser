@@ -11,14 +11,12 @@ use kiosk_core::app::state::Effect;
 /// Which bundled or remote page an effect shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageTarget {
-    /// Navigate to this remote URL (the site itself, or an ErrorPage retry).
+    /// Navigate to this remote URL (the site).
     Remote(String),
     /// The bundled offline-video page.
     Offline,
     /// The bundled boot splash.
     Splash,
-    /// The bundled error page, armed to retry after N seconds.
-    Error { retry_after_seconds: u64 },
 }
 
 /// Pure: which page an effect shows, or `None` for an effect that is not a page
@@ -28,11 +26,6 @@ pub fn page_for(effect: &Effect) -> Option<PageTarget> {
         Effect::Navigate(u) => Some(PageTarget::Remote(u.clone())),
         Effect::ShowVideo => Some(PageTarget::Offline),
         Effect::ShowSplash => Some(PageTarget::Splash),
-        Effect::ShowErrorPage {
-            retry_after_seconds,
-        } => Some(PageTarget::Error {
-            retry_after_seconds: *retry_after_seconds,
-        }),
         Effect::RefetchConfig | Effect::ClearProfile { .. } => None,
     }
 }
@@ -57,18 +50,6 @@ mod tests {
     #[test]
     fn show_splash_maps_to_splash() {
         assert_eq!(page_for(&Effect::ShowSplash), Some(PageTarget::Splash));
-    }
-
-    #[test]
-    fn show_error_page_maps_to_error_with_the_same_countdown() {
-        assert_eq!(
-            page_for(&Effect::ShowErrorPage {
-                retry_after_seconds: 15
-            }),
-            Some(PageTarget::Error {
-                retry_after_seconds: 15
-            })
-        );
     }
 
     #[test]
