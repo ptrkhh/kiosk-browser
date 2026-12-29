@@ -59,6 +59,31 @@ const APP_ORIGIN: &str = if cfg!(windows) {
 /// sized so a burst never makes `try_send` the reason an `AppEvent` is dropped.
 const EVENT_CHANNEL_CAPACITY: usize = 64;
 
+/// The state machine's queue, with the boot event already in it. No other task can get in
+/// front: a config check that finishes first would have its new address replaced by the
+/// stored one, and an idle reset that arrives first would be dropped.
+fn event_channel(first: AppEvent) -> (mpsc::Sender<AppEvent>, mpsc::Receiver<AppEvent>) {
+    let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+    tx.try_send(first).expect("a new queue has room");
+    (tx, rx)
+}
+
+#[cfg(test)]
+mod event_channel_tests {
+    use super::*;
+
+    #[test]
+    fn the_boot_event_is_ahead_of_anything_a_task_sends() {
+        let boot = AppEvent::ConfigApplied {
+            url: "https://home.test/".into(),
+        };
+        let (tx, mut rx) = event_channel(boot.clone());
+        tx.try_send(AppEvent::IdleExpired).unwrap();
+        assert_eq!(rx.try_recv(), Ok(boot));
+        assert_eq!(rx.try_recv(), Ok(AppEvent::IdleExpired));
+    }
+}
+
 fn bundled_url(page: &str) -> String {
     format!("{APP_ORIGIN}/{page}")
 }
@@ -884,7 +909,7 @@ async fn main() {
     // Date-header bootstrap.
     let clock = TrustedClock::new();
 
-    let (tx, rx) = mpsc::channel::<AppEvent>(EVENT_CHANNEL_CAPACITY);
+    let (tx, rx) = event_channel(first_event);
     // `refetch` carries `Effect::RefetchConfig` (TauriSink `notify_one`) → `fetch::run`'s
     // immediate poll. I1: in D2a that effect only ever comes from FSM rule 10
     // `(Offline, Reconnected)`, and nothing emits `Reconnected` (the probe emits only
@@ -1485,11 +1510,6 @@ async fn main() {
                     Box::new(latched_sink),
                     cancel_setup.clone(),
                 ));
-
-                let tx_first = tx_setup.clone();
-                tokio::spawn(async move {
-                    let _ = tx_first.send(first_event).await;
-                });
             }
 
             Ok(())

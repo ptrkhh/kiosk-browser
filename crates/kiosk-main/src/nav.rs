@@ -96,10 +96,18 @@ enum OnScreen {
 /// `is_latest`: no newer load has started. A load that lost its page to a newer one stays
 /// silent, because the newer one reports for itself. `Source` cannot replace this check: a
 /// page that failed with a 4xx is still `Source` while its error page opens.
+///
+/// `own_page_up`: one of our bundled pages is still on screen, so the load was the kiosk's
+/// own attempt to open the site. It was cancelled before it showed anything (a redirect to a
+/// blocked address, a download), nothing else will report, and the site is not up.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn cancelled_load_outcome(on_screen: Option<OnScreen>, is_latest: bool) -> Option<AppEvent> {
+fn cancelled_load_outcome(
+    on_screen: Option<OnScreen>,
+    is_latest: bool,
+    own_page_up: bool,
+) -> Option<AppEvent> {
     match on_screen {
-        None => None,
+        None => (is_latest && own_page_up).then_some(AppEvent::NavigationFailed),
         Some(OnScreen::Page) => is_latest.then_some(AppEvent::NavigationCommitted),
         Some(OnScreen::ErrorPage) => Some(AppEvent::NavigationFailed),
     }
@@ -169,7 +177,8 @@ mod windows_impl {
     ) {
         let result = window.with_webview(move |platform_webview| unsafe {
             use webview2_com::Microsoft::Web::WebView2::Win32::{
-                ICoreWebView2ContentLoadingEventArgs, ICoreWebView2NavigationCompletedEventArgs,
+                ICoreWebView2, ICoreWebView2ContentLoadingEventArgs,
+                ICoreWebView2NavigationCompletedEventArgs,
                 ICoreWebView2NavigationStartingEventArgs, ICoreWebView2NewWindowRequestedEventArgs,
                 COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
                 COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
@@ -228,8 +237,9 @@ mod windows_impl {
                     if let Some(reason) = super::should_block(&policy_start.load(), &uri, true) {
                         args.SetCancel(true)?;
                         telem_start.nav_blocked(reason.as_str(), &uri);
-                        // No navId->uri insert: a cancelled navigation gets no matching
-                        // NavigationCompleted, so nothing would ever consume this entry.
+                        // A blocked first address is not recorded, so its NavigationCompleted
+                        // is ignored. A blocked redirect keeps the id and the entry of the
+                        // load it belongs to; `cancelled_load_outcome` judges that one.
                         return Ok(());
                     }
 
@@ -292,7 +302,7 @@ mod windows_impl {
 
             let ready_latch = std::sync::atomic::AtomicBool::new(false);
             let completed_handler = NavigationCompletedEventHandler::create(Box::new(
-                move |_sender, args: Option<ICoreWebView2NavigationCompletedEventArgs>| -> windows::core::Result<()> {
+                move |sender: Option<ICoreWebView2>, args: Option<ICoreWebView2NavigationCompletedEventArgs>| -> windows::core::Result<()> {
                     let Some(args) = args else { return Ok(()) };
                     let mut nav_id: u64 = 0;
                     args.NavigationId(&mut nav_id)?;
@@ -340,9 +350,18 @@ mod windows_impl {
                             COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
                                 | COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
                         ) {
+                            let own_page_up = match &sender {
+                                Some(webview2) => {
+                                    let mut source = windows::core::PWSTR::null();
+                                    webview2.Source(&mut source)?;
+                                    !super::feeds_fsm(&webview2_com::take_pwstr(source))
+                                }
+                                None => false,
+                            };
                             super::cancelled_load_outcome(
                                 load.on_screen,
                                 nav_id == latest_nav_id.get(),
+                                own_page_up,
                             )
                         } else {
                             Some(AppEvent::NavigationFailed)
@@ -400,11 +419,10 @@ mod windows_impl {
 ///   the filter removed, so "no `nav.error` from the blocked iframe" is equally
 ///   consistent with "the signal fired and was filtered". It is evidence that nothing
 ///   reaches the WebView, not evidence about which frame it would have come from.
-/// * [`is_policy_cancellation`] is therefore currently **defensive, not load-bearing**:
-///   nothing in the smoke suite exercises it. Keep it — a `decide-policy` `ignore()` is
-///   documented to be able to surface as `FrameLoadInterruptedByPolicyChange`, and
-///   P2-B's RESPONSE/download decisions raise that same code from a different cause
-///   (see below) — but do not read a green scenario 5 as proof that it works.
+/// * That measurement covers a navigation blocked at its first address only. A redirect to a
+///   blocked address and a download do raise `load-failed` with
+///   `FrameLoadInterruptedByPolicyChange` (measured on WebKitGTK 2.50.6), so
+///   [`is_policy_cancellation`] is load-bearing for those.
 #[cfg(not(windows))]
 mod linux_impl {
     use std::cell::Cell;
@@ -417,13 +435,9 @@ mod linux_impl {
     use crate::nav_policy::SharedNavPolicy;
     use crate::telemetry::Telemetry;
 
-    /// A `load-failed` raised by our own guard's cancellation. Dropped statelessly: the
-    /// guard already emitted the single `nav.blocked`, matching Windows'
-    /// one-event-per-blocked-navigation.
-    ///
-    /// **Invariant:** this filter assumes exactly one `navigation_handler` is installed
-    /// and that no RESPONSE or download decision is subscribed. P2-B adds both, and they
-    /// raise the same error code from a different cause — P2-B must re-derive this.
+    /// A `load-failed` raised by one of our own decisions: a redirect to a blocked address or
+    /// a download. The guard already logged its one `nav.blocked`. With the site on screen
+    /// nothing else follows; see `own_page_up` below for the other case.
     fn is_policy_cancellation(err: &webkit2gtk::glib::Error) -> bool {
         matches!(
             err.kind::<PolicyError>(),
@@ -490,7 +504,16 @@ mod linux_impl {
             let failed_load = failed.clone();
             let tx_load = tx.clone();
             let telem_load = telem.clone();
-            webview.connect_load_failed(move |_wv, _event, failing_uri, err| {
+            webview.connect_load_failed(move |wv, _event, failing_uri, err| {
+                // During a load `uri()` is still the page on screen.
+                let own_page_up = !wv.uri().is_some_and(|u| super::feeds_fsm(&u));
+                if is_policy_cancellation(err) && own_page_up && super::feeds_fsm(failing_uri) {
+                    // Same case as `own_page_up` in `cancelled_load_outcome`: home redirects
+                    // to a blocked address or is a download, and nothing else will report.
+                    telem_load.nav_error(&err.to_string());
+                    let _ = tx_load.try_send(AppEvent::NavigationFailed);
+                    return true;
+                }
                 if is_policy_cancellation(err) || is_cancelled_load(err) {
                     // No AppEvent, no telemetry, no latch change: with the latch untouched, a
                     // page that is already up still reports its commit on FINISHED.
@@ -585,21 +608,36 @@ mod tests {
     #[test]
     fn a_cancelled_load_is_a_failure_only_when_the_browsers_error_page_is_up() {
         for is_latest in [true, false] {
-            assert_eq!(cancelled_load_outcome(None, is_latest), None);
+            assert_eq!(cancelled_load_outcome(None, is_latest, false), None);
             assert_eq!(
-                cancelled_load_outcome(Some(OnScreen::ErrorPage), is_latest),
+                cancelled_load_outcome(Some(OnScreen::ErrorPage), is_latest, false),
                 Some(AppEvent::NavigationFailed)
             );
         }
         assert_eq!(
-            cancelled_load_outcome(Some(OnScreen::Page), true),
+            cancelled_load_outcome(Some(OnScreen::Page), true, false),
             Some(AppEvent::NavigationCommitted),
             "window.stop() on a page that is up: the site is on screen"
         );
         assert_eq!(
-            cancelled_load_outcome(Some(OnScreen::Page), false),
+            cancelled_load_outcome(Some(OnScreen::Page), false, false),
             None,
             "a newer load is replacing it and reports for itself"
+        );
+    }
+
+    /// Home redirects to a blocked address, or is a download: without an event the kiosk
+    /// would believe the site is up and stay on its video, error page or splash for good.
+    #[test]
+    fn a_home_load_that_ends_with_our_own_page_still_up_is_a_failure() {
+        assert_eq!(
+            cancelled_load_outcome(None, true, true),
+            Some(AppEvent::NavigationFailed)
+        );
+        assert_eq!(
+            cancelled_load_outcome(None, false, true),
+            None,
+            "a newer load reports for itself"
         );
     }
 
