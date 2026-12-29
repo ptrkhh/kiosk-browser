@@ -34,7 +34,9 @@ function Invoke-Icacls([string]$Path, [string[]]$Arguments) {
 }
 # S-1-5-18: Windows itself (SYSTEM). S-1-5-32-544: administrators.
 function Reset-Access([string]$Path) {
-    Invoke-Icacls $Path '/setowner', '*S-1-5-32-544'
+    # Administrators own it from here on. icacls cannot do this for a key that is locked already.
+    takeown /F $Path /A | Out-Null
+    if ($LASTEXITCODE) { throw "Could not change the owner of $Path" }
     Invoke-Icacls $Path '/reset'
 }
 function Set-Access([string]$Path, [string[]]$Grants) {
