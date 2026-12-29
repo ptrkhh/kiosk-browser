@@ -12,7 +12,7 @@
 use std::io;
 use std::path::Path;
 
-/// `Ok(true)` iff nobody but the file's owner or SYSTEM can read it; `Ok(false)` if some
+/// `Ok(true)` iff nobody but the file's owner, SYSTEM and this app's account can read it; `Ok(false)` if some
 /// other account can; `Err` if that could not be found out. Windows reads the DACL, Unix the
 /// mode bits (the `#[cfg(unix)]` twin below).
 #[cfg(windows)]
@@ -80,6 +80,7 @@ pub fn credential_is_owner_only(path: &Path) -> io::Result<bool> {
     Ok(kiosk_core::acl::is_read_owner_only(
         &read_sids,
         &owner_sid_string,
+        &own_sid()?,
     ))
 }
 
@@ -222,6 +223,39 @@ fn mask_grants_read(mask: u32) -> bool {
     const READ_BITS: u32 =
         FILE_GENERIC_READ.0 | GENERIC_READ.0 | FILE_READ_DATA.0 | MAXIMUM_ALLOWED;
     mapped & READ_BITS != 0
+}
+
+/// The SID of the account this program runs as.
+#[cfg(windows)]
+fn own_sid() -> io::Result<String> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token = HANDLE::default();
+    // Safety: `token` is a valid out-param; the handle is closed exactly once below.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }?;
+    // A TOKEN_USER and the SID it points to (68 bytes at most). `u64`s keep it aligned.
+    let mut buf = [0u64; 32];
+    let mut len = 0u32;
+    // Safety: `buf` is writable for the size given.
+    let read = unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr().cast()),
+            std::mem::size_of_val(&buf) as u32,
+            &mut len,
+        )
+    };
+    // Safety: `token` came from the successful `OpenProcessToken` above.
+    unsafe {
+        let _ = CloseHandle(token);
+    }
+    read?;
+    // Safety: the successful call wrote a TOKEN_USER at the start of `buf`, and its SID
+    // pointer points into `buf`, which outlives this use.
+    sid_to_string(unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid })
 }
 
 /// Converts a Win32 `PSID` to its string form (`S-1-5-...`), freeing the
@@ -472,6 +506,33 @@ mod tests {
             "expected Ok(false) once BUILTIN\\Users (S-1-5-32-545) can read the file"
         );
 
+        // The usual setup: an administrator owns the file, the kiosk account may only read it.
+        for change in [
+            vec!["/remove:g".into(), "*S-1-5-32-545".into()],
+            vec!["/setowner".into(), "*S-1-5-32-544".into()],
+            vec![
+                "/grant:r".into(),
+                format!("*{sid}:(R)"),
+                "*S-1-5-18:(F)".into(),
+            ],
+        ] {
+            let out = Command::new("icacls").arg(&file).args(&change).output();
+            let out = out.expect("failed to spawn icacls");
+            assert!(out.status.success(), "icacls {change:?} failed: {out:?}");
+        }
+        assert!(
+            credential_is_owner_only(&file).expect("DACL should read cleanly"),
+            "the account this runs as may read the file without owning it"
+        );
+        for change in [
+            ["/grant:r".into(), format!("*{sid}:(F)")],
+            ["/setowner".into(), format!("*{sid}")],
+        ] {
+            let out = Command::new("icacls").arg(&file).args(&change).output();
+            let out = out.expect("failed to spawn icacls");
+            assert!(out.status.success(), "icacls {change:?} failed: {out:?}");
+        }
+
         // Step 4: a path that does not exist must fail closed with Err.
         let missing = dir.path().join("does-not-exist.json");
         assert!(
@@ -600,6 +661,7 @@ mod drift_guard_tests {
             "credential_is_owner_only",
             "read_grantee_sids",
             "mask_grants_read",
+            "own_sid",
         ] {
             let mine = extract_fn(THIS_FILE, name);
             let theirs = extract_fn(LAUNCHER_FILE, name);

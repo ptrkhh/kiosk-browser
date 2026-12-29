@@ -814,7 +814,7 @@ async fn main() {
             builder = builder.initialization_script(inject::build_injection(
                 display.cursor_autohide_seconds,
                 allow_text_selection,
-                cfg!(target_os = "linux"),
+                cfg!(windows),
             ));
 
             // `Started` is reported once the new page has replaced the old one (WebKit's

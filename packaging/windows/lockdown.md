@@ -32,7 +32,7 @@ This project's secure Windows baseline requires **Enterprise, Enterprise LTSC, E
 
 Choose exactly one model:
 
-- **Shell Launcher, preferred:** replaces `explorer.exe` for `kiosk` with `kiosk-launcher.exe`. No desktop shell exists to escape into. Shell Launcher owns initial shell launch; do not create the `KioskLauncher` Scheduled Task as well, or two launchers start.
+- **Shell Launcher, preferred:** replaces `explorer.exe` for `kiosk` with `kiosk-launcher.exe`. No desktop shell exists to escape into. Shell Launcher owns initial shell launch; run `setup.ps1` with `-NoAutoStart`, so that the `KioskLauncher` task does not start a second launcher.
 - **Assigned Access plus Scheduled Task:** Assigned Access supplies the restricted user experience; the `KioskLauncher` task ([how to create it](README.md#start-at-sign-in)) starts `kiosk-launcher.exe` at `kiosk` logon with `InteractiveToken`, `LeastPrivilege`, and no `RestartOnFailure`. Use this where the organization's MDM/provisioning system already owns Assigned Access. Do not use legacy `Set-AssignedAccess` single-app syntax for this desktop launcher.
 
 Microsoft references: [Shell Launcher edition requirements and enablement](https://learn.microsoft.com/windows/configuration/shell-launcher/configure), [Shell Launcher WMI provider](https://learn.microsoft.com/windows/configuration/shell-launcher/wesl-usersetting), and [Assigned Access configuration](https://learn.microsoft.com/windows/configuration/assigned-access/configure-multi-app-kiosk).
@@ -451,24 +451,19 @@ accepted instead of protected Windows storage, on condition that the disk is enc
 app's own check of the file's permissions is on, and each device has its own key.
 
 Copy the key to `C:\Program Files\kiosk\kiosk-credential.json`, turn on the `credential` line in
-`kiosk.ini`, and allow only the kiosk account and `SYSTEM` to read it. Do this again after every
-copy, restore or update, because copying can change the permissions. From the technician
-administrator:
+`kiosk.ini`, and run [`setup.ps1`](README.md#start-at-sign-in) again, with
+`-NoAutoStart` if you use Shell Launcher. It lets only the kiosk
+account and `SYSTEM` read the file; do it after every copy or restore too, because copying can
+change the permissions. Check the result:
 
 ```powershell
-$credential = 'C:\Program Files\kiosk\kiosk-credential.json'
-if ((Resolve-Path $credential).Path -ne $credential) { throw 'Unexpected credential path' }
-$kioskSid = (New-Object System.Security.Principal.NTAccount("$env:COMPUTERNAME", 'kiosk')).Translate([System.Security.Principal.SecurityIdentifier])
-$systemSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
-$acl = New-Object System.Security.AccessControl.FileSecurity
-$acl.SetAccessRuleProtection($true, $false)
-$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($kioskSid, 'Read', 'Allow'))
-$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($systemSid, 'FullControl', 'Allow'))
-Set-Acl -LiteralPath $credential -AclObject $acl
-icacls $credential
+icacls 'C:\Program Files\kiosk\kiosk-credential.json'
 ```
 
-Expected: only `NT AUTHORITY\SYSTEM` and the local `kiosk` account, without inheritance.
+Expected: only `NT AUTHORITY\SYSTEM` and the local `kiosk` account. The app checks this at start
+and does not use a key that anyone else can read; the site still shows, and the log has a
+`config.warn` for `kiosk.credential`. An administrator cannot open the file either, but can delete
+and replace it.
 
 Also verify the data directory, which holds the logs and the count of wrong PINs:
 
@@ -476,17 +471,13 @@ Also verify the data directory, which holds the logs and the count of wrong PINs
 icacls "$env:ProgramData\kiosk"
 ```
 
-**Open point (SEC-09):** the app checks the key file at start, and does not use a key that others
-can read; the site still shows. On Windows this check is too strict: from reading the code, it
-also refuses the permissions above, because the `kiosk` account can read the file but does not
-own it. Until that is fixed, `allow_insecure_credential_permissions = true` in `kiosk.ini`
-switches the check off, and the permissions above are the only protection.
+Expected: only `SYSTEM`, administrators and the local `kiosk` account; `setup.ps1` sets this too.
 
 Rotation procedure:
 
 1. Make the new key for this device, with `logging.logWriter` only.
 2. Stop/exit the kiosk under an approved maintenance session.
-3. Overwrite the existing credential, recheck ACL, and start the launcher.
+3. Delete the old key, copy the new one, run `setup.ps1` again (with `-NoAutoStart` if you use Shell Launcher), and start the launcher.
 4. Confirm that new log lines arrive from that device.
 5. Revoke the old service-account key/device credential, then confirm it can no longer authenticate.
 6. Record device ID, new credential identifier, activation time, revocation time, and operator; never record private key material.
