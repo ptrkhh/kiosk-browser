@@ -1,0 +1,76 @@
+#!/bin/sh
+# Makes this PC a kiosk, or a normal PC again with --remove. See lockdown.md.
+# It can run again, for example after you added a Google key: it asks only for what is missing.
+set -eu
+ini=/etc/kiosk/kiosk.ini
+key=/etc/kiosk/kiosk-credential.json
+sleeps="sleep.target suspend.target hibernate.target hybrid-sleep.target"
+logins="getty@.service getty@tty1.service"
+
+if [ "$(id -u)" != 0 ]; then
+  echo "Run it as root: sudo kiosk-setup $*" >&2
+  exit 1
+fi
+
+if [ "${1:-}" = --remove ]; then
+  # In braces, because this file goes away with the package.
+  {
+    apt-mark unhold libwebkit2gtk-4.1-0
+    # shellcheck disable=SC2086
+    systemctl unmask $sleeps $logins
+    rm -f /etc/systemd/logind.conf.d/kiosk.conf
+    systemctl set-default graphical.target
+    apt-get purge -y kiosk
+    echo "Done. Restart the PC now: reboot"
+    exit
+  }
+fi
+
+ask() { # QUESTION: the answer is in $answer
+  printf '%s ' "$1"
+  read -r answer
+}
+put() { # NAME VALUE: the line can be there, be switched off or be missing
+  value=$(printf '%s' "$2" | sed 's/[&|\\]/\\&/g')
+  grep -q "^;* *$1 *=" "$ini" || sed -i "\$a $1 =" "$ini"
+  sed -i "s|^;* *$1 *=.*|$1 = $value|" "$ini"
+}
+
+if [ ! -x /usr/sbin/sshd ]; then
+  echo "There is no SSH on this PC (apt install openssh-server). After the restart nobody can log in here."
+  ask "Go on without it? [y/N]"
+  [ "$answer" = y ] || exit 1
+fi
+
+[ -e "$ini" ] || cp /usr/share/kiosk/kiosk.ini.example "$ini"
+for video in /usr/share/kiosk/kiosk-*.mp4; do
+  [ -e "/etc/kiosk/${video##*/}" ] || cp "$video" /etc/kiosk/
+done
+while grep -q '^url *= *https://example.com/$' "$ini"; do
+  ask "Address of the site, with https:// in front:"
+  case "$answer" in
+    http://?* | https://?*) put url "$answer" ;;
+    *) echo "That is not an address." ;;
+  esac
+done
+if ! grep -q '^pin_hash *=' "$ini"; then
+  ask "PIN for the staff exit (empty: the kiosk has no exit):"
+  [ -z "$answer" ] || put pin_hash "$(/usr/lib/kiosk/kioskctl hash-pin "$answer")"
+fi
+# The kiosk reads these files and cannot change them.
+chown root:kiosk /etc/kiosk/*
+chmod 0640 /etc/kiosk/*
+if [ -e "$key" ]; then # a key that others can read is not used
+  chown kiosk: "$key"
+  chmod 0600 "$key"
+fi
+
+apt-mark hold libwebkit2gtk-4.1-0
+# The log-in screen of Ubuntu Desktop would take the screen, and a keyboard could reach the text
+# log-ins.
+systemctl set-default multi-user.target
+mkdir -p /etc/systemd/logind.conf.d
+printf '[Login]\nNAutoVTs=0\nReserveVT=0\nIdleAction=ignore\n' >/etc/systemd/logind.conf.d/kiosk.conf
+# shellcheck disable=SC2086
+systemctl mask $sleeps $logins
+echo "Done. Restart the PC now: reboot"

@@ -3,6 +3,7 @@ set -e
 
 if [ "$1" = purge ]; then
     deb-systemd-helper purge kiosk.service || true
+    rm -rf /etc/kiosk /var/lib/kiosk
 fi
 
 if [ -x "$(command -v deb-systemd-invoke 2>/dev/null || true)" ] &&

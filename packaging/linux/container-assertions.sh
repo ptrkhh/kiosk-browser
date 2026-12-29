@@ -29,10 +29,11 @@ DEBIAN_FRONTEND=noninteractive dpkg -i "$KIOSK_DEB" </dev/null
 test -x /usr/lib/kiosk/kiosk-session
 test -x /usr/lib/kiosk/kiosk-launcher
 test -x /usr/lib/kiosk/kiosk-main
+test -x /usr/sbin/kiosk-setup
 test -d /etc/kiosk
 test -d /var/lib/kiosk
-test "$(stat -c '%a' /etc/kiosk)" = 750
-test "$(stat -c '%a' /var/lib/kiosk)" = 750
+test "$(stat -c '%a %U:%G' /etc/kiosk)" = "750 root:kiosk"
+test "$(stat -c '%a %U:%G' /var/lib/kiosk)" = "750 kiosk:kiosk"
 test -f /usr/share/kiosk/kiosk.ini.example
 test ! -e /etc/kiosk/kiosk.ini
 test ! -e /etc/kiosk/kiosk-credential.json

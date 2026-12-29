@@ -11,6 +11,7 @@ test -x "$ROOT/target/release/kiosk-main"
 test -x "$ROOT/target/release/kiosk-launcher"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/lib/kiosk" "$STAGE/usr/share/kiosk" \
+  "$STAGE/usr/sbin" \
   "$STAGE/usr/lib/systemd/system"
 
 install -m 0755 "$ROOT/target/release/kiosk-main" "$STAGE/usr/lib/kiosk/kiosk-main"
@@ -24,8 +25,7 @@ install -m 0644 "$ROOT/packaging/linux/kiosk.service" "$STAGE/usr/lib/systemd/sy
 install -m 0644 "$ROOT/dist-template/kiosk.ini" "$STAGE/usr/share/kiosk/kiosk.ini.example"
 install -m 0644 "$ROOT"/dist-template/kiosk-{offline,screensaver}.mp4 "$STAGE/usr/share/kiosk/"
 install -m 0755 "$ROOT/packaging/linux/kiosk-session" "$STAGE/usr/lib/kiosk/kiosk-session"
-install -m 0755 "$ROOT/packaging/linux/kiosk-provision-credential" \
-  "$STAGE/usr/lib/kiosk/kiosk-provision-credential"
+install -m 0755 "$ROOT/packaging/linux/kiosk-setup" "$STAGE/usr/sbin/kiosk-setup"
 install -m 0755 "$ROOT/packaging/linux/DEBIAN/postinst" "$STAGE/DEBIAN/postinst"
 install -m 0755 "$ROOT/packaging/linux/DEBIAN/prerm" "$STAGE/DEBIAN/prerm"
 install -m 0755 "$ROOT/packaging/linux/DEBIAN/postrm" "$STAGE/DEBIAN/postrm"
