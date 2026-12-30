@@ -6,8 +6,16 @@ before you put it in front of the public.
 | Your device | File | Guide |
 |---|---|---|
 | Windows 10 or 11 PC | `kiosk-windows-x64.zip` | `README.md` in the zip |
-| Ubuntu 24.04 or 26.04 PC | `kiosk_0.2.2_amd64.deb` | [Ubuntu](https://github.com/ptrkhh/kiosk-browser/blob/main/packaging/linux/lockdown.md) |
+| Ubuntu 24.04 or 26.04 PC | `kiosk_0.2.3_amd64.deb` | [Ubuntu](https://github.com/ptrkhh/kiosk-browser/blob/main/packaging/linux/lockdown.md) |
 | Android 10 or newer tablet | `kiosk-android.apk` and `kiosk-android-setup.zip` | `README.md` in the zip |
+
+**New in 0.2.3**
+
+- **Windows: the staff exit works by touch.** Until now the taps in the corner only counted with a mouse or
+  a touchpad. If your kiosk has only a touch screen, update it.
+- **`kiosk.ini` lists every setting,** with an explanation. An update does not change your own file. The new
+  one is in the zip files, and on Ubuntu it is `/usr/share/kiosk/kiosk.ini.example`.
+- A shorter [project page](https://github.com/ptrkhh/kiosk-browser), with a table for the day-to-day work.
 
 **New in 0.2.2**
 

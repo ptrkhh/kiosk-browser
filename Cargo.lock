@@ -1723,7 +1723,7 @@ dependencies = [
 
 [[package]]
 name = "kiosk-android"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "jni",
  "kiosk-core",
@@ -1738,7 +1738,7 @@ dependencies = [
 
 [[package]]
 name = "kiosk-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "kiosk-launcher"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "kiosk-core",
  "rand 0.8.7",
@@ -1772,7 +1772,7 @@ dependencies = [
 
 [[package]]
 name = "kiosk-main"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "gtk",
  "kiosk-core",
@@ -1793,7 +1793,7 @@ dependencies = [
 
 [[package]]
 name = "kiosk-runtime"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "chrono",
  "kiosk-core",
@@ -1811,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "kiosk-smoke"
-version = "0.2.2"
+version = "0.2.3"
 
 [[package]]
 name = "lazy_static"
