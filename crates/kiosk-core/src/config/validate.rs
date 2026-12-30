@@ -86,7 +86,7 @@ pub fn validate(cfg: &Settings) -> Vec<FieldError> {
             "idle_reset_seconds",
             cfg.content.idle_reset_seconds,
             10,
-            86_400,
+            31_536_000, // a year
             true,
         ),
         (
@@ -136,7 +136,7 @@ mod tests {
                 &["0", "10", "86400"],
                 &["9", "86401"],
             ),
-            ("idle_reset_seconds", &["0", "10", "86400"], &["3", "86401"]),
+            ("idle_reset_seconds", &["0", "10", "604800"], &["3"]),
             ("exit_taps", &["3", "10"], &["0", "2", "11"]),
             (
                 "max_webview_mem_mb",

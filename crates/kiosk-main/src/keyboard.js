@@ -107,10 +107,16 @@
     press(el, 'keyup', 'Enter', 13);
   }
 
-  // 229 is what the keyboards of phones send for every letter.
+  // The codes of a real keyboard: number fields often refuse everything else. For the other signs
+  // 229, which the keyboards of phones send.
+  function keyCode(data) {
+    if (/[a-z0-9 ]/i.test(data)) return data.toUpperCase().charCodeAt(0);
+    return { ',': 188, '-': 189, '.': 190, '/': 191 }[data] || 229;
+  }
+
   function type(el, data) {
-    if (press(el, 'keydown', data, 229)) insertText(el, data);
-    press(el, 'keyup', data, 229);
+    if (press(el, 'keydown', data, keyCode(data))) insertText(el, data);
+    press(el, 'keyup', data, keyCode(data));
   }
 
   function erase(el) {

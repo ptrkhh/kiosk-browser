@@ -15,7 +15,11 @@ pub fn effective_device_id(configured: Option<&str>, machine_id: Option<&str>) -
 
 /// Expand every `{device_id}` placeholder in a URL (spec cfg-09).
 pub fn expand_device_id_template(url: &str, device_id: &str) -> String {
-    url.replace("{device_id}", &url_encode(device_id))
+    // Not `/` and `%`: the name can be a part of the path, or encoded already.
+    let name = url_encode(device_id)
+        .replace("%2F", "/")
+        .replace("%25", "%");
+    url.replace("{device_id}", &name)
 }
 
 /// Minimal query-string percent-encoding (P1-F1 Task 2: `safe.html`'s `?device=&err=`
@@ -75,6 +79,9 @@ mod tests {
     fn a_name_with_spaces_and_signs_reaches_the_site_whole() {
         let url = expand_device_id_template("https://a.test/?d={device_id}", "Lobby & Bar #2");
         assert_eq!(url, "https://a.test/?d=Lobby%20%26%20Bar%20%232");
+        // A part of the path, and a name that somebody encoded already.
+        let url = expand_device_id_template("https://a.test/{device_id}", "hq/lobby%202");
+        assert_eq!(url, "https://a.test/hq/lobby%202");
     }
 
     #[test]

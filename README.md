@@ -98,7 +98,7 @@ idle_reset_seconds = 60
 | Setting | Default | Meaning |
 |---|---|---|
 | `url` | — | the address of the site; `{device_id}` in it becomes the device's name |
-| `allowlist` | empty | what the site may open and load. Empty: everything on the site's own server and nothing else (with and without `www.` is the same server). If you fill it in, list the site's own server too: `https://example.com/* https://cdn.example.com/*` |
+| `allowlist` | empty | what the site may open and load. Empty: everything on the site's own server and nothing else (with and without `www.` is the same server). If you fill it in, list the site's own server too. `/*` or `/` at the end means everything below that address: `https://example.com/* https://cdn.example.com/*` |
 | `camera`, `microphone`, `geolocation`, `notifications`, `clipboard_read` | `false` | what the site may use. `clipboard_read` works only on Windows |
 | `zoom` | `1.0` | page size, 0.5 to 3 |
 | `idle_reset_seconds` | `180` | go back to the start page after this long without a touch, on Android also when the screen is turned off; at least 10; `0`: never |

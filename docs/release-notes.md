@@ -22,8 +22,9 @@ before you put it in front of the public.
 - **Ubuntu:** the site has sound.
 - **Android:** use USB to lock a tablet. Google may refuse the way with a QR code, because it only
   allows apps it has approved.
-- **`kiosk.ini`:** only `;` starts a comment behind a value, no longer `#`. `idle_reset_seconds` is at
-  least 10. `log_url_detail` did nothing and is gone.
+- **`kiosk.ini`:** a value can have a `#` in it, such as `Lobby #2`; for a comment put a space on both
+  sides of the `#`, or use `;`. `idle_reset_seconds` is at least 10. An `allowlist` address that ends in
+  `/` now allows everything below it. `log_url_detail` did nothing and is gone.
 
 **New in 0.2.1**
 

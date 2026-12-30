@@ -128,6 +128,14 @@
     check('the page sees key presses: ' + keys,
       keys.join() === 'keydowna,keyupaa,keydownxa,keyupxa,keydownBackspacea,keyupBackspace');
 
+    // Many number fields only let these key codes through.
+    $('short').value = '';
+    $('short').onkeydown = function (e) { return e.keyCode >= 48 && e.keyCode <= 57; };
+    tap($('short'), 'touch');
+    key('a'); key('symbols'); key('1'); key('2');
+    check('a field for numbers only: ' + $('short').value, $('short').value === '12');
+    document.activeElement.blur();
+
     var inputs = 0;
     $('editable').addEventListener('input', function () { inputs += 1; });
     tap($('editable'), 'touch');

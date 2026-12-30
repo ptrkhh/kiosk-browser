@@ -39,8 +39,8 @@ const RENAMED: &[(&str, &str)] = &[
     ),
 ];
 
-/// One `name = value` per line. `;` starts a comment, also after a value, and `#` only in front of a
-/// line. A `[heading]` has no meaning: it only groups lines for the reader. An empty value is the default.
+/// One `name = value` per line. `;` and `#` start a comment. A `[heading]` has no meaning: it only
+/// groups lines for the reader. An empty value is the default.
 pub fn parse(text: &str) -> Parsed {
     // The defaults also say which names there are, and what kind of value each has.
     let defaults = match serde_json::to_value(Settings::default()) {
@@ -92,7 +92,7 @@ pub fn parse(text: &str) -> Parsed {
         if name == "allowlist"
             && line
                 .split_once(" ;")
-                .is_some_and(|(_, c)| c.contains("://"))
+                .is_some_and(|(_, comment)| comment.trim_start().starts_with("http"))
         {
             let reason = "has an address after ` ;`, where a comment starts: use only a space";
             errors.push(FieldError::new(name, reason, ""));
@@ -156,11 +156,13 @@ fn value_like(default: &Value, text: &str) -> Result<Value, String> {
     }
 }
 
-/// `;` only starts a comment at the start or after a space. Inside a word it belongs to the value.
+/// `;` only starts a comment at the start or after a space, and `#` only if a space follows too:
+/// "Lobby #2" is a name.
 fn without_comment(line: &str) -> &str {
     let mut after_space = true;
     for (i, c) in line.char_indices() {
-        if after_space && c == ';' {
+        let before_space = line[i + c.len_utf8()..].starts_with([' ', '\t']);
+        if after_space && (c == ';' || c == '#' && before_space) {
             return line[..i].trim();
         }
         after_space = c.is_whitespace();
@@ -214,6 +216,8 @@ mod tests {
             let s = good(&format!("allowlist = {list}"));
             assert_eq!(s.content.allowlist, both, "{list}");
         }
+        let s = good("allowlist = https://a.test/* ; see https://wiki.test/kiosk");
+        assert_eq!(s.content.allowlist, ["https://a.test/*"]);
         // The second one would be a comment, and missing without a word.
         assert_eq!(
             wrong("allowlist = https://a.test/* ; https://b.test/*"),
@@ -226,6 +230,12 @@ mod tests {
         let s = good("device_id = Lobby #2 ; near the door");
         assert_eq!(s.device.device_id.as_deref(), Some("Lobby #2"));
         assert_eq!(wrong("pin = #4291"), ["pin"]);
+        // With a space on both sides it was a comment in every version.
+        let s =
+            good("idle_reset_seconds = 60 # one minute\npin = 4291 # staff\nsite = # nothing\n");
+        assert_eq!(s.content.idle_reset_seconds, 60);
+        assert_eq!(s.input.pin.as_deref(), Some("4291"));
+        assert_eq!(s.device.site, "kiosk");
     }
 
     #[test]

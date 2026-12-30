@@ -68,7 +68,7 @@
     try {
       const text = content();
       const ini = field('ini').value;
-      if (!/^\s*url\s*=\s*"?https?:\/\/[\w[]/im.test(ini)) {
+      if (!/^\s*url\s*=\s*"?https?:\/\/[^\s/]/im.test(ini)) {
         throw new Error('kiosk.ini needs the address of your site with https:// or http:// in front, such as: url = https://example.com/');
       }
       const warnings = [];
