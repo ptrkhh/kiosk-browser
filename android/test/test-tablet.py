@@ -455,6 +455,8 @@ def main():
     wait("adb runs as root", lambda: "root" in adb("root", check=False), 60)
     adb("wait-for-device")
     connect()
+    # The emulator of Android 10 sometimes does not come back from a deep sleep. The screen still goes off.
+    shell("echo test > /sys/power/wake_lock")
     # The simulated tablet with Android 16 has a real keyboard, and Android then hides its own.
     shell("settings put secure show_ime_with_hard_keyboard 1")
     shell("settings put global hide_error_dialogs 1")  # a slow emulator: "System UI isn't responding"
