@@ -40,7 +40,8 @@ const db = () => new Promise((ok) => { const r = indexedDB.open('d'); r.onupgrad
   await tell('/found?' + found.filter(Boolean).join(','));
   document.cookie = 'k=1;max-age=99999'; localStorage.k = 1;
   d.transaction('s', 'readwrite').objectStore('s').put(1, 'k');
-  if (window.caches) await (await caches.open('c')).put('/x', new Response('x'));
+  // Killed while it wrote, the old web view of Android 10 cannot write this entry again.
+  if (window.caches) await (await caches.open('c')).put('/x', new Response('x')).catch(() => {});
   if (navigator.serviceWorker) await navigator.serviceWorker.register('/worker.js').catch(() => tell('/no-worker'));
   await tell('/cached.js');
   await tell('/stored');
