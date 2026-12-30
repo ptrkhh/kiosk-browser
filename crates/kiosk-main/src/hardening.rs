@@ -102,7 +102,14 @@ fn classify_user_media(audio: bool, video: bool) -> Verdict {
 
 #[cfg(windows)]
 mod windows_impl {
-    use windows::core::Interface;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2, ICoreWebView2DevToolsProtocolEventReceivedEventArgs, ICoreWebView2_11,
+    };
+    use webview2_com::{
+        take_pwstr, CallDevToolsProtocolMethodCompletedHandler,
+        DevToolsProtocolEventReceivedEventHandler,
+    };
+    use windows::core::{w, Interface, HSTRING, PWSTR};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Storage::EnhancedStorage::PKEY_EdgeGesture_DisableTouchWhenFullscreen;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -112,6 +119,69 @@ mod windows_impl {
 
     use crate::nav_policy::{permission_allowed, SharedNavPolicy};
     use crate::telemetry::Telemetry;
+
+    /// The system's file window shows every file, also the settings and the Google key. WebView2 has
+    /// no setting for it; this is how test tools keep it closed. A frame from another site has a
+    /// session of its own, and so has a frame in it.
+    unsafe fn no_file_windows(
+        webview2: &ICoreWebView2,
+        telem: &Telemetry,
+    ) -> windows::core::Result<()> {
+        let webview2 = webview2.cast::<ICoreWebView2_11>()?;
+        let attached = webview2.GetDevToolsProtocolEventReceiver(w!("Target.attachedToTarget"))?;
+        let (page, warn) = (webview2.clone(), telem.clone());
+        let handler = DevToolsProtocolEventReceivedEventHandler::create(Box::new(
+            move |_sender, args: Option<ICoreWebView2DevToolsProtocolEventReceivedEventArgs>| {
+                let Some(args) = args else { return Ok(()) };
+                let mut json = PWSTR::null();
+                args.ParameterObjectAsJson(&mut json)?;
+                let target: serde_json::Value =
+                    serde_json::from_str(&take_pwstr(json)).unwrap_or_default();
+                if target["targetInfo"]["type"] == "iframe" {
+                    let session = target["sessionId"].as_str().unwrap_or_default();
+                    no_file_window_in(&page, session, &warn);
+                }
+                Ok(())
+            },
+        ));
+        attached.add_DevToolsProtocolEventReceived(&handler, &mut 0)?;
+        std::mem::forget(attached); // it must stay as long as the window
+        no_file_window_in(&webview2, "", telem);
+        Ok(())
+    }
+
+    /// An empty `session` is the page itself.
+    unsafe fn no_file_window_in(webview2: &ICoreWebView2_11, session: &str, telem: &Telemetry) {
+        for (method, parameters) in [
+            ("Page.enable", "{}"),
+            (
+                "Page.setInterceptFileChooserDialog",
+                r#"{"enabled":true,"cancel":true}"#,
+            ),
+            (
+                "Target.setAutoAttach",
+                r#"{"autoAttach":true,"waitForDebuggerOnStart":false,"flatten":true}"#,
+            ),
+        ] {
+            let warn = telem.clone();
+            let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                move |result, _json| {
+                    if let Err(e) = result {
+                        warn.config_warn("hardening.file_window", &format!("{method}: {e}"));
+                    }
+                    Ok(())
+                },
+            ));
+            if let Err(e) = webview2.CallDevToolsProtocolMethodForSession(
+                &HSTRING::from(session),
+                &HSTRING::from(method),
+                &HSTRING::from(parameters),
+                &done,
+            ) {
+                telem.config_warn("hardening.file_window", &format!("{method}: {e}"));
+            }
+        }
+    }
 
     pub fn apply(
         window: &tauri::WebviewWindow,
@@ -134,8 +204,7 @@ mod windows_impl {
                 COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD,
             };
             use webview2_com::{
-                CallDevToolsProtocolMethodCompletedHandler, PermissionRequestedEventHandler,
-                ScriptDialogOpeningEventHandler,
+                PermissionRequestedEventHandler, ScriptDialogOpeningEventHandler,
             };
 
             let controller = platform_webview.controller();
@@ -249,32 +318,8 @@ mod windows_impl {
             }
 
             // ---- The system's file window ------------------------------------------
-            //
-            // It shows every file, also the settings and the Google key. WebView2 has no
-            // setting for it; this is how test tools keep it closed.
-            for (method, parameters) in [
-                ("Page.enable", "{}"),
-                (
-                    "Page.setInterceptFileChooserDialog",
-                    r#"{"enabled":true,"cancel":true}"#,
-                ),
-            ] {
-                let warn = telem.clone();
-                let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
-                    move |result, _json| {
-                        if let Err(e) = result {
-                            warn.config_warn("hardening.file_window", &format!("{method}: {e}"));
-                        }
-                        Ok(())
-                    },
-                ));
-                if let Err(e) = webview2.CallDevToolsProtocolMethod(
-                    &windows::core::HSTRING::from(method),
-                    &windows::core::HSTRING::from(parameters),
-                    &done,
-                ) {
-                    telem.config_warn("hardening.file_window", &format!("{method}: {e}"));
-                }
+            if let Err(e) = no_file_windows(&webview2, &telem) {
+                telem.config_warn("hardening.file_window", &e.to_string());
             }
 
             // ---- Step 3: script dialogs (M3) --------------------------------------

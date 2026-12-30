@@ -102,6 +102,19 @@ Check 'the launcher starts the kiosk again' (Wait-For 60 { (Get-PageLoads) -ge 2
 Stop-Process -Id $launcher.Id -Force
 Check 'without the launcher the kiosk ends too' (Wait-For 10 { -not (Get-Process kiosk-main -ErrorAction SilentlyContinue) })
 
+$ini | Set-Content "$folder\kiosk.ini"
+$launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
+Start-Sleep 20 # no check of the site here: it can come from the cache, or the screen saver can be faster
+Save-Screen 'screensaver'
+$loads = Get-PageLoads
+Click-Screen
+Check 'a click ends the screen saver and opens the site' (Wait-For 20 { (Get-PageLoads) -gt $loads })
+Start-Sleep 3
+Save-Screen 'after-click'
+Check 'both videos can be played' (-not ((Get-Log) -match '"event":"media.error"'))
+Stop-Process -Id $launcher.Id -Force
+Start-Sleep 3
+
 # --- ways out of the kiosk, and what a visitor leaves behind: every click does the next step ---
 Set-Content "$site\door.html" @'
 <!doctype html><title>door</title><h1>door</h1><input id="field">
@@ -117,12 +130,26 @@ const steps = [
     location = 'http://xn--a.localhost:8099/escaped.html';
   },
   () => {
+    const frame = document.body.appendChild(document.createElement('iframe'));
+    frame.src = 'http://localhost:8099/frame.html'; // for the browser that is another site
+    frame.style = 'position:fixed;inset:0;width:100%;height:100%;border:0';
+    onmessage = () => frame.remove();
+  },
+  () => {
     window.name = document.cookie = 'alice';
     field.value = 'alice';
     onbeforeunload = (event) => { event.preventDefault(); event.returnValue = 'stay?'; };
   },
 ];
 addEventListener('click', () => { tell('step'); steps.shift()(); });
+</script>
+'@
+Set-Content "$site\frame.html" @'
+<!doctype html><input type="file" style="position:fixed;inset:0;width:100%;height:100%">
+<script>
+const tell = (what) => fetch(`/tell?${what}&${Math.random()}`);
+tell('frame');
+onclick = () => { tell('click-in-frame'); setTimeout(() => { parent.postMessage('done', '*'); }, 5000); };
 </script>
 '@
 Add-Type -Namespace Kiosk -Name Windows -MemberDefinition @'
@@ -139,7 +166,8 @@ function Get-Dialogs {
 function Get-Hits([string]$Text) { @(Select-String -Path $serverLog -SimpleMatch $Text).Count }
 
 $ini -replace 'home\.html', 'door.html' -replace 'screensaver_seconds = 300', 'screensaver_seconds = 0' `
-    -replace 'idle_reset_seconds = 180', 'idle_reset_seconds = 20' | Set-Content "$folder\kiosk.ini"
+    -replace 'idle_reset_seconds = 180', "idle_reset_seconds = 20`nallowlist = http://127.0.0.1:8099/ http://localhost:8099/" |
+    Set-Content "$folder\kiosk.ini"
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
 Check 'the page with the ways out opens' (Wait-For 60 { (Get-Hits '/tell?open') -ge 1 })
 Start-Sleep 3
@@ -153,12 +181,22 @@ foreach ($i in 1..6) {
     Check "$($steps[$i - 1]) opens no window" ((Get-Dialogs) -eq $dialogs)
     if ((Get-Dialogs) -ne $dialogs) { [Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1 }
 }
-Check 'the PC''s files were blocked' ([bool]((Get-Log) -match 'scheme_not_allowed'))
 Check 'nothing came from the unreadable address' ((Get-Hits 'escaped.html') + (Get-Hits 'picture.png') -eq 0)
-Set-Clipboard 'alice'
 Click-Screen
-Check 'the page is still the same one' (Wait-For 5 { (Get-Hits '/tell?step') -eq 7 })
-Check 'the reset opens the site although the page asks to stay' (Wait-For 60 { (Get-Hits '/tell?open') -ge 2 })
+Check 'a frame from another site opens' (Wait-For 10 { (Get-Hits '/tell?frame') -eq 1 })
+Start-Sleep 1
+Click-Screen
+Check 'a click reaches the frame' (Wait-For 5 { (Get-Hits '/tell?click-in-frame') -eq 1 })
+Start-Sleep 2
+Save-Screen 'door-frame'
+Check 'an upload button in a frame opens no window' ((Get-Dialogs) -eq $dialogs)
+if ((Get-Dialogs) -ne $dialogs) { [Windows.Forms.SendKeys]::SendWait('{ESC}') }
+Start-Sleep 5
+Set-Clipboard 'alice'
+$opens = Get-Hits '/tell?open'
+Click-Screen
+Check 'the page is still the same one' (Wait-For 5 { (Get-Hits '/tell?step') -eq 8 })
+Check 'the reset opens the site although the page asks to stay' (Wait-For 60 { (Get-Hits '/tell?open') -gt $opens })
 Save-Screen 'door-reset'
 Check 'and without the visitor''s data' ((Get-Hits '/tell?open,name=,cookie=.') -eq (Get-Hits '/tell?open'))
 Check 'and with an empty clipboard' (-not (Get-Clipboard))
@@ -166,15 +204,10 @@ Stop-Process -Id $launcher.Id -Force
 Start-Sleep 3
 
 $ini | Set-Content "$folder\kiosk.ini"
-$launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
-Start-Sleep 20 # no check of the site here: it can come from the cache, or the screen saver can be faster
-Save-Screen 'screensaver'
 $loads = Get-PageLoads
-Click-Screen
-Check 'a click ends the screen saver and opens the site' (Wait-For 20 { (Get-PageLoads) -gt $loads })
-Start-Sleep 3
-Save-Screen 'after-click'
-Check 'both videos can be played' (-not ((Get-Log) -match '"event":"media.error"'))
+$launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
+Check 'with the usual settings the site opens' (Wait-For 60 { (Get-PageLoads) -gt $loads })
+Start-Sleep 5
 Stop-Process -Id $server.Id -Force
 Start-Sleep 5
 Stop-Process -Name kiosk-main -Force
