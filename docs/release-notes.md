@@ -6,8 +6,24 @@ before you put it in front of the public.
 | Your device | File | Guide |
 |---|---|---|
 | Windows 10 or 11 PC | `kiosk-windows-x64.zip` | `README.md` in the zip |
-| Ubuntu 24.04 or 26.04 PC | `kiosk_0.2.1_amd64.deb` | [Ubuntu](https://github.com/ptrkhh/kiosk-browser/blob/main/packaging/linux/lockdown.md) |
+| Ubuntu 24.04 or 26.04 PC | `kiosk_0.2.2_amd64.deb` | [Ubuntu](https://github.com/ptrkhh/kiosk-browser/blob/main/packaging/linux/lockdown.md) |
 | Android 10 or newer tablet | `kiosk-android.apk` and `kiosk-android-setup.zip` | `README.md` in the zip |
+
+**New in 0.2.2**
+
+- **Closed ways out:** a button to choose a file no longer opens a window with the files of the PC
+  (Windows and Linux). Everybody should update.
+- **Nothing is left of the last visitor:** the clipboard, the browser history, log-ins in the browser's
+  own box and forms that ask "leave the page?" are cleared too, and every start of the kiosk begins by
+  deleting. A site that needs a login that stays: `clear_data_on_reset = false`.
+- **Your site may redirect** from `http://` to `https://` and to or from `www.`; until now the kiosk
+  blocked that.
+- **The on-screen keyboard** works with more sites, such as search boxes that show suggestions.
+- **Ubuntu:** the site has sound.
+- **Android:** use USB to lock a tablet. Google may refuse the way with a QR code, because it only
+  allows apps it has approved.
+- **`kiosk.ini`:** only `;` starts a comment behind a value, no longer `#`. `idle_reset_seconds` is at
+  least 10. `log_url_detail` did nothing and is gone.
 
 **New in 0.2.1**
 

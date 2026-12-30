@@ -3,7 +3,7 @@
 A locked-down, single-URL kiosk browser for unattended displays: Windows and Ubuntu PCs (Rust +
 Tauri 2) and Android tablets (Rust + a small Kotlin app). Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-design.md`](docs/superpowers/specs/2026-07-05-kiosk-browser-design.md).
 
-> **Status: 0.2.1, a test version.** All planned parts for Windows, Ubuntu and Android are built and
+> **Status: 0.2.2, a test version.** All planned parts for Windows, Ubuntu and Android are built and
 > tested automatically, but this version has not run on real kiosks yet: go through the
 > [checklist for real devices](docs/testing/real-device-checklist.md) first. What the app will not
 > do, on purpose, is under [Known limitations](#known-limitations).
