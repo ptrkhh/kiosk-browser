@@ -15,7 +15,7 @@ Write down the device, its system version and what went wrong. Send the logs alo
 | Pinch with two fingers, touch and hold, swipe from every edge | The page does not zoom, no menu opens, nothing else comes up |
 | Pull the network cable or turn the Wi-Fi off, then on again | The "We'll be right back" video plays, then the site comes back by itself |
 | Leave it alone until the screen saver plays, then touch it | The start page opens; the last visitor's login and forms are gone |
-| Do the staff exit with a wrong and with the right PIN | Only the right one ends the kiosk, and it stays closed |
+| Do the staff exit by touch, with a wrong and with the right PIN | Only the right one ends the kiosk, and it stays closed |
 | Pull the power plug and plug it in again | The kiosk comes back by itself |
 | Leave it on over a weekend | The screen never goes dark, the site still works on Monday |
 | With a Google key: look in Google Cloud after a day | The logs of this device are there |

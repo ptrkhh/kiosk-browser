@@ -1,100 +1,96 @@
-# kiosk — universal kiosk browser
+<p align="center">
+  <img src="crates/kiosk-main/icons/icon.png" alt="" width="96" />
+</p>
 
-A locked-down, single-URL kiosk browser for unattended displays: Windows and Ubuntu PCs (Rust +
-Tauri 2) and Android tablets (Rust + a small Kotlin app). Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-design.md`](docs/superpowers/specs/2026-07-05-kiosk-browser-design.md).
+<h1 align="center">Kiosk</h1>
 
-> **Status: 0.2.2, a test version.** All planned parts for Windows, Ubuntu and Android are built and
-> tested automatically, but this version has not run on real kiosks yet: go through the
-> [checklist for real devices](docs/testing/real-device-checklist.md) first. What the app will not
-> do, on purpose, is under [Known limitations](#known-limitations).
+<h3 align="center">One website, full screen, and nothing else.</h3>
 
-**[Download](https://github.com/ptrkhh/kiosk-browser/releases)** ·
-[Windows](packaging/windows/README.md) · [Ubuntu](packaging/linux/lockdown.md) ·
-[Android](android/README.md)
+<p align="center">
+  Turns a Windows PC, an Ubuntu PC or an Android tablet into a public screen that runs by itself.
+</p>
 
-### What it does
+<p align="center">
+  <a href="https://github.com/ptrkhh/kiosk-browser/releases"><b>Download</b></a>
+  &nbsp;·&nbsp; <a href="#get-started">Get started</a>
+  &nbsp;·&nbsp; <a href="#day-to-day">Day to day</a>
+  &nbsp;·&nbsp; <a href="#settings">Settings</a>
+  &nbsp;·&nbsp; <a href="#something-is-wrong">Help</a>
+  &nbsp;·&nbsp; <a href="#known-limitations">Limits</a>
+</p>
 
-- **One site, full screen.** Only the addresses you allow can open. No menus, new windows, downloads
-  or developer tools.
-- **Settings** in one file next to the app, `kiosk.ini`. No server and no account needed. With a
-  wrong value in it the kiosk shows a page with the error instead of the site; a misspelled name only
-  gives a warning in the log.
-- **Between visitors** it goes back to the start page and deletes cookies, forms and logins. A
-  screen saver can play until somebody touches the screen.
-- **Without a connection**, or when the site gives an error or nothing within a minute, it plays a video
-  and opens the site again by itself.
-- **After a crash or a hang** it starts again by itself. If it keeps failing it shows a page with the
-  error.
-- **Staff exit:** taps in a corner, then a PIN. Wrong PINs lock it for longer and longer, also after a
-  restart.
-- **On-screen keyboard** for Windows and Linux.
-- **Logs** stay on the device, and go to Google Cloud Logging if you add a key.
+> **A test version.** It is tested automatically on all three systems, but has not run on real kiosks
+> yet. Go through the [checklist for real devices](docs/testing/real-device-checklist.md) first.
 
-Every change is tested with more than 500 unit tests, on Windows, in a virtual PC with both Ubuntu
-versions and on simulated tablets with Android 10, 14, 15 and 16. Specs and plans are under
-[`docs/superpowers/`](docs/superpowers/).
+## What it does
 
-## Workspace layout
+- **Only your site.** No menus, new windows, downloads or other addresses.
+- **Fresh for every visitor.** After a while without a touch it goes back to the start page and deletes
+  cookies, forms and logins. A screen saver can play until somebody touches the screen.
+- **Keeps going.** It plays a video while the site cannot be reached, and starts again after a crash or a hang.
+- **A way out for staff.** Taps in a corner, then a PIN.
+- **Made for touch,** with its own on-screen keyboard on Windows and Ubuntu.
+- **One settings file.** No server and no account. Logs stay on the device, or go to Google Cloud if you
+  add a key.
 
-| Crate | Role |
-|---|---|
-| `kiosk-core` | platform-agnostic library (config, telemetry, …); host-testable; never depends on Tauri or any per-OS API |
-| `kiosk-runtime` | what every app shares above `kiosk-core`: timers, connection check, sending logs, idle time, PIN lockout |
-| `kiosk-main` | the Tauri 2 app — the fullscreen kiosk window; it checks itself and ends when it hangs, so a device must start `kiosk-launcher` |
-| `kiosk-launcher` | the watchdog — starts `kiosk-main` and starts it again when it ends (backoff, safe mode, Job-Object kill-on-close, single-instance mutex) |
-| `kiosk-android` | the same for Android, as a library for the small Kotlin app in [`android/`](android) |
+## Get started
 
-## Build & run
+Use a device that is only a kiosk. **The app alone does not make it safe:** the set-up also turns off what
+belongs to the system, such as swipes from the edge of the screen.
 
-```bash
-cargo build --workspace
-cargo run -p kiosk-main -- --config <dir>   # <dir>: a copy of dist-template/
-cargo run -p kiosk-main -- --windowed       # dev: decorated 1280×800
-cargo run -p kiosk-main -- --safe           # bundled safe page (device id + last error), no remote
-cargo test --workspace
-```
+| | You need | Set it up | Guide |
+|---|---|---|---|
+| **Windows** | Windows 10 or 11, Intel or AMD | Unpack the zip into `C:\Program Files`, run `setup.ps1` as administrator, restart | [Windows](packaging/windows/README.md) |
+| **Ubuntu** | Ubuntu 24.04 or 26.04, Intel or AMD | Install the `.deb`, run `kiosk-setup`, restart | [Ubuntu](packaging/linux/lockdown.md) |
+| **Android** | Android 10 or newer | An empty tablet and a USB cable for the full lock. Only trying it out? Open the APK | [Android](android/README.md) |
 
-Lint gates (CI + before every commit): `cargo fmt --check`,
-`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
+The set-up on Windows and Ubuntu asks for the address of your site and a PIN. Follow the guide: it says
+what to do **before** you start, so that you can get back in.
 
-**Windows deployment target: x64 (Intel/AMD, `x86_64-pc-windows-msvc`) only** — aarch64
-Windows is not a target. The section below is a build tip for developers whose *workstation*
-is ARM64; the output is still an x64 binary.
+Can the public reach a keyboard or a USB port? Then read [Lock Windows down](packaging/windows/lockdown.md) too.
 
-### Building on an ARM64 Windows host
+## Day to day
 
-There is **no native ARM64 MSVC toolchain** on some ARM64 dev boxes (the VS installer ships
-ARM64→x64/x86 cross tools but not the native `Hostarm64/arm64` compiler/linker), and
-VS 2026's `vswhere` may not expose the install to `rustc`'s auto-detection. If `cargo`
-fails at the linker with `link: extra operand … Try 'link --help'` (Git Bash's coreutils
-`link` shadowing MSVC), build the **x86_64 toolchain under x64 emulation** from inside a VS
-dev environment:
+**To leave the kiosk,** tap seven times quickly in the top left corner and type the PIN. With a keyboard,
+Ctrl+Alt+Shift+K opens the PIN pad too (not on Android). The kiosk stays closed until the next start. Wrong
+PINs lock the pad for longer and longer. Without a `pin` there is no such exit. Use another PIN on each device.
 
-```bash
-rustup toolchain install stable-x86_64-pc-windows-msvc --force-non-host
-# then run cargo from an "ARM64 → x64" VS dev prompt (vcvarsarm64_amd64.bat) so link.exe
-# resolves to the MSVC x64 linker, e.g.:
-cargo +stable-x86_64-pc-windows-msvc build -p kiosk-main
-```
-
-The resulting x64 binary runs under emulation; WebView2 and the Win32 input hooks behave
-identically.
+| You want to | Windows | Ubuntu | Android |
+|---|---|---|---|
+| **Get to the desktop or a command line** | [Getting out](packaging/windows/README.md#getting-out) | SSH from another computer | [Staff exit](android/README.md#staff-exit) |
+| **Change a setting** | Edit `C:\Program Files\kiosk\kiosk.ini` [as administrator](packaging/windows/README.md#files), restart the PC | Edit `/etc/kiosk/kiosk.ini`, then `systemctl restart kiosk` | Change your folder, [run the USB script again](android/README.md#change-settings-videos-or-the-google-key) |
+| **Use your own videos** | Replace them next to `kiosk.ini` | Put them next to `kiosk.ini` | The same script |
+| **Update** | [Copy four files, run `setup.ps1`](packaging/windows/README.md#update) | [Install the new `.deb`](packaging/linux/lockdown.md#update). The browser part needs this too | [Run the script with the new APK](android/README.md#update-the-app) |
+| **Read the logs** | [`C:\ProgramData\kiosk\spool`](packaging/windows/README.md#logs) | [`/var/lib/kiosk/spool`](packaging/linux/lockdown.md#settings) | [With `adb`](android/README.md#logs) |
+| **Get in without the PIN** | [Hold Shift while it starts](packaging/windows/README.md#getting-out) | SSH | Full lock: only a factory reset. Weak lock: undo the pinning |
+| **Make it a normal device again** | [`setup.ps1 -Remove`](packaging/windows/README.md#other-ways-to-run-it) | [`kiosk-setup --remove`](packaging/linux/lockdown.md#remove) | [Release it](android/README.md#give-a-tablet-back) |
 
 ## Settings
 
-Everything is in one file, **`kiosk.ini`**. Copy it from [`dist-template/`](dist-template). On
-Windows it stays next to the programs, on Linux it goes in `/etc/kiosk`, and on Android
-you type it in the app or [the set-up](android/README.md) copies it there. It is read once, when the app starts, so
-restart the kiosk after a change.
+Everything is in **`kiosk.ini`**, the same file on every system:
 
-Each line is `name = value`, and a `;` in front switches the line off. What comes after a space and
-a `;` is a comment. The order does not matter.
-Only `url` is required:
+| | Where it is |
+|---|---|
+| **Windows** | `C:\Program Files\kiosk\kiosk.ini` |
+| **Ubuntu** | `/etc/kiosk/kiosk.ini` |
+| **Android** | Inside the app. You type it there at the first start, or the USB script copies it from [`my-settings`](android/README.md#prepare-your-settings) |
+
+The file that comes with the kiosk lists every setting with an explanation; remove the `;` in front of a
+line to switch it on. Only `url` is required:
 
 ```ini
 url = https://example.com/
-idle_reset_seconds = 60
+pin = 4291
 ```
+
+It is read when the kiosk starts, so restart it after a change. With a wrong value the kiosk shows the
+error instead of the site. A misspelled name only gives a warning in the log.
+
+**Whoever can change this file decides what the kiosk shows, and whoever can read it knows the PIN.** The
+kiosk account must not be able to change it.
+
+<details>
+<summary><b>All settings</b></summary>
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -102,6 +98,8 @@ idle_reset_seconds = 60
 | `allowlist` | empty | what the site may open and load. Empty: everything on the site's own server and nothing else (with and without `www.` is the same server). If you fill it in, list the site's own server too. `/*` or `/` at the end means everything below that address: `https://example.com/* https://cdn.example.com/*` |
 | `camera`, `microphone`, `geolocation`, `notifications`, `clipboard_read` | `false` | what the site may use. `clipboard_read` works only on Windows |
 | `zoom` | `1.0` | page size, 0.5 to 3 |
+| `allow_text_selection` | `false` | visitors can select text (not on Android) |
+| `scheme_allowlist` | empty | links that may open another app, such as `mailto tel` (not on Android). The other app can be a way out of the kiosk |
 | `idle_reset_seconds` | `180` | go back to the start page after this long without a touch, on Android also when the screen is turned off; at least 10; `0`: never |
 | `clear_data_on_reset` | `true` | delete cookies, forms and logins at that moment, and also when the kiosk starts, the screen saver plays and `nightly_reload` runs. Is the site itself behind a login that must stay? Then `false` |
 | `screensaver_seconds` | `0` | play the screen saver after this long without a touch (10 to 86400); `0`: never. The file that comes with the kiosk says `300` |
@@ -116,7 +114,14 @@ idle_reset_seconds = 60
 | `log_max_mb` | `50` | how much space the logs may use on the device (5 to 1024); the oldest are deleted first |
 | `project_id` | the key's | the Google Cloud project for the logs |
 
-**Files in the same folder**, all optional. To use your own, keep the name:
+A line is `name = value`. What comes after a space and a `;` is a comment. The order does not matter.
+
+</details>
+
+<details id="videos">
+<summary><b>Videos and the Google key</b>: files in the same folder</summary>
+
+All are optional. To use your own, keep the name:
 
 | File | What it does |
 |---|---|
@@ -124,80 +129,77 @@ idle_reset_seconds = 60
 | `kiosk-screensaver.mp4` | the screen saver; without it there is none |
 | `kiosk-credential.json` | a Google key: the logs also go to Google Cloud. Without it they stay on the device |
 
-<a id="videos"></a>**Videos:** H.264 video in an MP4 file works everywhere. The first touch only ends the
-screen saver and opens the start page. With `clear_data_on_reset`, the last visitor's data is deleted
-before it starts.
+H.264 video in an MP4 file works everywhere. The first touch only ends the screen saver and opens the
+start page. With `clear_data_on_reset`, the last visitor's data is deleted before it starts.
 
-<a id="missing"></a>**Pictures, the layout or a log-in are missing:** most sites load parts of their pages from other
-servers, and the kiosk blocks those until they are in `allowlist`. To find them, open the site in Chrome
-or Edge on another computer, press F12, choose "Network", right-click the title row of the list, switch
-on "Domain" and load the page again. Add the servers that belong to the site, each as
-`https://server/*`, with a space between them. `https://*.example.com/*` stands for every server whose
-name ends in `.example.com`. Leave out advertising and statistics. Visitors can then also open pages on
-these servers, if the site has links to them. On Windows and Android the log names what was blocked
-(`nav.blocked`). For Wikipedia the line is:
+</details>
 
-```ini
-allowlist = https://en.wikipedia.org/* https://*.wikimedia.org/*
-```
+<details id="old-settings">
+<summary><b>Coming from version 0.2.0 or older</b>: change the file before you update</summary>
 
-**The site does not open at all:** some sites send visitors to another address, a phone or a tablet for
-example to `m.example.com`. Use that address as `url`, or add it to `allowlist`.
-
-**Typing on a touch screen:** the kiosk has its own on-screen keyboard (English layout). On
-Windows it opens when a field is touched, never by a mouse click, so turn off
-[Windows' own keyboard](packaging/windows/README.md#touch-keyboard). On Linux it opens for every
-field. It does not open for fields in a closed web component, inside a frame from another page or, on
-Linux, inside any frame.
-Android uses the tablet's own keyboard. It is asked not to remember what visitors type.
-
-The file is not signed: whoever can change it decides what the kiosk shows. Make sure the kiosk
-account can read but not change it. Whoever can read it knows the PIN. Two rarely used settings that
-are not listed here are in [`schema.rs`](crates/kiosk-core/src/config/schema.rs).
-
-<a id="old-settings"></a>**From a version before 0.2:** there were two files, and `kiosk-config.json` had
-the rules of the site. Move its settings into a new `kiosk.ini` and delete it; until then the kiosk
-shows a page that says so. The names are the same without the part before the dot (`content.zoom` is
-now `zoom`), except `log_level`, `log_max_mb`, `exit_taps` and `exit_corner`. A Google key must be called `kiosk-credential.json`.
+**From a version before 0.2:** there were two files, and `kiosk-config.json` had the rules of the site. Move its
+settings into a new `kiosk.ini` and delete it; until then the kiosk shows a page that says so. The names are
+the same without the part before the dot (`content.zoom` is now `zoom`), except `log_level`, `log_max_mb`,
+`exit_taps` and `exit_corner`. A Google key must be called `kiosk-credential.json`.
 
 **From 0.2.0:** write `pin = 4291` instead of `pin_hash`, and `nightly_reload` instead of
 `restart_app`, and delete `timezone`. Do that **before** you update: until then the kiosk shows a page
 that says so, and that page has no staff exit. The settings for the timing of internal checks are gone.
 
-## Staff exit
+</details>
 
-Tap seven times in the top left corner and type the PIN. On Windows and Linux Ctrl+Alt+Shift+K opens
-the PIN pad too. The kiosk then ends and stays closed until the next start.
+## Something is wrong
 
-Without a `pin` there is no exit in the app, only the ways the operating system leaves open. Use
-another PIN on each device.
+<details id="missing">
+<summary><b>Pictures, the layout or a log-in are missing</b></summary>
 
-## Lock the device down
+Most sites load parts of their pages from other servers, and the kiosk blocks those until they are in
+`allowlist`. To find them:
 
-**The app alone does not make a safe kiosk.** It cannot block what belongs to the operating system,
-such as Alt+Tab, the Windows key or swipes from the edge of the screen. Set up the device itself too:
+1. Open the site in Chrome or Edge on another computer, press F12 and choose **Network**.
+2. Right-click the title row of the list, switch on **Domain** and load the page again.
+3. Add the servers that belong to the site, each as `https://server/*`, with a space between them.
+   `https://*.example.com/*` stands for every server whose name ends in `.example.com`. Leave out
+   advertising and statistics.
 
-- **Windows:** a PC with **Windows 10 or 11**. One command, `setup.ps1`, makes it a kiosk and can undo
-  it ([`packaging/windows/README.md`](packaging/windows/README.md)). If the public can reach a keyboard,
-  use **Windows Enterprise, IoT Enterprise or Education**: only they can block its keys and start the
-  kiosk instead of the desktop ([`packaging/windows/lockdown.md`](packaging/windows/lockdown.md)).
-- **Linux:** a PC with **Ubuntu 24.04 or 26.04 LTS**. One command, `kiosk-setup`, makes it a kiosk: no
-  desktop, no log-in screen, no text log-ins, no sleep
-  ([`packaging/linux/lockdown.md`](packaging/linux/lockdown.md)).
-- **Android:** a tablet with **Android 10 or newer**, set up with a USB cable
-  ([`android/README.md`](android/README.md)). Only an empty tablet can be locked completely. On a
-  tablet that already has an account the screen is just pinned, which people can undo.
+Visitors can then also open pages on these servers, if the site has links to them. On Windows and Android
+the log names what was blocked (`nav.blocked`). For Wikipedia the line is:
 
-Why the app cannot do this itself was
-[measured on Windows](docs/superpowers/plans/2026-07-06-p0-input-gate-report.md): a keyboard hook does
-not see every key, so the app no longer has one. Taps for the staff exit do work over the site.
+```ini
+allowlist = https://en.wikipedia.org/* https://*.wikimedia.org/*
+```
+
+</details>
+
+<details>
+<summary><b>The site does not open at all</b></summary>
+
+Some sites send visitors to another address, a phone or a tablet for example to `m.example.com`. Use that
+address as `url`, or add it to `allowlist`.
+
+</details>
+
+<details>
+<summary><b>The on-screen keyboard</b> does not open, or there are two</summary>
+
+The kiosk has its own keyboard (English layout). On Windows it opens when a field is touched, never by a
+mouse click, so turn off [Windows' own keyboard](packaging/windows/README.md#touch-keyboard). On Ubuntu it
+opens for every field. It does not open for fields in a closed web component, inside a frame from another
+page or, on Ubuntu, inside any frame. Android uses the tablet's own keyboard. It is asked not to remember
+what visitors type.
+
+</details>
+
+Something else? [Open an issue](https://github.com/ptrkhh/kiosk-browser/issues), best with the version, the
+system and the logs. Remove what is private from the logs first.
 
 ## Known limitations
 
-These are accepted, not open work. Closing them would mean fighting the operating system or
-the browser engine, so cover them with the setup named here.
+These are accepted, not open work. Closing them would mean fighting the operating system or the browser
+engine.
 
-**Windows**
+<details>
+<summary><b>Windows</b>: system shortcuts, Home and Pro, touch gestures, printing, WebSocket</summary>
 
 - **System shortcuts:** the app cannot block Alt+Tab, Alt+F4, the Windows key or Ctrl+Alt+Del.
   The keyboard hook that tried to was removed because it did not work.
@@ -210,7 +212,13 @@ the browser engine, so cover them with the setup named here.
 - **WebSocket connections:** WebView2 does not show them to the app. They can reach servers that are
   not in the allowlist.
 
-**Linux**
+Why the app cannot block the shortcuts itself was
+[measured](docs/superpowers/plans/2026-07-06-p0-input-gate-report.md).
+
+</details>
+
+<details>
+<summary><b>Ubuntu</b>: first page load, logs of blocked requests, login boxes, frozen display</summary>
 
 - **First page load:** WebKitGTK installs the network filter in the background, so a request
   to a server that is not allowed can get out during the first load after a start.
@@ -220,7 +228,10 @@ the browser engine, so cover them with the setup named here.
   page shows. A login that is part of the page works. Android is the same.
 - **Frozen display:** if cage itself freezes, nothing restarts it. Power-cycle the device.
 
-**Android**
+</details>
+
+<details>
+<summary><b>Android</b>: weak lock, redirects, QR code, memory, settings without effect</summary>
 
 - **Weak lock:** without the full lock people can leave the kiosk, and after a restart Android may
   ask to confirm the pinned screen.
@@ -243,7 +254,10 @@ the browser engine, so cover them with the setup named here.
 - **Google key:** it is only in the app's private storage, which other apps cannot read. It does not
   fit in the QR code.
 
-**All platforms**
+</details>
+
+<details>
+<summary><b>All systems</b>: Google key, uploads, PDFs</summary>
 
 - **Google key:** on Windows and Linux it is a plain file that only the kiosk account and the
   system may read, not an entry in protected system storage. Accepted on 2026-12-29 on two
@@ -253,3 +267,60 @@ the browser engine, so cover them with the setup named here.
 - **Uploads:** a button to choose a file does nothing, because the window for it shows the files of
   the device.
 - **PDFs:** they are not blocked. Do not link to them from the kiosk site.
+
+</details>
+
+## Build it yourself
+
+```bash
+cargo build --workspace
+cargo run -p kiosk-main -- --windowed --config <dir>   # <dir>: a copy of dist-template/
+cargo test --workspace
+```
+
+`--safe` instead shows the built-in error page. Before every commit: `cargo fmt --check`,
+`cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`. For Android see
+[its guide](android/README.md#build-it-yourself).
+
+<details>
+<summary><b>How it is made</b></summary>
+
+Rust and [Tauri 2](https://tauri.app) on the PCs, Rust and a small Kotlin app on Android.
+
+| Crate | Role |
+|---|---|
+| `kiosk-core` | platform-agnostic library (config, telemetry, …); host-testable; never depends on Tauri or any per-OS API |
+| `kiosk-runtime` | what every app shares above `kiosk-core`: timers, connection check, sending logs, idle time, PIN lockout |
+| `kiosk-main` | the Tauri 2 app — the fullscreen kiosk window; it checks itself and ends when it hangs, so a device must start `kiosk-launcher` |
+| `kiosk-launcher` | the watchdog — starts `kiosk-main` and starts it again when it ends (backoff, safe mode, Job-Object kill-on-close, single-instance mutex) |
+| `kiosk-android` | the same for Android, as a library for the small Kotlin app in [`android/`](android) |
+
+Every change is tested with more than 500 unit tests, on Windows, in a virtual PC with both Ubuntu versions
+and on simulated tablets with Android 10, 14, 15 and 16. The
+[design](docs/superpowers/specs/2026-07-05-kiosk-browser-design.md) and the
+[plans](docs/superpowers/plans/) are in the repository.
+
+</details>
+
+<details>
+<summary><b>On an ARM64 Windows PC</b></summary>
+
+The kiosk itself is only for x64 (`x86_64-pc-windows-msvc`), but you can build it there.
+
+There is **no native ARM64 MSVC toolchain** on some ARM64 dev boxes (the VS installer ships
+ARM64→x64/x86 cross tools but not the native `Hostarm64/arm64` compiler/linker), and
+VS 2026's `vswhere` may not expose the install to `rustc`'s auto-detection. If `cargo`
+fails at the linker with `link: extra operand … Try 'link --help'` (Git Bash's coreutils
+`link` shadowing MSVC), build the **x86_64 toolchain under x64 emulation** from inside a VS
+dev environment:
+
+```bash
+rustup toolchain install stable-x86_64-pc-windows-msvc --force-non-host
+# then run cargo from an "ARM64 → x64" VS dev prompt (vcvarsarm64_amd64.bat) so link.exe
+# resolves to the MSVC x64 linker, e.g.:
+cargo +stable-x86_64-pc-windows-msvc build -p kiosk-main
+```
+
+The resulting x64 binary runs under emulation and behaves the same.
+
+</details>
