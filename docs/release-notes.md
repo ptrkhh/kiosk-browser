@@ -25,6 +25,8 @@ before you put it in front of the public.
   longer restarts the kiosk every 90 seconds. A server that does not answer, or on Ubuntu one that
   answers with an error, brings the offline video instead of a black screen or an error page. Windows
   now restarts the kiosk when the page hangs. A video that failed is tried again.
+- **Windows:** a dead link on your site shows the site's own "not found" page. Until now it brought the
+  offline video.
 - **The on-screen keyboard** works with more sites, such as search boxes that show suggestions.
 - **Ubuntu:** the site has sound, and the calendar of a date field closes when you touch elsewhere.
 - **Android:** use USB to lock a tablet. Google may refuse the way with a QR code, because it only
