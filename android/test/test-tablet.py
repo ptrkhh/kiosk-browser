@@ -358,6 +358,8 @@ def use(tablet, args):
     def update():
         adb("install", "-r", str(args.apk))
         if not full:
+            # For a moment the old version is still pinned, and Android 16 opens nothing else.
+            wait("the old version is gone", lambda: "mLockTaskModeState=NONE" in shell("dumpsys activity activities"), 20)
             open_icon()
     opens(tablet, "after an update", update, "13-update")
     write(0, 1)
