@@ -192,6 +192,17 @@ Stop-Process -Id $launcher.Id -Force
 $never.Stop()
 Start-Sleep 3
 
+Set-Content "$site\dead-link.html" '<!doctype html><h1>dead link</h1><script>setTimeout(() => { location = "/missing.html" }, 2000)</script>'
+$awake -replace 'home\.html', 'dead-link.html' | Set-Content "$folder\kiosk.ini"
+$errors = @((Get-Log) -match '"event":"nav.error"').Count
+$launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
+Check 'a dead link asks the site for the page' (Wait-For 60 { (Get-Hits 'GET /missing.html') -ge 1 })
+Start-Sleep 10
+Check 'and is no reason for the offline video' (@((Get-Log) -match '"event":"nav.error"').Count -eq $errors)
+Save-Screen 'dead-link'
+Stop-Process -Id $launcher.Id -Force
+Start-Sleep 3
+
 $ini | Set-Content "$folder\kiosk.ini"
 $loads = Get-PageLoads
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
