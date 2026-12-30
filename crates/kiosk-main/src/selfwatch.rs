@@ -64,19 +64,28 @@ fn watch(
     EXIT_HANG
 }
 
-/// One round trip through the UI thread, which on Linux includes the page's own process. On
-/// Windows, WebView2 reports a page that hangs by itself (`recovery.rs`).
+/// One round trip through the UI thread and the page's own process. WebView2 also reports a page
+/// that hangs, but only after somebody touches it, and `Reload()` does not help then.
 fn answers(window: &WebviewWindow) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
-    #[cfg(windows)]
+    let webview = window.clone();
     let asked = window.run_on_main_thread(move || {
-        let _ = tx.send(true);
-    });
-    #[cfg(not(windows))]
-    let asked = {
-        let webview = window.clone();
-        window.run_on_main_thread(move || {
-            let _ = webview.with_webview(move |platform_webview| {
+        let _ = webview.with_webview(move |platform_webview| {
+            #[cfg(windows)]
+            // Safety: plain COM calls on the thread that owns the web view.
+            unsafe {
+                use webview2_com::ExecuteScriptCompletedHandler;
+
+                let answer = ExecuteScriptCompletedHandler::create(Box::new(move |result, _| {
+                    let _ = tx.send(result.is_ok());
+                    Ok(())
+                }));
+                if let Ok(webview2) = platform_webview.controller().CoreWebView2() {
+                    let _ = webview2.ExecuteScript(windows::core::w!("0"), &answer);
+                }
+            }
+            #[cfg(not(windows))]
+            {
                 use webkit2gtk::WebViewExt;
 
                 #[allow(deprecated)]
@@ -87,9 +96,9 @@ fn answers(window: &WebviewWindow) -> bool {
                         let _ = tx.send(result.is_ok());
                     },
                 );
-            });
-        })
-    };
+            }
+        });
+    });
     asked.is_ok() && rx.recv_timeout(ANSWER_WITHIN).unwrap_or(false)
 }
 

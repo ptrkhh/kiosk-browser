@@ -70,6 +70,10 @@
           front.style.display = "none";
           report(kind, at, msSinceWrap);
           console.error("media.error:", kind);
+          // Nobody may touch the screen for weeks.
+          setTimeout(function () {
+            location.reload();
+          }, 60000);
         }
 
         function watch(video) {

@@ -71,6 +71,8 @@ pub enum Event {
     SiteShown,
     /// The page's process ended, so the screen is empty.
     PageDied,
+    /// It ended for the second time within a minute. The driver says so, it has a clock.
+    PageDiedAgain,
 }
 
 /// A side effect for `kiosk-main` to execute. The FSM never acts (spec §4) — it only
@@ -137,6 +139,11 @@ impl Machine {
         &self.state
     }
 
+    /// The site was opened and nothing of it is on the screen yet.
+    pub fn is_waiting(&self) -> bool {
+        matches!(self.state, AppState::Online { .. }) && !self.site_shown
+    }
+
     /// Feed one event; mutate the state and return the effects to execute.
     ///
     /// Every `(state, event)` pair not matched below is a deliberate no-op: a stray event on a
@@ -200,12 +207,20 @@ impl Machine {
             // Rule 9 (idle reset, no-clear path): the idle timer fired while Online and
             // clear_data_on_reset is NOT set → just reload home fresh, no clear, no gating.
             (Online { .. }, IdleExpired) => match self.home.clone() {
-                Some(url) => self.go_online(url),
+                Some(url) => {
+                    // An address with a `#` only scrolls: no new page, so no `SiteShown`.
+                    let shown = self.site_shown;
+                    let effects = self.go_online(url);
+                    self.site_shown = shown;
+                    effects
+                }
                 None => Vec::new(),
             },
 
             (Online { .. }, SiteShown) => {
                 self.site_shown = true;
+                // The address of the connection check can be blocked where the site is not.
+                self.link = Link::Online;
                 Vec::new()
             }
 
@@ -232,6 +247,8 @@ impl Machine {
                 None => Vec::new(),
             },
             (Offline, PageDied) => self.go_offline(),
+            // Opening it at once would go on forever. The retry opens the site in a few minutes.
+            (Screensaver | Online { .. }, PageDiedAgain) => self.go_offline(),
             (Screensaver, LinkChanged(Link::Offline)) => self.go_offline(),
 
             // Rule 9 (clear completed): show home NOW, over the freshly cleared profile. `home`
@@ -905,5 +922,66 @@ mod tests {
         m.on(Event::ScreensaverDue);
         assert!(m.on(Event::Touched).is_empty());
         assert_eq!(*m.state(), AppState::Clearing);
+    }
+
+    /// The network lets the site through, but not the address of the connection check.
+    #[test]
+    fn a_site_that_opens_counts_as_a_connection() {
+        let mut m = online();
+        m.on(Event::SiteShown);
+        m.on(Event::LinkChanged(Link::Offline));
+        m.on(Event::ConfigApplied { url: HOME.into() }); // the retry
+        m.on(Event::SiteShown);
+        m.on(Event::ScreensaverDue);
+        assert_eq!(
+            m.on(Event::ProfileCleared),
+            vec![Effect::ShowScreensaver],
+            "not the offline video, which a touch does not end"
+        );
+    }
+
+    #[test]
+    fn a_page_that_keeps_dying_waits_for_the_retry() {
+        let mut m = online();
+        assert_eq!(m.on(Event::PageDiedAgain), vec![Effect::ShowVideo]);
+        assert_eq!(*m.state(), AppState::Offline);
+        assert!(m.on(Event::PageDiedAgain).is_empty(), "the video dies too");
+        assert_eq!(
+            m.on(Event::ConfigApplied { url: HOME.into() }),
+            vec![Effect::Navigate(HOME.into())]
+        );
+    }
+
+    #[test]
+    fn a_screen_saver_that_keeps_dying_waits_for_the_retry() {
+        let mut m = Machine::new(cfg_no_clear());
+        m.on(Event::ConfigApplied { url: HOME.into() });
+        m.on(Event::SiteShown);
+        m.on(Event::ScreensaverDue);
+        assert_eq!(m.on(Event::PageDiedAgain), vec![Effect::ShowVideo]);
+        assert_eq!(*m.state(), AppState::Offline);
+    }
+
+    /// An address with a `#` only scrolls: no new page, so no `SiteShown`.
+    #[test]
+    fn the_site_stays_shown_over_a_reset_that_keeps_the_page() {
+        let mut m = Machine::new(cfg_no_clear());
+        m.on(Event::ConfigApplied { url: HOME.into() });
+        m.on(Event::SiteShown);
+        m.on(Event::IdleExpired);
+        assert!(!m.is_waiting());
+        assert_eq!(m.on(Event::ScreensaverDue), vec![Effect::ShowScreensaver]);
+    }
+
+    #[test]
+    fn it_waits_for_the_site_until_something_is_on_the_screen() {
+        let mut m = online();
+        assert!(m.is_waiting());
+        m.on(Event::SiteShown);
+        assert!(!m.is_waiting());
+        m.on(Event::PageDied);
+        assert!(m.is_waiting(), "opened again");
+        m.on(Event::NavigationFailed);
+        assert!(!m.is_waiting(), "the offline video");
     }
 }

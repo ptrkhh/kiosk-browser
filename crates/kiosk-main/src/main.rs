@@ -385,6 +385,9 @@ fn install_panic_hook(telem: telemetry::Telemetry, data_dir: PathBuf) {
 /// late clear is better than none.
 const SPLASH_WAIT: Duration = Duration::from_secs(2);
 
+/// How long the browser may take to delete the visitor's data, also on a slow disk.
+const CLEAR_WITHIN: Duration = Duration::from_secs(60);
+
 /// Drives the FSM's effects into the live webview (spec §Architecture actor-spine).
 /// The `Effect` → page decision itself is `effect::page_for` (pure, host-tested); this
 /// only carries out what it decides.
@@ -451,7 +454,17 @@ impl EffectSink for TauriSink {
                     if wait.await.is_err() {
                         telem.nav_error("clear_profile: the old page was still open");
                     }
-                    clear::clear(&window, tx, telem);
+                    let (done, mut cleared) = mpsc::channel(1);
+                    clear::clear(&window, done, telem.clone());
+                    match tokio::time::timeout(CLEAR_WITHIN, cleared.recv()).await {
+                        Ok(Some(event)) => _ = tx.send(event).await,
+                        // The screen would stay black forever. A new process deletes it first.
+                        _ => {
+                            telem.nav_error("clear_profile: the browser gives no answer");
+                            tokio::time::sleep(Duration::from_millis(500)).await; // for the log
+                            selfwatch::end_process(recovery::EXIT_ENGINE_DIED);
+                        }
+                    }
                 });
             }
             other => {

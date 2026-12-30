@@ -203,6 +203,29 @@ Check 'and with an empty clipboard' (-not (Get-Clipboard))
 Stop-Process -Id $launcher.Id -Force
 Start-Sleep 3
 
+# --- pages that hang ---
+Set-Content "$site\hang.html" '<!doctype html><h1>hang</h1><script>fetch(`/tell?hang&${Math.random()}`); setTimeout(() => { for (;;); }, 5000)</script>'
+Set-Content "$site\slow.html" '<!doctype html><h1>slow</h1><script async src="http://127.0.0.1:8098/never.js"></script><script>fetch(`/tell?slow&${Math.random()}`)</script>'
+$awake = $ini -replace 'screensaver_seconds = 300', 'screensaver_seconds = 0'
+$awake -replace 'home\.html', 'hang.html' | Set-Content "$folder\kiosk.ini"
+$launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
+Check 'a page that hangs opens' (Wait-For 60 { (Get-Hits '/tell?hang') -ge 1 })
+Check 'and opens again without a touch' (Wait-For 60 { (Get-Hits '/tell?hang') -ge 2 })
+Stop-Process -Id $launcher.Id -Force
+Start-Sleep 3
+$never = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 8098) # takes connections, never answers
+$never.Start()
+$awake -replace 'home\.html', "slow.html`nallowlist = http://127.0.0.1:8099/ http://127.0.0.1:8098/" | Set-Content "$folder\kiosk.ini"
+$launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
+Check 'a page that never finishes loading opens' (Wait-For 60 { (Get-Hits '/tell?slow') -ge 1 })
+Check 'and waits for its script' $never.Pending()
+Start-Sleep 105 # the self-check looks after 90 seconds
+Check 'and stays' ((Get-Hits '/tell?slow') -eq 1)
+Save-Screen 'slow'
+Stop-Process -Id $launcher.Id -Force
+$never.Stop()
+Start-Sleep 3
+
 $ini | Set-Content "$folder\kiosk.ini"
 $loads = Get-PageLoads
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru

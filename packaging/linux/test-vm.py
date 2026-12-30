@@ -27,6 +27,7 @@ PAGE = """<!doctype html><meta name=viewport content="width=device-width">
 <body style="margin:0;background:rgb(0,160,0)">
 <input id=field style="position:fixed;left:440px;top:200px;width:400px;height:60px;font-size:30px">
 <input type=file style="position:fixed;left:440px;top:300px;width:400px;height:60px;font-size:30px">
+<img src=/never hidden>
 <script>
 fetch('/loaded');
 fetch('/at' + location.pathname);
@@ -48,17 +49,22 @@ setInterval(() => {
 
 hits = []
 orders = []  # scripts that the page fetches and runs
+trouble = ""  # "broken": the page is a server error. "silent": it never comes.
 
 
 class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.partition("?")[0]
+        if path == "/never" or path == "/" and trouble == "silent":
+            hits.append(path)
+            time.sleep(3600)
         body = PAGE.encode() if path in ("/", "/form", "/private") else b""
         if path == "/order":
             body = orders.pop(0).encode() if orders else b""
         else:
             hits.append(urllib.parse.unquote(self.path))
-        self.send_response(401 if path == "/private" else 200)
+        broken = path == "/" and trouble == "broken"
+        self.send_response(401 if path == "/private" else 502 if broken else 200)
         if path == "/private":
             self.send_header("WWW-Authenticate", 'Basic realm="staff"')
         self.send_header("Content-Type", "text/html")
@@ -253,6 +259,7 @@ def main():
     parser.add_argument("--deb", type=pathlib.Path, required=True)
     parser.add_argument("--screens", type=pathlib.Path, required=True)
     parser.add_argument("--soak", type=int, metavar="MINUTES")
+    parser.add_argument("--video", choices=["offline", "screensaver"], default="offline")
     args = parser.parse_args()
     args.screens.mkdir(parents=True, exist_ok=True)
 
@@ -261,7 +268,7 @@ def main():
         try:
             install(pc, args.deb)
             if args.soak:
-                soak(pc, args.soak)
+                soak(pc, args.soak, args.video)
             else:
                 use(pc, args.deb)
         except BaseException:
@@ -311,10 +318,15 @@ def install(pc, deb):
     print("ok: kiosk-setup", flush=True)
 
 
-def soak(pc, minutes):
-    """No site, so the offline video plays all the time."""
+def soak(pc, minutes, video):
+    """Nobody is there, so the same video plays all the time."""
+    is_video = is_offline_video
+    if video == "screensaver":
+        is_video = is_screensaver
+        start_site()
+        pc.run("sed -i 's/^screensaver_seconds = 300/screensaver_seconds = 15/' /etc/kiosk/kiosk.ini")
     pc.restart()
-    wait("the offline video plays", lambda: is_offline_video(average(pc, "start")), 300)
+    wait("the video plays", lambda: is_video(average(pc, "start")), 300)
     # The program and its web processes, in MB.
     memory = "ps -eo rss=,comm= | awk '/kiosk-main|WebKit/ {sum += $1} END {print int(sum / 1024)}'"
     pid = pc.run("pgrep -x kiosk-main")
@@ -322,11 +334,11 @@ def soak(pc, minutes):
     for minute in range(minutes):
         time.sleep(56)
         before = average(pc, "now")
-        if not is_offline_video(before):
+        if not is_video(before):
             # Every 5 minutes the kiosk tries the site. Then the video starts again, after a moment of black.
             time.sleep(3)
             before = average(pc, "now")
-        assert is_offline_video(before), f"something else plays after {minute} minutes"
+        assert is_video(before), f"something else plays after {minute} minutes"
         time.sleep(2)
         assert average(pc, "now") != before, f"the video stands still after {minute} minutes"
         assert pc.run("pgrep -x kiosk-main") == pid, f"the app restarted after {minute} minutes"
@@ -341,9 +353,17 @@ def soak(pc, minutes):
 
 
 def is_site(pc, name):
-    """Nothing covers the page."""
+    """Nothing covers the page. Not checked: 420, where the mouse pointer can have a hint."""
     at = pc.screen(name)
-    return all(is_green(at(x, y)) for x in (100, 640, 1180) for y in (100, 420, 600, 780))
+    return all(is_green(at(x, y)) for x in (100, 640, 1180) for y in (100, 600, 780))
+
+
+def cause_trouble(pc, kind, action, seconds):
+    global trouble
+    trouble = kind
+    action()
+    wait(f"a {kind} server gives the offline video", lambda: is_offline_video(average(pc, f"3-{kind}")), seconds)
+    trouble = ""
 
 
 def visitors(pc):
@@ -376,6 +396,11 @@ def visitors(pc):
     time.sleep(2)
     assert not [h for h in hits if h.startswith("/typed")], "the last visitor's copied text is still there"
     print("ok: nothing is left of the last visitor", flush=True)
+
+    cause_trouble(pc, "silent", lambda: None, 120)  # at the next reset
+    pc.run("systemctl restart kiosk")
+    opens(pc, "when the browser never says that the data is deleted",
+          lambda: pc.run("sleep 10; pkill -STOP WebKitNetworkPr"), "3-frozen")
 
     opens(pc, "after the page crashes", lambda: pc.run("pkill -SEGV WebKitWebProces"), "3-crashed")
     time.sleep(10)
@@ -413,6 +438,10 @@ def use(pc, deb):
     assert all(is_green(at(640 + x, 420 + y)) for x in (-60, 60) for y in (-40, 40)), "a menu opened"
     print("ok: a right click opens no menu", flush=True)
 
+    # /never does not answer. The self-check looks after 90 seconds.
+    wait("a page that never finishes loading stays",
+         lambda: int(pc.run("ps -o etimes= -C kiosk-main")) > 100, 130)
+    cause_trouble(pc, "broken", lambda: orders.append("location.reload()"), 30)
     opens(pc, "after the app is killed", lambda: pc.run("pkill -9 -x kiosk-main"), "3-killed")
     opens(pc, "after the page hangs", lambda: orders.append("while (true);"), "3-hung")
     wait("nothing is left of the hung page", lambda: pc.run("pgrep -c WebKitWebProces || true") == "1", 30)
