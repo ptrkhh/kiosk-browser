@@ -141,6 +141,9 @@ these servers, if the site has links to them. On Windows and Android the log nam
 allowlist = https://en.wikipedia.org/* https://*.wikimedia.org/*
 ```
 
+**The site does not open at all:** some sites send visitors to another address, a phone or a tablet for
+example to `m.example.com`. Use that address as `url`, or add it to `allowlist`.
+
 **Typing on a touch screen:** the kiosk has its own on-screen keyboard (English layout). On
 Windows it opens when a field is touched, never by a mouse click, so turn off
 [Windows' own keyboard](packaging/windows/README.md#touch-keyboard). On Linux it opens for every
