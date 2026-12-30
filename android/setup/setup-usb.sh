@@ -5,7 +5,7 @@
 #   setup-usb.sh kiosk-android.apk FOLDER
 #
 # FOLDER has kiosk.ini and, if you use them, kiosk-credential.json (the Google key), kiosk-offline.mp4
-# and kiosk-screensaver.mp4. Needs adb and a tablet with USB debugging on.
+# and kiosk-screensaver.mp4. Needs adb (README.md says how) and a tablet with USB debugging on.
 set -euo pipefail
 if [ $# != 2 ] || [ ! -f "$1" ] || [ ! -f "$2/kiosk.ini" ]; then
   echo "Usage: setup-usb.sh kiosk-android.apk FOLDER   (a folder with kiosk.ini)" >&2
@@ -13,6 +13,12 @@ if [ $# != 2 ] || [ ! -f "$1" ] || [ ! -f "$2/kiosk.ini" ]; then
 fi
 if [ -e "$2/kiosk-config.json" ]; then
   echo "kiosk-config.json is not used any more. Move its settings to kiosk.ini and delete it." >&2
+  exit 2
+fi
+PATH="$PATH:$(cd "$(dirname "$0")" && pwd)/platform-tools"
+if ! command -v adb >/dev/null; then
+  echo "adb is missing. Get it from https://developer.android.com/tools/releases/platform-tools" >&2
+  echo "and unpack it next to this script, so that there is a folder platform-tools." >&2
   exit 2
 fi
 app=io.github.ptrkhh.kiosk
@@ -72,6 +78,9 @@ sleep 2
 adb shell am start -n "$app/.OpenActivity" >/dev/null
 if [ $lock = full ]; then
   echo "Done. The tablet is locked."
+  if ! grep -qiE '^[[:space:]]*pin[[:space:]]*=[[:space:]]*"?[0-9]' "$2/kiosk.ini"; then
+    echo "kiosk.ini has no PIN. Add one and run this again: without a PIN only a factory reset opens this tablet."
+  fi
 else
   echo "Done, but with the WEAK lock: people can leave the kiosk. Tap \"Got it\" on the tablet."
   echo "Android's reason: $(grep -v 'occurred while' <<<"${answer:-}" | grep -m1 . || true)"

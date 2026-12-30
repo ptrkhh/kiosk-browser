@@ -45,8 +45,8 @@ the kiosk account.
 | Do this | This should happen |
 |---|---|
 | On a tablet you also use yourself: open `kiosk-android.apk`, change the address, touch **Start** | The site opens and Android asks to pin the screen. After the staff exit the tablet is a normal one again |
-| Set up an empty tablet with the QR code. **This has never been tried: simulated tablets cannot scan** | The tablet loads the app, and the kiosk starts locked with your settings |
-| Set up a tablet with the USB script from Windows | The script says that the tablet is locked |
+| Set up an empty tablet with the USB script from Windows | The script says that the tablet is locked |
+| Only if you want to use the QR code: set up an empty tablet with it. Google may refuse the kiosk, see [the guide](../../android/README.md#full-lock-with-a-qr-code) | The tablet loads the app, and the kiosk starts locked with your settings. If it says "App blocked to protect your device", write that down and use USB |
 | Press home, back, the app switcher, the power button; hold the power button | Nothing but the kiosk. The power menu does not open |
 | Turn the tablet | The site fills the screen |
 | Use the camera, microphone or location if your site needs them | They work if `kiosk.ini` allows them |

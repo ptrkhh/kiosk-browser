@@ -57,7 +57,9 @@
       if (field('security').value !== 'NONE') result.WIFI_PASSWORD = field('password').value;
     }
     result.ADMIN_EXTRAS_BUNDLE = settings;
-    return JSON.stringify(Object.fromEntries(Object.entries(result).map(([name, value]) => [PROVISIONING + name, value])));
+    // Only ASCII: a QR code does not say how other letters are written, and some readers guess wrong.
+    return JSON.stringify(Object.fromEntries(Object.entries(result).map(([name, value]) => [PROVISIONING + name, value])))
+      .replace(/[^\x00-\x7f]/g, (letter) => '\\u' + letter.charCodeAt(0).toString(16).padStart(4, '0'));
   }
 
   document.querySelector('form').addEventListener('submit', (event) => {
@@ -65,14 +67,22 @@
     field('code').textContent = field('problem').textContent = '';
     try {
       const text = content();
+      const ini = field('ini').value;
+      if (!/^\s*url\s*=\s*"?https?:\/\/\w/im.test(ini)) {
+        throw new Error('kiosk.ini needs the address of your site with https:// or http:// in front, such as: url = https://example.com/');
+      }
+      const warnings = [];
+      if (!/^\s*pin\s*=\s*"?\d/im.test(ini)) {
+        warnings.push('kiosk.ini has no PIN. Without a PIN only a factory reset opens this tablet.');
+      }
       if (text.includes('private_key')) throw new Error('This looks like the Google key. It does not belong in the code.');
-      qrcode.stringToBytes = (value) => [...new TextEncoder().encode(value)];
       const code = qrcode(0, 'L');
       code.addData(text, 'Byte');
       code.make();
       if (code.getModuleCount() > 133) {
-        field('problem').textContent = 'This is a big code, and some tablets may not be able to scan it. Leave out settings that are the same as the default.';
+        warnings.push('This is a big code, and some tablets may not be able to scan it. Leave out settings that are the same as the default.');
       }
+      field('problem').textContent = warnings.join(' ');
       field('code').innerHTML = code.createSvgTag({ cellSize: 4, margin: 16, scalable: true });
     } catch (error) {
       field('problem').textContent = /overflow/.test(error) ? 'This is too much for a QR code. Leave out settings, or use USB.' : error.message ?? error;
