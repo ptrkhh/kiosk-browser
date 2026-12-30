@@ -13,6 +13,9 @@ before you put it in front of the public.
 
 - **Closed ways out:** a button to choose a file no longer opens a window with the files of the PC
   (Windows and Linux). Everybody should update.
+- **Windows: one command makes the PC a kiosk**, and one undoes it: an account for the kiosk, automatic
+  sign-in, no swipes from the edge, no sleep. A PC that is a kiosk already: run the new `setup.ps1` too,
+  with `-Account NAME` if its account is not called `kiosk`. That account gets a new, secret password.
 - **Nothing is left of the last visitor:** the clipboard, the browser history, log-ins in the browser's
   own box and forms that ask "leave the page?" are cleared too, and every start of the kiosk begins by
   deleting. A site that needs a login that stays: `clear_data_on_reset = false`.
@@ -53,6 +56,5 @@ before you put it in front of the public.
 **Good to know**
 
 - The Windows programs are not signed, so Windows warns at the first start.
-- The app alone does not make a safe kiosk: lock the device down with the guide. **On Windows one command
-  does most of it now**, `setup.ps1`, and the same command with `-Remove` undoes it.
+- The app alone does not make a safe kiosk: lock the device down with the guide.
 - [Known limitations](https://github.com/ptrkhh/kiosk-browser#known-limitations)
