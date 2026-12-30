@@ -152,6 +152,7 @@ mod tests {
             "file:///etc/passwd",
             "https://",
             "https://https://example.com/", // pasted after the https:// of the shipped file
+            "https://example.com/ # home",  // a comment until 0.2.1
         ] {
             let (_, error) = load_ini(&format!("url = {url}\n"));
             let error = error.expect(url);

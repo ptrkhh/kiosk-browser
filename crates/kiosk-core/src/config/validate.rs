@@ -16,13 +16,14 @@ pub fn web_address(field: &str, url: &str) -> Result<(), FieldError> {
         // `https://https://a.test/` is a server called "https".
         Ok(parsed)
             if matches!(parsed.scheme(), "http" | "https")
-                && !matches!(parsed.host_str(), Some("http" | "https")) =>
+                && !matches!(parsed.host_str(), Some("http" | "https"))
+                && !url.contains(" #") =>
         {
             Ok(())
         }
         _ => Err(FieldError::new(
             field,
-            "must be a web address with https:// or http:// in front, once",
+            "must be a web address with https:// or http:// in front, once, and only `;` starts a comment",
             url,
         )),
     }
