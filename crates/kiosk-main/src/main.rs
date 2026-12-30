@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use driver::{Driver, EffectSink};
 use effect::PageTarget;
 use kiosk_core::app::state::{Effect, Event as AppEvent, Machine};
+use kiosk_core::identity::url_encode;
 use kiosk_core::logging::auth::{ServiceAccount, KEY_FILE};
 use kiosk_core::logging::time::TrustedClock;
 use kiosk_core::net::prober::Prober;
@@ -124,55 +125,6 @@ fn video_url(config_dir: &Path, video: &str) -> String {
 #[tauri::command]
 fn wake(tx: tauri::State<mpsc::Sender<AppEvent>>) {
     let _ = tx.try_send(AppEvent::Touched);
-}
-
-/// Minimal query-string percent-encoding (P1-F1 Task 2: `safe.html`'s `?device=&err=`
-/// params). No dependency pulls in a full `url`/`urlencoding` crate for two values —
-/// unreserved chars (RFC 3986: alnum, `-`, `_`, `.`, `~`) pass through, everything else
-/// (including `&`, `=`, `?`, newlines from a multi-line panic message) is `%XX`-encoded,
-/// so the receiving page's `URLSearchParams` decodes it back exactly.
-fn url_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod url_encode_tests {
-    use super::url_encode;
-
-    #[test]
-    fn unreserved_chars_pass_through() {
-        assert_eq!(url_encode("device-01_A.B~C"), "device-01_A.B~C");
-    }
-
-    #[test]
-    fn reserved_and_control_chars_are_percent_encoded() {
-        assert_eq!(url_encode("a b&c=d\n"), "a%20b%26c%3Dd%0A");
-    }
-
-    /// The 500-char cap the `--safe` path puts on `crash-panic.txt` before encoding
-    /// before building its diagnostic URL. Guards the two ways that cap could break `safe.html`:
-    /// a cut landing mid-UTF-8 (byte slicing would panic / emit an undecodable
-    /// %-sequence — `.chars()` cannot), and unbounded 3x encode expansion.
-    #[test]
-    fn capped_error_text_stays_valid_utf8_and_bounded() {
-        let huge: String = "パニック💥".repeat(10_000);
-        let capped: String = huge.chars().take(500).collect();
-        assert_eq!(capped.chars().count(), 500);
-        // 3 bytes/char worst case, x3 for percent-encoding: comfortably under any
-        // browser URL limit, which is the whole point of the cap.
-        assert!(url_encode(&capped).len() <= 500 * 4 * 3);
-        // Round-trips: every escape is a well-formed %XX of the original bytes.
-        assert_eq!(url_encode(&capped).matches('%').count(), capped.len());
-    }
 }
 
 #[cfg(test)]

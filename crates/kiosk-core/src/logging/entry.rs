@@ -1,6 +1,5 @@
 //! LogEntry construction (spec TEL-02/03/04/08).
 
-use crate::config::schema::UrlDetail;
 use crate::logging::event::{Event, Severity};
 use crate::logging::time::TrustedClock;
 use serde::{Deserialize, Serialize};
@@ -13,7 +12,6 @@ pub struct EntryContext {
     pub device_id: String,
     pub site: String,
     pub app_version: String,
-    pub url_detail: UrlDetail,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109,35 +107,17 @@ impl LogEntry {
     }
 }
 
-/// Reduce a URL for logging and return `(redacted, url_sha256_8)` (spec TEL-08).
-/// The query string is where tokens and PII live, and `nav.blocked` fires exactly
-/// when a URL is most likely to carry one — so strip by default, hash for correlation.
-pub fn redact_url(raw: &str, detail: UrlDetail) -> (String, String) {
+/// The server of a URL, for the log, and a hash of the whole (spec TEL-08). Tokens and names are in
+/// the rest of it, and `nav.blocked` fires exactly when a URL is most likely to carry one. The hash
+/// tells repeated blocks of the same URL apart.
+pub fn redact_url(raw: &str) -> (String, String) {
     use sha2::{Digest, Sha256};
 
-    let hash = {
-        let mut h = Sha256::new();
-        h.update(raw.as_bytes());
-        let digest = h.finalize();
-        hex8(&digest)
-    };
-
-    let redacted = match url::Url::parse(raw) {
-        Err(_) => "<unparseable>".to_string(),
-        Ok(u) => match detail {
-            UrlDetail::Full => raw.to_string(),
-            UrlDetail::Host => match u.host_str() {
-                Some(h) => format!("{}://{}", u.scheme(), h),
-                None => "<unparseable>".to_string(),
-            },
-            UrlDetail::Path => match u.host_str() {
-                Some(h) => format!("{}://{}{}", u.scheme(), h, u.path()),
-                None => "<unparseable>".to_string(),
-            },
-        },
-    };
-
-    (redacted, hash)
+    let hash = hex8(&Sha256::digest(raw.as_bytes()));
+    let server = url::Url::parse(raw)
+        .ok()
+        .and_then(|u| Some(format!("{}://{}", u.scheme(), u.host_str()?)));
+    (server.unwrap_or_else(|| "<unparseable>".into()), hash)
 }
 
 fn hex8(bytes: &[u8]) -> String {
@@ -158,7 +138,6 @@ mod tests {
             device_id: "lobby-01".into(),
             site: "hq".into(),
             app_version: "0.1.0+abc1234".into(),
-            url_detail: UrlDetail::Path,
         }
     }
 
@@ -293,106 +272,26 @@ mod tests {
     // --- URL redaction (TEL-08) ---
 
     #[test]
-    fn path_detail_strips_query_and_fragment() {
-        let (red, hash) = redact_url(
-            "https://app.example.com/k/page?token=SECRET&id=9#frag",
-            UrlDetail::Path,
-        );
-        assert_eq!(red, "https://app.example.com/k/page");
-        assert!(
-            !red.contains("SECRET"),
-            "the token must never reach the log"
-        );
-        assert_eq!(hash.len(), 8);
+    fn only_the_server_of_an_address_reaches_the_log() {
+        for (raw, shown) in [
+            ("https://a.test/k?token=SECRET#frag", "https://a.test"),
+            ("https://user:hunter2@a.test/p?x=1", "https://a.test"),
+            ("::: not a url :::", "<unparseable>"),
+            ("javascript:alert(document.cookie)", "<unparseable>"),
+            ("data:text/html,<script></script>", "<unparseable>"),
+            ("file:///etc/shadow", "<unparseable>"),
+        ] {
+            let (server, hash) = redact_url(raw);
+            assert_eq!(server, shown, "{raw}");
+            assert_eq!(hash.len(), 8);
+        }
     }
 
     #[test]
-    fn host_detail_keeps_only_scheme_and_host() {
-        let (red, _) = redact_url("https://app.example.com/k/page?x=1", UrlDetail::Host);
-        assert_eq!(red, "https://app.example.com");
-    }
-
-    #[test]
-    fn full_detail_keeps_everything() {
-        let raw = "https://app.example.com/k?x=1#f";
-        let (red, _) = redact_url(raw, UrlDetail::Full);
-        assert_eq!(red, raw);
-    }
-
-    #[test]
-    fn distinct_urls_get_distinct_hashes_even_when_redacted_identically() {
-        let (a_red, a_hash) = redact_url("https://x.test/p?token=A", UrlDetail::Path);
-        let (b_red, b_hash) = redact_url("https://x.test/p?token=B", UrlDetail::Path);
-        assert_eq!(a_red, b_red, "redaction hides the difference...");
+    fn different_addresses_on_one_server_have_different_hashes() {
         assert_ne!(
-            a_hash, b_hash,
-            "...but the hash must still distinguish them"
+            redact_url("https://a.test/p?token=A").1,
+            redact_url("https://a.test/p?token=B").1
         );
-    }
-
-    #[test]
-    fn an_unparseable_url_is_not_logged_verbatim_and_does_not_panic() {
-        let (red, hash) = redact_url("::: not a url :::", UrlDetail::Path);
-        assert_eq!(red, "<unparseable>");
-        assert_eq!(hash.len(), 8);
-    }
-
-    #[test]
-    fn userinfo_credentials_never_reach_the_log() {
-        let raw = "https://user:hunter2@app.example.com/p?x=1";
-
-        let (red, hash) = redact_url(raw, UrlDetail::Path);
-        assert_eq!(red, "https://app.example.com/p");
-        assert!(
-            !red.contains("hunter2"),
-            "password must never reach the log"
-        );
-        assert!(!red.contains("user:"), "username must never reach the log");
-        assert_eq!(hash.len(), 8);
-
-        let (red, hash) = redact_url(raw, UrlDetail::Host);
-        assert_eq!(red, "https://app.example.com");
-        assert!(
-            !red.contains("hunter2"),
-            "password must never reach the log"
-        );
-        assert!(!red.contains("user:"), "username must never reach the log");
-        assert_eq!(hash.len(), 8);
-    }
-
-    #[test]
-    fn an_opaque_scheme_url_is_not_logged_verbatim() {
-        // Opaque schemes have no host, so they take the host-less path.
-        let (red, hash) = redact_url("javascript:alert(document.cookie)", UrlDetail::Path);
-        assert_eq!(red, "<unparseable>");
-        assert!(!red.contains("cookie"));
-        assert_eq!(hash.len(), 8);
-
-        let (red, hash) = redact_url(
-            "data:text/html,<script>fetch('/x')</script>",
-            UrlDetail::Path,
-        );
-        assert_eq!(red, "<unparseable>");
-        assert!(!red.contains("script"));
-        assert_eq!(hash.len(), 8);
-    }
-
-    #[test]
-    fn a_file_url_does_not_leak_a_local_path() {
-        let (red, hash) = redact_url("file:///etc/shadow", UrlDetail::Path);
-        assert!(
-            !red.contains("shadow"),
-            "local paths must not reach the log"
-        );
-        assert_eq!(hash.len(), 8);
-    }
-
-    #[test]
-    fn an_unparseable_url_is_never_emitted_verbatim_even_at_full_detail() {
-        // The Err(_) branch wins over UrlDetail: a URL we could not parse may
-        // itself be hostile, so it is never echoed back at any detail level.
-        let (red, hash) = redact_url("::: %%% not a url", UrlDetail::Full);
-        assert_eq!(red, "<unparseable>");
-        assert_eq!(hash.len(), 8);
     }
 }

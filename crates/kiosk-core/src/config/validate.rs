@@ -13,10 +13,16 @@ const VALID_LOG_LEVELS: &[&str] = &["debug", "info", "warning", "error", "critic
 /// Anything else would leave the screen black, because the site cannot open.
 pub fn web_address(field: &str, url: &str) -> Result<(), FieldError> {
     match Url::parse(url) {
-        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => Ok(()),
+        // `https://https://a.test/` is a server called "https".
+        Ok(parsed)
+            if matches!(parsed.scheme(), "http" | "https")
+                && !matches!(parsed.host_str(), Some("http" | "https")) =>
+        {
+            Ok(())
+        }
         _ => Err(FieldError::new(
             field,
-            "must be a web address with https:// or http:// in front",
+            "must be a web address with https:// or http:// in front, once",
             url,
         )),
     }
@@ -76,6 +82,13 @@ pub fn validate(cfg: &Settings) -> Vec<FieldError> {
     let taps = u64::from(cfg.input.exit_taps);
     for (field, value, lo, hi, zero_is_off) in [
         (
+            "idle_reset_seconds",
+            cfg.content.idle_reset_seconds,
+            10,
+            86_400,
+            true,
+        ),
+        (
             "cursor_autohide_seconds",
             cfg.display.cursor_autohide_seconds,
             1,
@@ -122,6 +135,7 @@ mod tests {
                 &["0", "10", "86400"],
                 &["9", "86401"],
             ),
+            ("idle_reset_seconds", &["0", "10", "86400"], &["3", "86401"]),
             ("exit_taps", &["3", "10"], &["0", "2", "11"]),
             (
                 "max_webview_mem_mb",

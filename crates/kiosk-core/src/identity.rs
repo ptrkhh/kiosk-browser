@@ -15,7 +15,25 @@ pub fn effective_device_id(configured: Option<&str>, machine_id: Option<&str>) -
 
 /// Expand every `{device_id}` placeholder in a URL (spec cfg-09).
 pub fn expand_device_id_template(url: &str, device_id: &str) -> String {
-    url.replace("{device_id}", device_id)
+    url.replace("{device_id}", &url_encode(device_id))
+}
+
+/// Minimal query-string percent-encoding (P1-F1 Task 2: `safe.html`'s `?device=&err=`
+/// params). No dependency pulls in a full `url`/`urlencoding` crate for two values —
+/// unreserved chars (RFC 3986: alnum, `-`, `_`, `.`, `~`) pass through, everything else
+/// (including `&`, `=`, `?`, newlines from a multi-line panic message) is `%XX`-encoded,
+/// so the receiving page's `URLSearchParams` decodes it back exactly.
+pub fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 /// True when the id looks like a machine GUID rather than a human-assigned name.
@@ -54,6 +72,12 @@ mod tests {
     }
 
     #[test]
+    fn a_name_with_spaces_and_signs_reaches_the_site_whole() {
+        let url = expand_device_id_template("https://a.test/?d={device_id}", "Lobby & Bar #2");
+        assert_eq!(url, "https://a.test/?d=Lobby%20%26%20Bar%20%232");
+    }
+
+    #[test]
     fn expands_every_device_id_placeholder() {
         let url = expand_device_id_template(
             "https://app.example.com/k?device={device_id}&d={device_id}",
@@ -76,5 +100,31 @@ mod tests {
         // Human-assigned names are not.
         assert!(!is_opaque_guid("lobby-01"));
         assert!(!is_opaque_guid("jakarta-hq-entrance"));
+    }
+
+    #[test]
+    fn unreserved_chars_pass_through() {
+        assert_eq!(url_encode("device-01_A.B~C"), "device-01_A.B~C");
+    }
+
+    #[test]
+    fn reserved_and_control_chars_are_percent_encoded() {
+        assert_eq!(url_encode("a b&c=d\n"), "a%20b%26c%3Dd%0A");
+    }
+
+    /// The 500-char cap the `--safe` path puts on `crash-panic.txt` before encoding
+    /// before building its diagnostic URL. Guards the two ways that cap could break `safe.html`:
+    /// a cut landing mid-UTF-8 (byte slicing would panic / emit an undecodable
+    /// %-sequence — `.chars()` cannot), and unbounded 3x encode expansion.
+    #[test]
+    fn capped_error_text_stays_valid_utf8_and_bounded() {
+        let huge: String = "パニック💥".repeat(10_000);
+        let capped: String = huge.chars().take(500).collect();
+        assert_eq!(capped.chars().count(), 500);
+        // 3 bytes/char worst case, x3 for percent-encoding: comfortably under any
+        // browser URL limit, which is the whole point of the cap.
+        assert!(url_encode(&capped).len() <= 500 * 4 * 3);
+        // Round-trips: every escape is a well-formed %XX of the original bytes.
+        assert_eq!(url_encode(&capped).matches('%').count(), capped.len());
     }
 }

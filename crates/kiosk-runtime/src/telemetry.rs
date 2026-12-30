@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use kiosk_core::config::schema::{Settings, UrlDetail};
+use kiosk_core::config::schema::Settings;
 use kiosk_core::logging::auth::{ServiceAccount, TokenSource};
 use kiosk_core::logging::client::GclClient;
 use kiosk_core::logging::entry::{redact_url, EntryContext};
@@ -131,11 +131,10 @@ impl Telemetry {
     }
 
     pub fn config_applied(&self, warnings: &[String]) {
-        let mut f = Map::new();
-        if !warnings.is_empty() {
-            f.insert("warnings".into(), Value::from(warnings.join("; ")));
+        for warning in warnings {
+            self.config_warn("kiosk.ini", warning);
         }
-        self.emit(LogEvent::ConfigApplied, f);
+        self.emit(LogEvent::ConfigApplied, Map::new());
     }
 
     pub fn panic(&self, msg: &str) {
@@ -157,11 +156,11 @@ impl Telemetry {
     /// Linux — see `nav.rs`). Spec §3.6/§6: `nav.blocked`, WARNING, rate-capped by the same
     /// Logger bucket as every other event — no second limiter here. `reason` is
     /// `BlockReason::as_str()` (a stable, greppable label); `url` is the navigation that got
-    /// cancelled, redacted via `UrlDetail::Host` — never logged raw. `url_sha256` lets an
+    /// cancelled, only its server — never logged raw. `url_sha256` lets an
     /// operator correlate repeated blocks of the same URL without ever seeing the URL
     /// itself.
     pub fn nav_blocked(&self, reason: &str, url: &str) {
-        let (redacted, hash) = redact_url(url, UrlDetail::Host);
+        let (redacted, hash) = redact_url(url);
         let mut f = Map::new();
         f.insert("reason".into(), reason.into());
         f.insert("url".into(), redacted.into());
@@ -257,7 +256,6 @@ pub fn build(
         device_id: device_id.to_string(),
         site: settings.device.site.clone(),
         app_version,
-        url_detail: settings.logging.url_detail,
     };
 
     let logger = Logger::new(ctx, spool, client, limiter, clock);
@@ -389,7 +387,7 @@ pub fn spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiosk_core::config::schema::{Logging, UrlDetail};
+    use kiosk_core::config::schema::Logging;
     use kiosk_core::logging::client::ENTRIES_WRITE_URL;
     use kiosk_core::logging::transport::{HttpResponse, TransportError};
     use std::sync::Mutex;
@@ -491,7 +489,6 @@ mod tests {
                 device_id: "lobby-01".into(),
                 site: "hq".into(),
                 app_version: "0.1.0".into(),
-                url_detail: UrlDetail::Path,
             },
             spool,
             Some(client),
@@ -714,6 +711,7 @@ mod tests {
             dir.path(),
         )
         .unwrap();
+        telem.config_applied(&["unknown setting idel_reset_seconds (ignored)".into()]);
         telem.config_error("kiosk.ini: a typo");
         drop(telem);
         run(logger, rx, CancellationToken::new(), Default::default());
@@ -725,7 +723,16 @@ mod tests {
         .unwrap();
         let logged: Vec<_> = spool.drain_batch(10).unwrap();
         let events: Vec<_> = logged.iter().map(|e| &e.json_payload["event"]).collect();
-        assert_eq!(events, ["clock.skew", "config.error"]);
+        // The misspelled name is a warning of its own, so `log_level = warning` keeps it.
+        assert_eq!(
+            events,
+            [
+                "clock.skew",
+                "config.warn",
+                "config.applied",
+                "config.error"
+            ]
+        );
         assert_eq!(logged[1].labels["device_id"], "lobby-01");
     }
 }

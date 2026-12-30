@@ -86,21 +86,18 @@ impl NavPolicy {
     ///    routes every non-http(s) scheme (a `wss://` subresource included) through
     ///    `scheme::scheme_decision` against `scheme_allowlist`, which is the operator's
     ///    *external protocol launch* list (`mailto`, `tel`, …), a different concept from
-    ///    "which remote hosts may this page talk to". Routing subresources through it
-    ///    would require operators to double-list every websocket host in
-    ///    `scheme_allowlist` just to keep `decide`'s composition, or silently block a
-    ///    legitimate `wss://` to an already-allowlisted host. Matching the allowlist
-    ///    patterns directly, scheme included, keeps one authority ("is this host/scheme
-    ///    on the list") for both `https://` fetches and `wss://` sockets: an operator who
-    ///    wants websocket egress to a host simply lists a `wss://host/*` pattern, exactly
-    ///    like any other scheme-specific allowlist entry.
+    ///    "which remote hosts may this page talk to". A server's web sockets belong to it, so
+    ///    `https://host/*` allows `wss://host` too.
     ///
     /// An address that cannot be parsed is refused: the browser may still open it.
     pub fn resource_allowed(&self, url: &str) -> bool {
         if url::Url::parse(url).is_ok() && !is_remote_origin(url) {
             return true;
         }
-        self.allowlist.allows(url).is_allowed()
+        // `wss://` is judged like the `https://` address of the same server.
+        let allows = |url: &str| self.allowlist.allows(url).is_allowed();
+        let is_socket = |rest: &str| allows(&format!("http{rest}"));
+        allows(url) || url.strip_prefix("ws").is_some_and(is_socket)
     }
 }
 
@@ -339,6 +336,13 @@ mod tests {
             "https://home.test/app",
         );
         assert!(p.resource_allowed("data:image/png;base64,AAAA"));
+    }
+
+    #[test]
+    fn a_server_may_open_its_own_web_sockets() {
+        let p = NavPolicy::from_config(&content(&[], &[]), "https://home.test/app");
+        assert!(p.resource_allowed("wss://home.test/live"));
+        assert!(!p.resource_allowed("wss://evil.test/live"));
     }
 
     /// Browsers open some addresses that `url::Url` refuses, like a broken `xn--` name.

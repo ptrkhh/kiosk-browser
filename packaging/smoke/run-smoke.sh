@@ -204,7 +204,7 @@ stage_config() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       camera) echo "camera = true" ;;
-      idle) echo "idle_reset_seconds = 3" ;;
+      idle) echo "idle_reset_seconds = 10" ;;
       gesture) printf 'exit_taps = 3\npin = 1234\n' ;;
       *) log "unknown option: $1"; return 1 ;;
     esac >>"$STAGED_CONFIG"
@@ -996,14 +996,14 @@ scenario_16() {
   fi
   start_kiosk wayland
   wait_until 15 httpd_probe_at_least idle=set 1
-  wait_until 20 httpd_probe_at_least idle=absent 2
+  wait_until 30 httpd_probe_at_least idle=absent 2
   check "idle fixture persisted its session cookie" \
     "$([ "$(httpd_probe_count idle=set)" -ge 1 ] && echo yes || echo no)" yes
   check "profile clear removed the cookie on the second home load" \
     "$([ "$(httpd_probe_count idle=absent)" -ge 2 ] && echo yes || echo no)" yes
   local absent_count
   absent_count="$(httpd_probe_count idle=absent)"
-  sleep 5
+  sleep 12
   check "idle reset fired only once while the page stayed untouched" \
     "$(httpd_probe_count idle=absent)" "$absent_count"
   check "kiosk-main remains alive after profile clear" "$(kiosk_alive && echo yes || echo no)" yes

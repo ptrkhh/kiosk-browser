@@ -3,6 +3,8 @@
 use serde_json::json;
 use url::Url;
 
+use super::allowlist::without_www;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FilterOutput {
     pub json: String,
@@ -20,10 +22,17 @@ pub fn compile_filter(allow: &super::allowlist::Allowlist) -> FilterOutput {
         }
     }
     if let Some(home) = allow.home_url() {
-        if let Some(source) = origin_source_from_url(home) {
-            sources.push(source);
+        sources.extend(origin_source_from_url(home, home.scheme()));
+        if home.port().is_none() {
+            sources.extend(origin_source_from_url(home, "https"));
         }
     }
+    // A server's web sockets belong to it.
+    let sockets: Vec<_> = sources
+        .iter()
+        .filter_map(|source| Some(format!("^ws{}", source.strip_prefix("^http")?)))
+        .collect();
+    sources.extend(sockets);
 
     sources.sort();
     sources.dedup();
@@ -61,24 +70,10 @@ pub(crate) fn origin_source_from_pattern(pattern: &str) -> Option<String> {
     host_source(scheme, host, port)
 }
 
-fn origin_source_from_url(url: &Url) -> Option<String> {
-    if !is_network_scheme(url.scheme()) {
-        return None;
-    }
-    let host = url.host_str()?;
-    if host.contains(':') {
-        let port_regex = match url.port() {
-            Some(port) => format!(":{port}"),
-            None => format!("(:{})?", default_port(url.scheme())?),
-        };
-        return Some(format!(
-            "^{}://\\[{}\\]{}",
-            url.scheme(),
-            escape_literal(host),
-            port_regex
-        ));
-    }
-    host_source(url.scheme(), host, url.port())
+/// With and without `www.`, as in `same_origin`.
+fn origin_source_from_url(url: &Url, scheme: &str) -> Option<String> {
+    let host = escape_literal(without_www(url.host_str()?));
+    source(scheme, &format!(r"(www\.)?{host}"), url.port())
 }
 
 fn split_authority(pattern: &str) -> Option<(&str, &str)> {
@@ -123,15 +118,19 @@ fn host_source(scheme: &str, host: &str, port: Option<u16>) -> Option<String> {
     } else {
         escape_literal(&literal_host.to_ascii_lowercase())
     };
+    source(scheme, &host_regex, port)
+}
+
+/// The whole server: also with a log-in in front, and up to the slash, or `a.test` would also
+/// allow `a.test.evil.test`.
+fn source(scheme: &str, host_regex: &str, port: Option<u16>) -> Option<String> {
     let port_regex = match port {
         Some(port) => format!(":{port}"),
         None => format!("(:{})?", default_port(scheme)?),
     };
     Some(format!(
-        "^{}://{}{}",
-        scheme.to_ascii_lowercase(),
-        host_regex,
-        port_regex
+        "^{}://([^/]*@)?{host_regex}{port_regex}/",
+        scheme.to_ascii_lowercase()
     ))
 }
 
@@ -187,6 +186,51 @@ mod tests {
         assert!(out.json.contains(r#""url-filter":"^https?://"#));
         assert!(out.json.contains(r#""url-filter":"^wss?://"#));
         assert!(!out.json.contains(r#""url-filter":".*"#));
+    }
+
+    /// Whether WebKit would load `url`: some rule after the block rules matches it.
+    fn loads(patterns: &[&str], home: &str, url: &str) -> bool {
+        let rules: serde_json::Value = serde_json::from_str(&compile(patterns, home).json).unwrap();
+        rules.as_array().unwrap()[2..].iter().any(|rule| {
+            let filter = rule["trigger"]["url-filter"].as_str().unwrap();
+            regex::Regex::new(filter).unwrap().is_match(url)
+        })
+    }
+
+    #[test]
+    fn the_start_page_itself_always_loads() {
+        for home in [
+            "http://a.test/",
+            "https://user:pw@a.test/x",
+            "http://[fe80::1]:8080/",
+            "http://192.168.1.5:81/x",
+        ] {
+            assert!(loads(&[], home, home), "{home}");
+        }
+        assert!(loads(&[], "http://a.test/", "https://www.a.test/style.css"));
+    }
+
+    #[test]
+    fn a_name_that_only_starts_like_the_site_does_not_load() {
+        for url in [
+            "http://a.test.evil.test/x",
+            "http://a.test:81/x",
+            "http://a.test@evil.test/",
+        ] {
+            assert!(!loads(&[], "http://a.test/", url), "{url}");
+            assert!(!loads(&["http://a.test/*"], "http://b.test/", url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_server_may_open_its_own_web_sockets() {
+        assert!(loads(&[], "https://a.test/", "wss://a.test/live"));
+        assert!(!loads(&[], "https://a.test/", "ws://a.test/live"));
+        assert!(loads(
+            &["http://b.test/*"],
+            "https://a.test/",
+            "ws://b.test/live"
+        ));
     }
 
     #[test]

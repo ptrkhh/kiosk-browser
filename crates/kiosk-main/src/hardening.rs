@@ -407,10 +407,10 @@ mod linux_impl {
     //! Linux smoke scenarios; the generated bindings expose signatures, not the
     //! default-handler prose.
 
-    use webkit2gtk::glib::prelude::Cast;
+    use webkit2gtk::glib::{prelude::Cast, translate::ToGlibPtr};
     use webkit2gtk::{
-        AuthenticationRequestExt, FileChooserRequestExt, PermissionRequestExt, SecurityManagerExt,
-        SettingsExt, UserMediaPermissionRequestExt, WebContextExt, WebViewExt,
+        FileChooserRequestExt, PermissionRequestExt, SecurityManagerExt, SettingsExt,
+        UserMediaPermissionRequestExt, WebContextExt, WebViewExt,
     };
 
     use super::{classify_user_media, Verdict};
@@ -475,7 +475,14 @@ mod linux_impl {
             // WebKit keeps such a log-in for every later visitor until the app ends, and has no
             // way to delete it. Without one the server's own "not allowed" page opens.
             webview.connect_authenticate(|_, request| {
-                request.authenticate(None);
+                // The Rust binding lacks this call. `cancel` would stop the whole load.
+                // SAFETY: `request` is alive during its signal, and null means "without a log-in".
+                unsafe {
+                    webkit2gtk_sys::webkit_authentication_request_authenticate(
+                        request.to_glib_none().0,
+                        std::ptr::null_mut(),
+                    )
+                };
                 true
             });
 

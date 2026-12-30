@@ -77,6 +77,9 @@ pub fn load(ini_path: &Path, machine_id: Option<&str>) -> (Booted, Option<String
     let error = if let Err(e) = ini {
         let hint = match e.kind() {
             std::io::ErrorKind::InvalidData => "; save it as UTF-8",
+            _ if ini_path.with_extension("ini.txt").exists() => {
+                "; rename kiosk.ini.txt to kiosk.ini (Windows may hide the .txt)"
+            }
             _ => "",
         };
         Some(format!("cannot read {} ({e}{hint})", ini_path.display()))
@@ -148,6 +151,7 @@ mod tests {
             "htps://example.com/",
             "file:///etc/passwd",
             "https://",
+            "https://https://example.com/", // pasted after the https:// of the shipped file
         ] {
             let (_, error) = load_ini(&format!("url = {url}\n"));
             let error = error.expect(url);
@@ -171,6 +175,15 @@ mod tests {
         let (booted, error) = load(&dir.path().join("kiosk.ini"), Some("machine-01"));
         assert!(error.unwrap().contains("cannot read"));
         assert_eq!(booted.device_id, "machine-01");
+    }
+
+    /// Windows hides the ending, so both look like `kiosk.ini` there.
+    #[test]
+    fn a_file_with_a_hidden_ending_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("kiosk.ini.txt"), INI).unwrap();
+        let (_, error) = load(&dir.path().join("kiosk.ini"), Some("machine-01"));
+        assert!(error.unwrap().contains("rename kiosk.ini.txt to kiosk.ini"));
     }
 
     #[test]
