@@ -142,7 +142,8 @@ allowlist = https://en.wikipedia.org/* https://*.wikimedia.org/*
 **Typing on a touch screen:** the kiosk has its own on-screen keyboard (English layout). On
 Windows it opens when a field is touched, never by a mouse click, so turn off
 [Windows' own keyboard](packaging/windows/README.md#touch-keyboard). On Linux it opens for every
-field. It does not open for fields inside a frame from another page or in a closed web component.
+field. It does not open for fields in a closed web component, inside a frame from another page or, on
+Linux, inside any frame.
 Android uses the tablet's own keyboard. It is asked not to remember what visitors type.
 
 The file is not signed: whoever can change it decides what the kiosk shows. Make sure the kiosk
@@ -202,6 +203,8 @@ the browser engine, so cover them with the setup named here.
   edge, so there only the app's request covers it.
 - **Printing:** WebView2 has no switch to turn it off. The app blocks `window.print()` and
   Ctrl+P.
+- **WebSocket connections:** WebView2 does not show them to the app. They can reach servers that are
+  not in the allowlist.
 
 **Linux**
 
