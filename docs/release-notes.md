@@ -15,7 +15,8 @@ before you put it in front of the public.
   (Windows and Linux). Everybody should update.
 - **Windows: one command makes the PC a kiosk**, and one undoes it: an account for the kiosk, automatic
   sign-in, no swipes from the edge, no sleep. A PC that is a kiosk already: run the new `setup.ps1` too,
-  with `-Account NAME` if its account is not called `kiosk`. That account gets a new, secret password.
+  with `-Account NAME` if its account is not called `kiosk`. That account gets a new, secret
+  password, unless Windows signs in with it by itself already.
 - **Nothing is left of the last visitor:** the clipboard, the browser history, log-ins in the browser's
   own box and forms that ask "leave the page?" are cleared too, and every start of the kiosk begins by
   deleting. A site that needs a login that stays: `clear_data_on_reset = false`.
