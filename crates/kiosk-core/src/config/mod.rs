@@ -450,4 +450,19 @@ mod tests {
         let all = good(&all);
         assert!(all.input.pin.is_some() && !all.content.allowlist.is_empty());
     }
+
+    /// Nobody should have to look a setting up to know that it is there.
+    #[test]
+    fn the_shipped_file_has_every_setting() {
+        let text = include_str!("../../../../dist-template/kiosk.ini");
+        let settings = serde_json::to_value(Settings::default()).unwrap();
+        for name in settings.as_object().unwrap().keys() {
+            let line = format!("{name} = ");
+            let count = text
+                .lines()
+                .filter(|l| l.strip_prefix(';').unwrap_or(l).starts_with(&line))
+                .count();
+            assert_eq!(count, 1, "{name}");
+        }
+    }
 }
