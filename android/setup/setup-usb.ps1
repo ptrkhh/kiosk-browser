@@ -5,7 +5,7 @@ Run it again after every change:
   powershell -ExecutionPolicy Bypass -File setup-usb.ps1 kiosk-android.apk FOLDER
 
 FOLDER has kiosk.ini and, if you use them, kiosk-credential.json (the Google key), kiosk-offline.mp4
-and kiosk-screensaver.mp4. Needs adb and a tablet with USB debugging on.
+and kiosk-screensaver.mp4. Needs adb (README.md says how) and a tablet with USB debugging on.
 #>
 param([Parameter(Mandatory)][string]$Apk, [Parameter(Mandatory)][string]$Folder)
 if (-not (Test-Path -LiteralPath $Apk) -or -not (Test-Path -LiteralPath "$Folder/kiosk.ini")) {
@@ -14,9 +14,10 @@ if (-not (Test-Path -LiteralPath $Apk) -or -not (Test-Path -LiteralPath "$Folder
 if (Test-Path -LiteralPath "$Folder/kiosk-config.json") {
     throw 'kiosk-config.json is not used any more. Move its settings to kiosk.ini and delete it.'
 }
+$env:PATH += "$([IO.Path]::PathSeparator)$PSScriptRoot/platform-tools"
 # Without this every command would fail and the last line would still say "Done".
 if (-not (Get-Command adb -ErrorAction SilentlyContinue)) {
-    throw 'adb is missing. Get it from https://developer.android.com/tools/releases/platform-tools and add its folder to PATH.'
+    throw 'adb is missing. Get it from https://developer.android.com/tools/releases/platform-tools and unpack it next to this script, so that there is a folder platform-tools.'
 }
 $app = 'io.github.ptrkhh.kiosk'
 $door = "content://$app.setup"
@@ -70,6 +71,9 @@ Start-Sleep 2
 Invoke-Adb shell "am start -n $app/.OpenActivity >/dev/null"
 if ($full) {
     Write-Host 'Done. The tablet is locked.'
+    if (-not (Select-String -LiteralPath "$Folder/kiosk.ini" -Pattern '^\s*pin\s*=\s*"?\d' -Quiet)) {
+        Write-Host 'kiosk.ini has no PIN. Add one and run this again: without a PIN only a factory reset opens this tablet.'
+    }
 } else {
     Write-Host 'Done, but with the WEAK lock: people can leave the kiosk. Tap "Got it" on the tablet.'
     Write-Host "Android's reason: $($answer | Where-Object { $_ -and $_ -notmatch 'occurred while' } | Select-Object -First 1)"

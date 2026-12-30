@@ -27,6 +27,8 @@ jobs:
       - run: TZ=Asia/Jakarta cargo test --workspace
       - name: Linux compile check (kiosk-main)
         run: cargo check -p kiosk-main
+      - name: USB set-up script for tablets
+        run: android/test/test-setup-usb.sh
       - name: On-screen keyboard in a real browser
         run: |
           google-chrome --headless --disable-gpu --allow-file-access-from-files \

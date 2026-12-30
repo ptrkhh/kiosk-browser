@@ -49,13 +49,13 @@ $failed = 0
 function Test-That([string]$What, [bool]$Ok) {
     if ($Ok) { Write-Host "ok: $What" } else { Write-Host "FAILED: $What"; $script:failed++ }
 }
-function Invoke-SetUp([string]$Fault, [string]$Path = "$work\adb;$normal") {
+$setUp = (Resolve-Path "$PSScriptRoot\..\setup\setup-usb.ps1").Path
+function Invoke-SetUp([string]$Fault, [string]$Path = "$work\adb;$normal", [string]$Script = $setUp) {
     $env:FAKE_FAULT = $Fault
     $env:FAKE_LOG = "$work\$Fault.log"
     $env:PATH = $Path
-    $script = (Resolve-Path "$PSScriptRoot\..\setup\setup-usb.ps1").Path
     $ErrorActionPreference = 'Continue' # what adb writes to stderr is no error here
-    $said = (powershell -NoProfile -ExecutionPolicy Bypass -File $script "$work\kiosk-android.apk" $settings 2>&1) -join "`n"
+    $said = (powershell -NoProfile -ExecutionPolicy Bypass -File $Script "$work\kiosk-android.apk" $settings 2>&1) -join "`n"
     $code = $LASTEXITCODE
     $env:PATH = $normal
     Write-Host "--- $Fault (exit code $code)`n$said"
@@ -85,7 +85,9 @@ $expected = @(
     'shell|am start -n io.github.ptrkhh.kiosk/.OpenActivity >/dev/null'
 )
 Test-That 'every command reaches adb in one piece' (($run.Adb -join "`n") -ceq ($expected -join "`n"))
-Test-That 'it says that the tablet is locked' ($run.Code -eq 0 -and $run.Said -match 'Done\. The tablet is locked\.')
+Test-That 'it says that the tablet is locked, and warns that there is no PIN' (
+    $run.Code -eq 0 -and $run.Said -match 'Done\. The tablet is locked\.' -and $run.Said -match 'only a factory reset')
+Set-Content "$settings\kiosk.ini" 'url = https://example.com/', 'pin = "4291"'
 
 $run = Invoke-SetUp 'account'
 Test-That 'with an account it says that the lock is weak, and why' (
@@ -94,6 +96,7 @@ Test-That 'and the kiosk becomes the home screen' (
     $run.Adb -contains 'shell|cmd package set-home-activity io.github.ptrkhh.kiosk/.Home >/dev/null')
 
 $run = Invoke-SetUp 'once'
+Test-That 'with a PIN there is no warning' ($run.Said -match 'The tablet is locked' -and $run.Said -notmatch 'factory reset')
 Test-That 'it tries again when the tablet did not take a file' (
     $run.Code -eq 0 -and @($run.Adb -like '*content write*/kiosk.ini <*').Count -eq 2)
 
@@ -103,9 +106,17 @@ foreach ($fault in 'write', 'install') {
 }
 Test-That 'and leaves no settings behind' ((Get-Content "$work\write.log" -Tail 1) -eq "shell|rm -rf $temporary")
 
-$run = Invoke-SetUp 'missing' "$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+$bare = "$env:SystemRoot\System32;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+$run = Invoke-SetUp 'missing' $bare
 Test-That 'without adb it says so, once, and not that it is done' (
     $run.Code -ne 0 -and $run.Said -notmatch 'Done' -and $run.Said -match 'adb is missing')
+
+# The guide says to unpack platform-tools next to the script.
+$null = New-Item -ItemType Directory "$work\unpacked"
+Copy-Item "$PSScriptRoot\..\setup\setup-usb.ps1" "$work\unpacked"
+Copy-Item -Recurse "$work\adb" "$work\unpacked\platform-tools"
+$run = Invoke-SetUp 'beside' $bare "$work\unpacked\setup-usb.ps1"
+Test-That 'it finds adb in platform-tools next to it' ($run.Code -eq 0 -and $run.Said -match 'The tablet is locked')
 
 Remove-Item -Recurse -LiteralPath $work
 if ($failed) { throw "$failed checks failed" }
