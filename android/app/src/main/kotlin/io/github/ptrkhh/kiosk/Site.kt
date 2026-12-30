@@ -186,6 +186,8 @@ class Site(
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             visible = true
+            // As in every browser. Black until now, so that nothing flashes between two pages.
+            view.setBackgroundColor(android.graphics.Color.WHITE)
             events.shown()
         }
 

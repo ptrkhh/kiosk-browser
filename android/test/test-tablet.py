@@ -19,10 +19,10 @@ APP = "io.github.ptrkhh.kiosk"
 DOOR = f"content://{APP}.setup"
 SITE, OTHER = 8099, 8098
 
-# Green, so that a screenshot shows whether it is there. It tells the server what the last visitor
+# Green, so that a screenshot shows whether it is there. The bottom has no colour of its own. It tells the server what the last visitor
 # left behind, and then leaves everything a page can leave behind.
 PAGE = """<!doctype html><meta name="viewport" content="width=device-width">
-<style>body{margin:0;background:#00a000;height:100vh} a,input{position:absolute;left:30%;width:40%;font-size:24px}</style>
+<style>body{margin:0;background:linear-gradient(#00a000 85%,transparent 0);height:100vh} a,input{position:absolute;left:30%;width:40%;font-size:24px}</style>
 <input id="field" style="top:20%">
 <a id="link" style="top:50%" href="http://localhost:OTHER/link">other site</a>
 <a style="top:60%" href="/file.zip" download>file</a>
@@ -37,6 +37,7 @@ const db = () => new Promise((ok) => { const r = indexedDB.open('d'); r.onupgrad
   const found = [document.cookie && 'cookie', localStorage.k && 'local', kept && 'database',
     window.caches && (await caches.keys()).length && 'cache',
     navigator.serviceWorker && (await navigator.serviceWorker.getRegistrations()).length && 'worker'];
+  if (matchMedia('(prefers-color-scheme: dark)').matches) await tell('/dark');
   await tell('/found?' + found.filter(Boolean).join(','));
   document.cookie = 'k=1;max-age=99999'; localStorage.k = 1;
   d.transaction('s', 'readwrite').objectStore('s').put(1, 'k');
@@ -265,6 +266,8 @@ def use(tablet, args):
     (settings / "kiosk-offline.mp4").write_text("no video")  # the app's own one plays instead
     found = opens(tablet, "after the USB set-up", set_up, "1-start")
     expect("a new kiosk has no data", found == "/found?")
+    expect("a page without a background is white", min(tablet.pixel(0.1, 0.95)) > 200)
+    expect("a site with a light and a dark design is light", "/dark" not in hits)
     expect(f"the lock is {args.lock}", f"lock={args.lock}" in tablet.state())
     wait("the tablet is locked", lambda: "locked=true" in tablet.state(), 60)
 
