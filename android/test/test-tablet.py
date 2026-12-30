@@ -224,6 +224,8 @@ def only_the_apk(tablet, args):
     time.sleep(3)
     expect("the home screen stays the tablet's own", not re.search(f"{APP}|Resolver", tablet.front()))
     open_icon()
+    time.sleep(5)
+    tablet.press("Got it")  # Android explains the full screen, once
     wait("a new app shows the settings to change", lambda: "Staff exit" in tablet.text(), 60)
     tablet.pixel(0.1, 0.35, "1-settings")
     shell("input text localhost")

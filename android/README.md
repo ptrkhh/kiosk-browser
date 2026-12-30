@@ -16,7 +16,7 @@ This is safe on a tablet you also use yourself: nothing is erased, and your home
 
 1. Open the [download page](https://github.com/ptrkhh/kiosk-browser/releases) in the tablet's browser,
    download `kiosk-android.apk` and open it. Android asks whether the browser may install apps.
-2. Open **Kiosk**. It shows its settings. Type the address of your site over the example, and remove
+2. Open **Kiosk**, and touch **Got it** if Android explains the full screen. It shows its settings. Type the address of your site over the example, and remove
    the `;` in front of `pin = 4291` and choose your own digits to have a staff exit. All settings are on the
    [project page](https://github.com/ptrkhh/kiosk-browser#settings).
 3. Touch **Start**, and **Got it** when Android asks to pin the screen.
