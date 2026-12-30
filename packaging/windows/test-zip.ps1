@@ -102,6 +102,69 @@ Check 'the launcher starts the kiosk again' (Wait-For 60 { (Get-PageLoads) -ge 2
 Stop-Process -Id $launcher.Id -Force
 Check 'without the launcher the kiosk ends too' (Wait-For 10 { -not (Get-Process kiosk-main -ErrorAction SilentlyContinue) })
 
+# --- ways out of the kiosk, and what a visitor leaves behind: every click does the next step ---
+Set-Content "$site\door.html" @'
+<!doctype html><title>door</title><h1>door</h1><input id="field">
+<script>
+const tell = (what) => fetch(`/tell?${what}&${Math.random()}`);
+tell(`open,name=${window.name},cookie=${document.cookie}.`);
+const steps = [
+  () => { const input = document.createElement('input'); input.type = 'file'; input.click(); },
+  () => showOpenFilePicker(), () => showSaveFilePicker(), () => showDirectoryPicker(),
+  () => open('file:///C:/Windows/'),
+  () => {
+    new Image().src = 'http://xn--a.localhost:8099/picture.png';
+    location = 'http://xn--a.localhost:8099/escaped.html';
+  },
+  () => {
+    window.name = document.cookie = 'alice';
+    field.value = 'alice';
+    onbeforeunload = (event) => { event.preventDefault(); event.returnValue = 'stay?'; };
+  },
+];
+addEventListener('click', () => { tell('step'); steps.shift()(); });
+</script>
+'@
+Add-Type -Namespace Kiosk -Name Windows -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string type, string title);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+'@
+function Get-Dialogs {
+    $count = 0; $window = [IntPtr]::Zero
+    while (($window = [Kiosk.Windows]::FindWindowEx(0, $window, '#32770', [NullString]::Value)) -ne [IntPtr]::Zero) {
+        if ([Kiosk.Windows]::IsWindowVisible($window)) { $count++ }
+    }
+    $count
+}
+function Get-Hits([string]$Text) { @(Select-String -Path $serverLog -SimpleMatch $Text).Count }
+
+$ini -replace 'home\.html', 'door.html' -replace 'screensaver_seconds = 300', 'screensaver_seconds = 0' `
+    -replace 'idle_reset_seconds = 180', 'idle_reset_seconds = 20' | Set-Content "$folder\kiosk.ini"
+$launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
+Check 'the page with the ways out opens' (Wait-For 60 { (Get-Hits '/tell?open') -ge 1 })
+Start-Sleep 3
+$dialogs = Get-Dialogs
+$steps = 'an upload button', 'the file picker', 'the save picker', 'the folder picker', 'a link to the PC''s files', 'an unreadable address'
+foreach ($i in 1..6) {
+    Click-Screen
+    Check "click $i reaches the page" (Wait-For 5 { (Get-Hits '/tell?step') -eq $i })
+    Start-Sleep 2
+    Save-Screen "door-$i"
+    Check "$($steps[$i - 1]) opens no window" ((Get-Dialogs) -eq $dialogs)
+    if ((Get-Dialogs) -ne $dialogs) { [Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1 }
+}
+Check 'the PC''s files were blocked' ((Get-Log) -match '"event":"nav.blocked".*file:|file:.*"event":"nav.blocked"')
+Check 'nothing came from the unreadable address' ((Get-Hits 'escaped.html') + (Get-Hits 'picture.png') -eq 0)
+Set-Clipboard 'alice'
+Click-Screen
+Check 'the page is still the same one' (Wait-For 5 { (Get-Hits '/tell?step') -eq 7 })
+Check 'the reset opens the site although the page asks to stay' (Wait-For 60 { (Get-Hits '/tell?open') -ge 2 })
+Save-Screen 'door-reset'
+Check 'and without the visitor''s data' ((Get-Hits '/tell?open,name=,cookie=.') -eq (Get-Hits '/tell?open'))
+Check 'and with an empty clipboard' (-not (Get-Clipboard))
+Stop-Process -Id $launcher.Id -Force
+Start-Sleep 3
+
 $ini | Set-Content "$folder\kiosk.ini"
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
 Start-Sleep 20 # no check of the site here: it can come from the cache, or the screen saver can be faster

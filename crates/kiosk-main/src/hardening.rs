@@ -473,9 +473,9 @@ mod linux_impl {
             });
 
             // WebKit keeps such a log-in for every later visitor until the app ends, and has no
-            // way to delete it.
+            // way to delete it. Without one the server's own "not allowed" page opens.
             webview.connect_authenticate(|_, request| {
-                request.cancel();
+                request.authenticate(None);
                 true
             });
 

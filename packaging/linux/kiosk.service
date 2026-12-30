@@ -26,6 +26,8 @@ RuntimeDirectoryMode=0700
 Environment=LP_NUM_THREADS=0
 # cage does not start without it, and systemd does not set it for a system service.
 Environment=XDG_RUNTIME_DIR=/run/kiosk
+# A crash would write the page, with what a visitor typed, to the disk. 1 turns that off, 0 does not.
+LimitCORE=1
 KillMode=control-group
 
 [Install]

@@ -25,11 +25,13 @@ SITE_PORT = 8000
 PAGE = """<!doctype html><meta name=viewport content="width=device-width">
 <body style="margin:0;background:rgb(0,160,0)">
 <input id=field style="position:fixed;left:440px;top:200px;width:400px;height:60px;font-size:30px">
+<input type=file style="position:fixed;left:440px;top:300px;width:400px;height:60px;font-size:30px">
 <script>
 fetch('/loaded');
+fetch('/found?' + [document.cookie, localStorage.k].filter(Boolean));
 field.oninput = () => fetch('/typed?' + encodeURIComponent(field.value));
 let told = false;
-setInterval(() => fetch('/hang').then(r => r.text()).then(now => { while (now); }), 1000);
+setInterval(() => fetch('/order').then(r => r.text()).then(eval), 1000);
 setInterval(() => {
   const key = [...document.querySelectorAll('#kiosk-osk button')].find(b => b.textContent === 'a');
   if (!key || told) return;
@@ -40,19 +42,20 @@ setInterval(() => {
 </script>"""
 
 hits = []
-hang = threading.Event()  # the page stops working at its next question
+orders = []  # scripts that the page fetches and runs
 
 
 class Site(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = PAGE.encode() if self.path.partition("?")[0] == "/" else b""
-        if self.path == "/hang":
-            if hang.is_set():
-                hang.clear()
-                body = b"1"
+        path = self.path.partition("?")[0]
+        body = PAGE.encode() if path in ("/", "/form", "/private") else b""
+        if path == "/order":
+            body = orders.pop(0).encode() if orders else b""
         else:
             hits.append(urllib.parse.unquote(self.path))
-        self.send_response(200)
+        self.send_response(401 if path == "/private" else 200)
+        if path == "/private":
+            self.send_header("WWW-Authenticate", 'Basic realm="staff"')
         self.send_header("Content-Type", "text/html")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -308,6 +311,53 @@ def soak(pc, minutes):
     assert last < first * 1.1 + 20, "the memory grows"
 
 
+def is_site(pc, name):
+    """Nothing covers the page."""
+    at = pc.screen(name)
+    return all(is_green(at(x, y)) for x in (100, 640, 1180) for y in (100, 420, 600, 780))
+
+
+def visitors(pc):
+    """One visitor leaves things behind, the next one must not find them."""
+    pc.run("sed -i 's/^idle_reset_seconds = .*/idle_reset_seconds = 20/' /etc/kiosk/kiosk.ini")
+    opens(pc, "with a short time to the reset", lambda: pc.run("systemctl restart kiosk"), "3-visitor")
+    assert "/found?" in hits, f"data of the last visitor: {hits}"
+
+    pc.touch(500, 330)
+    time.sleep(3)
+    assert is_site(pc, "3-upload"), "the system's file window opened"
+    print("ok: an upload button opens nothing", flush=True)
+
+    pc.touch(640, 230)
+    pc.keys("b")
+    pc.keys("ctrl", "a")
+    pc.keys("ctrl", "c")
+    opens(pc, "a page behind a log-in", lambda: orders.append("location = '/private'"), "3-login")
+    assert is_site(pc, "3-login"), "a box for the log-in opened"
+    opens(pc, "a form", lambda: orders.append(
+        "document.cookie = 'k=alice'; localStorage.k = 'alice'; location = '/form?name=alice'"), "3-form")
+    assert "/found?k=alice,alice" in hits, hits
+    opens(pc, "when nobody touches the screen", lambda: None, "3-reset")
+    assert "/found?" in hits, f"data of the last visitor: {hits}"
+    orders.append("history.go(-3)")
+    time.sleep(3)
+    assert not [h for h in hits if h.startswith(("/form", "/private"))], "the last visitor's page came back"
+    opens(pc, "going back from the start page", lambda: orders.append("history.back()"), "3-went-back")
+    pc.touch(640, 230)
+    pc.keys("ctrl", "v")
+    time.sleep(2)
+    assert not [h for h in hits if h.startswith("/typed")], "the last visitor's copied text is still there"
+    print("ok: nothing is left of the last visitor", flush=True)
+
+    opens(pc, "after the page crashes", lambda: pc.run("pkill -SEGV WebKitWebProces"), "3-crashed")
+    time.sleep(10)
+    dumps = pc.run("ls -A /var/crash /var/lib/systemd/coredump 2>/dev/null | grep -v : || true")
+    assert not dumps, f"the memory of the page is on the disk: {dumps}"
+    print("ok: a crash leaves no memory on the disk", flush=True)
+    pc.run("sed -i 's/^idle_reset_seconds = .*/idle_reset_seconds = 180/' /etc/kiosk/kiosk.ini")
+    opens(pc, "with the usual time again", lambda: pc.run("systemctl restart kiosk"), "3-restarted")
+
+
 def use(pc, deb):
     site = start_site()
     opens(pc, "after a restart of the PC", pc.restart, "1-start")
@@ -319,6 +369,11 @@ def use(pc, deb):
     pc.screen("2-keyboard")
     pc.touch(int(x), int(y))
     wait("the keyboard types into the page", lambda: "/typed?a" in hits, 15)
+    pc.keys("ctrl", "a")
+    pc.keys("ctrl", "c")
+    pc.keys("end")
+    pc.keys("ctrl", "v")
+    wait("a visitor can copy", lambda: "/typed?aa" in hits, 15)
 
     pc.right_click(640, 420)  # above the keyboard
     time.sleep(1)
@@ -327,8 +382,10 @@ def use(pc, deb):
     print("ok: a right click opens no menu", flush=True)
 
     opens(pc, "after the app is killed", lambda: pc.run("pkill -9 -x kiosk-main"), "3-killed")
-    opens(pc, "after the page hangs", hang.set, "3-hung")
+    opens(pc, "after the page hangs", lambda: orders.append("while (true);"), "3-hung")
     wait("nothing is left of the hung page", lambda: pc.run("pgrep -c WebKitWebProces || true") == "1", 30)
+
+    visitors(pc)
 
     pc.keys("ctrl", "alt", "shift", "k")
     wait("the staff shortcut opens the PIN pad", lambda: not is_green(pc.screen("3-shortcut")(640, 600)), 15)
