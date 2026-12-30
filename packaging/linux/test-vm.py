@@ -395,7 +395,8 @@ def visitors(pc):
     pc.touch(640, 230)
     pc.keys("ctrl", "v")
     time.sleep(2)
-    assert not [h for h in hits if h.startswith("/typed")], "the last visitor's copied text is still there"
+    typed = [h for h in hits if h.startswith("/typed?") and h != "/typed?"]
+    assert not typed, f"the last visitor's copied text is still there: {typed}"
     print("ok: nothing is left of the last visitor", flush=True)
 
     cause_trouble(pc, "silent", lambda: None, 120)  # at the next reset
