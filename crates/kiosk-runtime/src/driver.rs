@@ -50,9 +50,14 @@ pub async fn run(
                 driver.handle(AppEvent::NavigationFailed, sink.as_mut());
             }
             maybe = rx.recv() => match maybe {
-                Some(AppEvent::PageDied) => {
-                    let again = died.replace(Instant::now()).is_some_and(|at| at.elapsed() < DIED_AGAIN);
-                    let event = if again { AppEvent::PageDiedAgain } else { AppEvent::PageDied };
+                Some(event @ (AppEvent::PageDied | AppEvent::FrameDied)) => {
+                    let last = died.replace(Instant::now());
+                    let again = last.is_some_and(|at| at.elapsed() < DIED_AGAIN);
+                    let event = match (again, event) {
+                        (false, _) => AppEvent::PageDied,
+                        (true, AppEvent::FrameDied) => continue, // the rest of the page still works
+                        (true, _) => AppEvent::PageDiedAgain,
+                    };
                     driver.handle(event, sink.as_mut());
                 }
                 Some(event) => driver.handle(event, sink.as_mut()),
@@ -167,5 +172,19 @@ mod tests {
         tx.try_send(AppEvent::PageDied).unwrap();
         after(1).await;
         assert_eq!(effects.try_recv(), Ok(Effect::ShowVideo));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_frame_that_keeps_dying_does_not_take_the_site_away() {
+        let (tx, mut effects) = running();
+        for _ in 0..3 {
+            tx.try_send(AppEvent::SiteShown).unwrap();
+            tx.try_send(AppEvent::FrameDied).unwrap();
+            after(5).await;
+        }
+        for _ in 0..2 {
+            assert_eq!(effects.try_recv(), Ok(Effect::Navigate(HOME.into())));
+        }
+        assert!(effects.try_recv().is_err(), "opened again once");
     }
 }

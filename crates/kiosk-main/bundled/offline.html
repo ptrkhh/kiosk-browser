@@ -47,6 +47,8 @@
         var lastT = 0;
         var wrapAt = 0;
         var misses = 0;
+        var attempt = 0;
+        var moved = false; // in this attempt; `ticks` starts again every 5 seconds
 
         function report(kind, at, msSinceWrap) {
           try {
@@ -70,9 +72,11 @@
           front.style.display = "none";
           report(kind, at, msSinceWrap);
           console.error("media.error:", kind);
-          // Nobody may touch the screen for weeks.
+          // Nobody may touch the screen for weeks. Not a reload of the page: that can stop the
+          // app from opening the site.
           setTimeout(function () {
-            location.reload();
+            front.load();
+            start();
           }, 60000);
         }
 
@@ -87,6 +91,7 @@
             if (video.currentTime < lastT) wrapAt = Date.now();
             lastT = video.currentTime;
             ticks++;
+            moved = true;
           });
         }
 
@@ -115,20 +120,29 @@
           });
         }
 
-        // Autoplay policy is satisfied by muted+playsinline, but honor the rejection.
-        var p = front.play();
-        if (p && typeof p.catch === "function") {
-          p.catch(function () {
-            fallback("play_rejected", front.currentTime, Date.now() - wrapAt);
-          });
-        }
-
-        // Startup watchdog: a page that never emits engine activity is not healthy.
-        setTimeout(function () {
-          if (!degraded && ticks === 0) {
-            fallback("no_progress", front.currentTime, Date.now() - wrapAt);
+        function start() {
+          var mine = ++attempt; // the next `load()` also rejects the `play()` before it
+          degraded = false;
+          moved = false;
+          ticks = misses = 0;
+          front.style.display = "";
+          // Autoplay policy is satisfied by muted+playsinline, but honor the rejection.
+          var p = front.play();
+          if (p && typeof p.catch === "function") {
+            p.catch(function () {
+              if (mine !== attempt) return;
+              fallback("play_rejected", front.currentTime, Date.now() - wrapAt);
+            });
           }
-        }, 10000);
+
+          // Startup watchdog: a page that never emits engine activity is not healthy.
+          setTimeout(function () {
+            if (mine === attempt && !degraded && !moved) {
+              fallback("no_progress", front.currentTime, Date.now() - wrapAt);
+            }
+          }, 10000);
+        }
+        start();
 
         // Loop watchdog: count engine activity, not currentTime samples. This catches
         // the WebKit loop-boundary stall even when currentTime is repeatedly 0.0.

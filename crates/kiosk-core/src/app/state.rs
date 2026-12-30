@@ -73,6 +73,9 @@ pub enum Event {
     PageDied,
     /// It ended for the second time within a minute. The driver says so, it has a clock.
     PageDiedAgain,
+    /// The process of a frame from another site ended: a hole in the page. The driver makes a
+    /// [`Event::PageDied`] of it, but only once a minute.
+    FrameDied,
 }
 
 /// A side effect for `kiosk-main` to execute. The FSM never acts (spec §4) — it only
@@ -208,8 +211,8 @@ impl Machine {
             // clear_data_on_reset is NOT set → just reload home fresh, no clear, no gating.
             (Online { .. }, IdleExpired) => match self.home.clone() {
                 Some(url) => {
-                    // An address with a `#` only scrolls: no new page, so no `SiteShown`.
-                    let shown = self.site_shown;
+                    // An address with a `#` may only scroll: no new page, so no `SiteShown`.
+                    let shown = self.site_shown && url.contains('#');
                     let effects = self.go_online(url);
                     self.site_shown = shown;
                     effects
@@ -962,11 +965,21 @@ mod tests {
         assert_eq!(*m.state(), AppState::Offline);
     }
 
+    #[test]
+    fn a_reset_without_clearing_waits_for_the_new_page_too() {
+        let mut m = Machine::new(cfg_no_clear());
+        m.on(Event::ConfigApplied { url: HOME.into() });
+        m.on(Event::SiteShown);
+        m.on(Event::IdleExpired);
+        assert!(m.is_waiting(), "or the last visitor's page could stay");
+    }
+
     /// An address with a `#` only scrolls: no new page, so no `SiteShown`.
     #[test]
     fn the_site_stays_shown_over_a_reset_that_keeps_the_page() {
         let mut m = Machine::new(cfg_no_clear());
-        m.on(Event::ConfigApplied { url: HOME.into() });
+        let url = format!("{HOME}#/start");
+        m.on(Event::ConfigApplied { url });
         m.on(Event::SiteShown);
         m.on(Event::IdleExpired);
         assert!(!m.is_waiting());

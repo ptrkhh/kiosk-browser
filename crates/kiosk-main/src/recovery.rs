@@ -169,7 +169,11 @@ mod windows_impl {
                     super::RecoveryAction::OpenAgain => {
                         // The state machine knows what belongs on the screen, and whether a
                         // visitor's data must be deleted first.
-                        let _ = tx.try_send(AppEvent::PageDied);
+                        let _ = tx.try_send(if kind.0 == super::KIND_FRAME_RENDER_PROCESS_EXITED {
+                            AppEvent::FrameDied
+                        } else {
+                            AppEvent::PageDied
+                        });
                     }
                     super::RecoveryAction::ExitForRestart => {
                         // Give the logger thread time to write the entry above to disk; the

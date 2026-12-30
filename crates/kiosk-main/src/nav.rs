@@ -173,6 +173,7 @@ mod windows_impl {
             use webview2_com::Microsoft::Web::WebView2::Win32::{
                 ICoreWebView2, ICoreWebView2ContentLoadingEventArgs,
                 ICoreWebView2NavigationCompletedEventArgs,
+                ICoreWebView2NavigationCompletedEventArgs2,
                 ICoreWebView2NavigationStartingEventArgs, ICoreWebView2NewWindowRequestedEventArgs,
                 COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
                 COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
@@ -182,6 +183,8 @@ mod windows_impl {
                 ContentLoadingEventHandler, NavigationCompletedEventHandler,
                 NavigationStartingEventHandler, NewWindowRequestedEventHandler,
             };
+
+            use windows::core::Interface;
 
             let controller = platform_webview.controller();
             let webview2 = match controller.CoreWebView2() {
@@ -324,6 +327,15 @@ mod windows_impl {
                     };
 
                     if is_success.as_bool() {
+                        return Ok(());
+                    }
+                    // "Not found" and the like are no success for WebView2. The server's own page
+                    // is on the screen then, as in every browser; from 500 on the site is broken.
+                    let mut http = 0;
+                    if let Ok(args) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                        args.HttpStatusCode(&mut http)?;
+                    }
+                    if (400..500).contains(&http) {
                         return Ok(());
                     }
                     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;

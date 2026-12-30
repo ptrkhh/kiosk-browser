@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.http.SslError
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -303,7 +305,9 @@ class Site(
             WebView(context).apply { clearCache(true) }.destroy()
             CookieManager.getInstance().removeAllCookies {
                 CookieManager.getInstance().flush()
-                done()
+                // shortcut: this old web view does not say when the databases are gone, and right
+                // after a start it takes a moment. Longer if data is ever seen after it.
+                Handler(Looper.getMainLooper()).postDelayed(done, 2000)
             }
         }
     }
