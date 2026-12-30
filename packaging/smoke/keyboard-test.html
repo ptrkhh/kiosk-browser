@@ -10,6 +10,8 @@
 <input id="short" maxlength="4"><input id="fixed" value="fixed" readonly>
 <div id="component"></div>
 <dialog id="dialog"><input id="asked"></dialog>
+<div id="popover" popover style="inset:0;width:100vw;height:100vh"><input id="popped"></div>
+<div id="editable" contenteditable></div>
 <pre id="result">running</pre>
 <script>
   var failures = [];
@@ -94,6 +96,52 @@
     var hit = document.elementFromPoint(button.left + 5, button.top + 5);
     check('in a dialog the keys can be touched', hit && hit.getAttribute('aria-label') === 'q');
     $('dialog').close();
+    document.activeElement.blur();
+
+    $('popover').showPopover();
+    tap($('popped'), 'touch');
+    button = panel().querySelector('[aria-label="q"]').getBoundingClientRect();
+    hit = document.elementFromPoint(button.left + 5, button.top + 5);
+    check('in a popover the keys can be touched', hit && hit.getAttribute('aria-label') === 'q');
+    $('popover').hidePopover();
+    document.activeElement.blur();
+
+    // Many search boxes close at a press outside of them.
+    tap($('top'), 'touch');
+    var seen = [];
+    ['pointerdown', 'mousedown', 'touchstart', 'mouseup', 'click'].forEach(function (type) {
+      document.addEventListener(type, function () { seen.push(type); }, true);
+      panel().querySelector('[aria-label="q"]').dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
+    });
+    check('the page does not see presses on the keyboard: ' + seen, !seen.length);
+    document.activeElement.blur();
+
+    // Some pages filter a list at every "keyup".
+    var keys = [];
+    $('top').value = '';
+    ['keydown', 'keyup'].forEach(function (type) {
+      $('top').addEventListener(type, function (e) { keys.push(type + e.key + e.target.value); });
+    });
+    $('top').addEventListener('keydown', function (e) { if (e.key === 'x') e.preventDefault(); });
+    tap($('top'), 'touch');
+    key('a'); key('x'); key('backspace');
+    check('the page sees key presses: ' + keys,
+      keys.join() === 'keydowna,keyupaa,keydownxa,keyupxa,keydownBackspacea,keyupBackspace');
+
+    var inputs = 0;
+    $('editable').addEventListener('input', function () { inputs += 1; });
+    tap($('editable'), 'touch');
+    key('a'); key('b'); key('backspace');
+    check('an editable text sees every change once: ' + $('editable').textContent + inputs,
+      $('editable').textContent === 'a' && inputs === 3);
+
+    var style = document.head.appendChild(document.createElement('style'));
+    style.textContent = 'button{min-width:300px;text-transform:uppercase;text-align:left;float:left}';
+    tap($('top'), 'touch');
+    var q = panel().querySelector('[aria-label="q"]'), p = panel().querySelector('[aria-label="p"]');
+    check("the page's style does not change the keyboard", getComputedStyle(q).textTransform === 'none' &&
+      q.getBoundingClientRect().top === p.getBoundingClientRect().top && q.offsetWidth < 100);
+    style.remove();
     document.activeElement.blur();
   }
   function load(next) {
