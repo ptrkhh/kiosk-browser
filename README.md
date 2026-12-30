@@ -21,7 +21,8 @@ Tauri 2) and Android tablets (Rust + a small Kotlin app). Spec of record: [`docs
   gives a warning in the log.
 - **Between visitors** it goes back to the start page and deletes cookies, forms and logins. A
   screen saver can play until somebody touches the screen.
-- **Without a connection** it plays a video and opens the site again by itself.
+- **Without a connection**, or when the site gives an error or nothing within a minute, it plays a video
+  and opens the site again by itself.
 - **After a crash or a hang** it starts again by itself. If it keeps failing it shows a page with the
   error.
 - **Staff exit:** taps in a corner, then a PIN. Wrong PINs lock it for longer and longer, also after a

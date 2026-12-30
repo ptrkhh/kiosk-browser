@@ -18,8 +18,12 @@ before you put it in front of the public.
   deleting. A site that needs a login that stays: `clear_data_on_reset = false`.
 - **Your site may redirect** from `http://` to `https://` and to or from `www.`; until now the kiosk
   blocked that.
+- **It keeps going when nobody is there:** a site that never finishes loading (a camera picture, say) no
+  longer restarts the kiosk every 90 seconds. A server that does not answer, or on Ubuntu one that
+  answers with an error, brings the offline video instead of a black screen or an error page. Windows
+  now restarts the kiosk when the page hangs. A video that failed is tried again.
 - **The on-screen keyboard** works with more sites, such as search boxes that show suggestions.
-- **Ubuntu:** the site has sound.
+- **Ubuntu:** the site has sound, and the calendar of a date field closes when you touch elsewhere.
 - **Android:** use USB to lock a tablet. Google may refuse the way with a QR code, because it only
   allows apps it has approved.
 - **`kiosk.ini`:** a value can have a `#` in it, such as `Lobby #2`; for a comment put a space on both
