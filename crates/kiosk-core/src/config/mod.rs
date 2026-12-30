@@ -39,8 +39,8 @@ const RENAMED: &[(&str, &str)] = &[
     ),
 ];
 
-/// One `name = value` per line. `;` and `#` start a comment, and a `[heading]` has no meaning: it
-/// only groups lines for the reader. An empty value is the default.
+/// One `name = value` per line. `;` and `#` start a comment. A `[heading]` has no meaning: it only
+/// groups lines for the reader. An empty value is the default.
 pub fn parse(text: &str) -> Parsed {
     // The defaults also say which names there are, and what kind of value each has.
     let defaults = match serde_json::to_value(Settings::default()) {
@@ -63,7 +63,8 @@ pub fn parse(text: &str) -> Parsed {
         // Not quoted, as the PIN can be in it.
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             let line = format!("line {}", index + 1);
-            errors.push(FieldError::new(line, "is not `name = value`", ""));
+            let reason = "is not `name = value` (names have no spaces and `_`, not `-`)";
+            errors.push(FieldError::new(line, reason, ""));
             continue;
         }
         if let Some((_, reason)) = RENAMED.iter().find(|(old, _)| *old == name) {
@@ -86,6 +87,15 @@ pub fn parse(text: &str) -> Parsed {
             }
         };
         if text.is_empty() {
+            continue;
+        }
+        if name == "allowlist"
+            && line
+                .split_once(" ;")
+                .is_some_and(|(_, comment)| comment.trim_start().starts_with("http"))
+        {
+            let reason = "has an address after ` ;`, where a comment starts: use only a space";
+            errors.push(FieldError::new(name, reason, ""));
             continue;
         }
         let value = value_like(default, text).and_then(|value| {
@@ -135,19 +145,24 @@ fn value_like(default: &Value, text: &str) -> Result<Value, String> {
             Err(_) => Err("must be a whole number".into()),
         },
         Value::Array(_) => {
-            let items = text.split(|c: char| c == ',' || c.is_whitespace());
-            Ok(items.filter(|item| !item.is_empty()).collect())
+            let items = text.split(|c: char| matches!(c, ',' | ';') || c.is_whitespace());
+            let whole = |item: &str| match item.ends_with('/') {
+                true => format!("{item}*"), // nobody means the start page alone
+                false => item.to_string(),
+            };
+            Ok(items.filter(|i| !i.is_empty()).map(whole).collect())
         }
         _ => Ok(Value::from(text)),
     }
 }
 
-/// `;` and `#` only start a comment at the start or after a space. Inside a word they
-/// belong to the value: `https://app.example.com/#/kiosk`.
+/// `;` only starts a comment at the start or after a space, and `#` only if a space follows too:
+/// "Lobby #2" is a name.
 fn without_comment(line: &str) -> &str {
     let mut after_space = true;
     for (i, c) in line.char_indices() {
-        if after_space && matches!(c, ';' | '#') {
+        let before_space = line[i + c.len_utf8()..].starts_with([' ', '\t']);
+        if after_space && (c == ';' || c == '#' && before_space) {
             return line[..i].trim();
         }
         after_space = c.is_whitespace();
@@ -169,7 +184,7 @@ fn value_in(text: &str) -> Result<&str, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::schema::{GestureRegion, UrlDetail};
+    use super::schema::GestureRegion;
     use super::*;
 
     fn good(text: &str) -> Settings {
@@ -190,12 +205,46 @@ mod tests {
     }
 
     #[test]
+    fn the_allowlist_is_read_as_people_write_it() {
+        let both = ["https://a.test/*", "https://b.test/*"];
+        for list in [
+            "https://a.test/* https://b.test/*",
+            "https://a.test/*, https://b.test/*",
+            "https://a.test/*; https://b.test/*",
+            "https://a.test/;https://b.test/ ; the two servers",
+        ] {
+            let s = good(&format!("allowlist = {list}"));
+            assert_eq!(s.content.allowlist, both, "{list}");
+        }
+        let s = good("allowlist = https://a.test/* ; see https://wiki.test/kiosk");
+        assert_eq!(s.content.allowlist, ["https://a.test/*"]);
+        // The second one would be a comment, and missing without a word.
+        assert_eq!(
+            wrong("allowlist = https://a.test/* ; https://b.test/*"),
+            ["allowlist"]
+        );
+    }
+
+    #[test]
+    fn a_number_sign_belongs_to_the_value() {
+        let s = good("device_id = Lobby #2 ; near the door");
+        assert_eq!(s.device.device_id.as_deref(), Some("Lobby #2"));
+        assert_eq!(wrong("pin = #4291"), ["pin"]);
+        // With a space on both sides it was a comment in every version.
+        let s =
+            good("idle_reset_seconds = 60 # one minute\npin = 4291 # staff\nsite = # nothing\n");
+        assert_eq!(s.content.idle_reset_seconds, 60);
+        assert_eq!(s.input.pin.as_deref(), Some("4291"));
+        assert_eq!(s.device.site, "kiosk");
+    }
+
+    #[test]
     fn every_kind_of_value_is_read() {
         let s = good(
             "url = https://a.test/?device={device_id}\n\
              zoom = 1.5\nmonitor = 1\nclear_data_on_reset = no\nkeep_awake = Yes\ncamera = true\n\
              allowlist = https://a.test/*, https://b.test/* https://c.test/*\n\
-             exit_corner = bottom-right\nexit_taps=5\nlog_url_detail = full\nnightly_reload = 03:00\n\
+             exit_corner = bottom-right\nexit_taps=5\nnightly_reload = 03:00\n\
              device_id = 12\n",
         );
         assert_eq!(s.device.url, "https://a.test/?device={device_id}");
@@ -211,7 +260,6 @@ mod tests {
         );
         assert_eq!(s.input.exit_corner, GestureRegion::BottomRight);
         assert_eq!(s.input.exit_taps, 5);
-        assert_eq!(s.logging.url_detail, UrlDetail::Full);
         assert_eq!(s.maintenance.nightly_reload.as_deref(), Some("03:00"));
     }
 

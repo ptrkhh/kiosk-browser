@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use driver::{Driver, EffectSink};
 use effect::PageTarget;
 use kiosk_core::app::state::{Effect, Event as AppEvent, Machine};
+use kiosk_core::identity::url_encode;
 use kiosk_core::logging::auth::{ServiceAccount, KEY_FILE};
 use kiosk_core::logging::time::TrustedClock;
 use kiosk_core::net::prober::Prober;
@@ -124,55 +125,6 @@ fn video_url(config_dir: &Path, video: &str) -> String {
 #[tauri::command]
 fn wake(tx: tauri::State<mpsc::Sender<AppEvent>>) {
     let _ = tx.try_send(AppEvent::Touched);
-}
-
-/// Minimal query-string percent-encoding (P1-F1 Task 2: `safe.html`'s `?device=&err=`
-/// params). No dependency pulls in a full `url`/`urlencoding` crate for two values —
-/// unreserved chars (RFC 3986: alnum, `-`, `_`, `.`, `~`) pass through, everything else
-/// (including `&`, `=`, `?`, newlines from a multi-line panic message) is `%XX`-encoded,
-/// so the receiving page's `URLSearchParams` decodes it back exactly.
-fn url_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod url_encode_tests {
-    use super::url_encode;
-
-    #[test]
-    fn unreserved_chars_pass_through() {
-        assert_eq!(url_encode("device-01_A.B~C"), "device-01_A.B~C");
-    }
-
-    #[test]
-    fn reserved_and_control_chars_are_percent_encoded() {
-        assert_eq!(url_encode("a b&c=d\n"), "a%20b%26c%3Dd%0A");
-    }
-
-    /// The 500-char cap the `--safe` path puts on `crash-panic.txt` before encoding
-    /// before building its diagnostic URL. Guards the two ways that cap could break `safe.html`:
-    /// a cut landing mid-UTF-8 (byte slicing would panic / emit an undecodable
-    /// %-sequence — `.chars()` cannot), and unbounded 3x encode expansion.
-    #[test]
-    fn capped_error_text_stays_valid_utf8_and_bounded() {
-        let huge: String = "パニック💥".repeat(10_000);
-        let capped: String = huge.chars().take(500).collect();
-        assert_eq!(capped.chars().count(), 500);
-        // 3 bytes/char worst case, x3 for percent-encoding: comfortably under any
-        // browser URL limit, which is the whole point of the cap.
-        assert!(url_encode(&capped).len() <= 500 * 4 * 3);
-        // Round-trips: every escape is a well-formed %XX of the original bytes.
-        assert_eq!(url_encode(&capped).matches('%').count(), capped.len());
-    }
 }
 
 #[cfg(test)]
@@ -433,6 +385,9 @@ fn install_panic_hook(telem: telemetry::Telemetry, data_dir: PathBuf) {
 /// late clear is better than none.
 const SPLASH_WAIT: Duration = Duration::from_secs(2);
 
+/// How long the browser may take to delete the visitor's data, also on a slow disk.
+const CLEAR_WITHIN: Duration = Duration::from_secs(60);
+
 /// Drives the FSM's effects into the live webview (spec §Architecture actor-spine).
 /// The `Effect` → page decision itself is `effect::page_for` (pure, host-tested); this
 /// only carries out what it decides.
@@ -495,8 +450,21 @@ impl EffectSink for TauriSink {
                 let mut splash = self.splash_on_screen.clone();
                 let (tx, telem) = (self.tx.clone(), self.telem.clone());
                 tokio::spawn(async move {
-                    let _ = tokio::time::timeout(SPLASH_WAIT, splash.wait_for(|on| *on)).await;
-                    clear::clear(&window, tx, telem);
+                    let wait = tokio::time::timeout(SPLASH_WAIT, splash.wait_for(|on| *on));
+                    if wait.await.is_err() {
+                        telem.nav_error("clear_profile: the old page was still open");
+                    }
+                    let (done, mut cleared) = mpsc::channel(1);
+                    clear::clear(&window, done, telem.clone());
+                    match tokio::time::timeout(CLEAR_WITHIN, cleared.recv()).await {
+                        Ok(Some(event)) => _ = tx.send(event).await,
+                        // The screen would stay black forever. A new process deletes it first.
+                        _ => {
+                            telem.nav_error("clear_profile: the browser gives no answer");
+                            tokio::time::sleep(Duration::from_millis(500)).await; // for the log
+                            selfwatch::end_process(recovery::EXIT_ENGINE_DIED);
+                        }
+                    }
                 });
             }
             other => {
@@ -824,14 +792,7 @@ async fn main() {
                 let guard_policy = nav_policy_setup.clone();
                 let guard_telem = telem_setup.clone();
                 builder = builder.on_navigation(move |url| {
-                    let decision = scheme_guard::navigation_block_reason(
-                        url.as_str(),
-                        guard_policy.scheme_allowlist(),
-                    )
-                    .or_else(|| {
-                        nav::should_block(&guard_policy, url.as_str(), nav::ENFORCE_ALL_FRAMES)
-                    });
-                    match decision {
+                    match nav::should_block(&guard_policy, url.as_str(), nav::ENFORCE_ALL_FRAMES) {
                         Some(reason) => {
                             guard_telem.nav_blocked(reason.as_str(), url.as_str());
                             false
@@ -933,12 +894,7 @@ async fn main() {
             );
             shortcuts::install(&window, app.handle().clone(), exit_gesture_setup.clone());
             gesture::install(&window, app.handle().clone(), exit_gesture_setup.clone());
-            recovery::install(
-                &window,
-                tx_setup.clone(),
-                telem_setup.clone(),
-                nav_policy_setup.clone(),
-            );
+            recovery::install(&window, tx_setup.clone(), telem_setup.clone());
 
             // focus.lost (spec §7): best-effort, not a security boundary — a kiosk
             // that gets alt-tabbed away logs it (spec taxonomy `focus.lost`, WARNING)

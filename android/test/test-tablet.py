@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Sets up a simulated tablet with setup-usb.sh and uses it the way visitors and staff do.
+"""Sets up a simulated tablet with setup-usb.sh or .ps1 and uses it the way visitors and staff do.
 
-Needs adb and one started, empty emulator without a Google account and with `adb root`.
+Needs adb, pwsh and one started, empty emulator without a Google account and with `adb root`.
 """
 import argparse
 import http.server
@@ -19,10 +19,10 @@ APP = "io.github.ptrkhh.kiosk"
 DOOR = f"content://{APP}.setup"
 SITE, OTHER = 8099, 8098
 
-# Green, so that a screenshot shows whether it is there. It tells the server what the last visitor
+# Green, so that a screenshot shows whether it is there. The bottom has no colour of its own. It tells the server what the last visitor
 # left behind, and then leaves everything a page can leave behind.
 PAGE = """<!doctype html><meta name="viewport" content="width=device-width">
-<style>body{margin:0;background:#00a000;height:100vh} a,input{position:absolute;left:30%;width:40%;font-size:24px}</style>
+<style>body{margin:0;background:linear-gradient(#00a000 85%,transparent 0);height:100vh} a,input{position:absolute;left:30%;width:40%;font-size:24px}</style>
 <input id="field" style="top:20%">
 <a id="link" style="top:50%" href="http://localhost:OTHER/link">other site</a>
 <a style="top:60%" href="/file.zip" download>file</a>
@@ -37,10 +37,12 @@ const db = () => new Promise((ok) => { const r = indexedDB.open('d'); r.onupgrad
   const found = [document.cookie && 'cookie', localStorage.k && 'local', kept && 'database',
     window.caches && (await caches.keys()).length && 'cache',
     navigator.serviceWorker && (await navigator.serviceWorker.getRegistrations()).length && 'worker'];
+  if (matchMedia('(prefers-color-scheme: dark)').matches) await tell('/dark');
   await tell('/found?' + found.filter(Boolean).join(','));
   document.cookie = 'k=1;max-age=99999'; localStorage.k = 1;
   d.transaction('s', 'readwrite').objectStore('s').put(1, 'k');
-  if (window.caches) await (await caches.open('c')).put('/x', new Response('x'));
+  // Killed while it wrote, the old web view of Android 10 cannot write this entry again.
+  if (window.caches) await (await caches.open('c')).put('/x', new Response('x')).catch(() => {});
   if (navigator.serviceWorker) await navigator.serviceWorker.register('/worker.js').catch(() => tell('/no-worker'));
   await tell('/cached.js');
   await tell('/stored');
@@ -172,15 +174,25 @@ class Tablet:
     def state(self):
         return shell(f"content call --uri {DOOR} --method state")
 
-    def ready(self, name):
-        """The site is on the screen. With the weak lock Android asks first."""
-        if "Not Responding" in shell("dumpsys window windows", check=False):
-            self.press("Wait", 1)  # the emulator is slow, not the kiosk
-        if not self.full and "locked=true" not in self.state():
-            self.press("Got it", 1)  # Android 16 explains the full screen when the keyboard is gone
+    def locked(self):
+        """With the weak lock Android asks first, on a slow tablet a minute late."""
+        if "locked=true" in self.state():
+            return True
+        if not self.full:
             for x, y in ((0.592, 0.954), (0.626, 0.872)):  # "Got it" on Android 14 and up, and on 10
                 self.touch(x, y)
-        return self.shows_site(name)
+        return False
+
+    def ready(self, name):
+        """The site is on the screen."""
+        if "Not Responding" in shell("dumpsys window windows", check=False):
+            self.press("Wait", 1)  # the emulator is slow, not the kiosk
+        self.locked()
+        if self.shows_site(name):
+            return True
+        if not self.full:
+            self.press("Got it", 1)  # Android explains the full screen, once
+        return False
 
     def type(self):
         """The "g" on the tablet's own keyboard."""
@@ -238,9 +250,9 @@ def only_the_apk(tablet, args):
         shell(f"input text {line}; input keyevent ENTER")
     tablet.pixel(0.1, 0.35, "3-typed")
     opens(tablet, "after Start", lambda: expect("Start", tablet.press("Start")), "4-start")
-    wait("the screen is pinned", lambda: "locked=true" in tablet.state(), 60)
+    wait("the screen is pinned", tablet.locked, 120)
     opens(tablet, "after the app is killed", lambda: shell(f"kill -9 $(pidof {APP})"), "5-killed")
-    wait("the screen is pinned again", lambda: "locked=true" in tablet.state(), 60)
+    wait("the screen is pinned again", tablet.locked, 120)
     tablet.ask_for_pin()
     tablet.enter_pin()
     shell("input keyevent HOME")
@@ -255,7 +267,10 @@ def use(tablet, args):
         f"url = http://localhost:{SITE}/\ndevice_id = simulated\npin = 1234\nexit_taps = 3\n"
         f"idle_reset_seconds = {idle}\nscreensaver_seconds = {saver}\n"
         f"connectivity_check_url = http://localhost:{SITE}/check\n")
-    set_up = lambda: print(subprocess.run([HERE.parent / "setup/setup-usb.sh", args.apk, settings], check=True,
+    # The Windows script on every other Android version: that way each script sees both locks.
+    windows = int(shell("getprop ro.build.version.sdk")) % 2 == 0
+    script = ["pwsh", "-File", HERE.parent / "setup/setup-usb.ps1"] if windows else [HERE.parent / "setup/setup-usb.sh"]
+    set_up = lambda: print(subprocess.run([*script, args.apk, settings], check=True,
                                           capture_output=True, text=True, timeout=300).stdout[-600:], flush=True)
     full = args.lock == "full"
     if not full:
@@ -265,8 +280,10 @@ def use(tablet, args):
     (settings / "kiosk-offline.mp4").write_text("no video")  # the app's own one plays instead
     found = opens(tablet, "after the USB set-up", set_up, "1-start")
     expect("a new kiosk has no data", found == "/found?")
+    expect("a page without a background is white", min(tablet.pixel(0.1, 0.95)) > 200)
+    expect("a site with a light and a dark design is light", "/dark" not in hits)
     expect(f"the lock is {args.lock}", f"lock={args.lock}" in tablet.state())
-    wait("the tablet is locked", lambda: "locked=true" in tablet.state(), 60)
+    wait("the tablet is locked", tablet.locked, 120)
 
     for key in ("HOME", "APP_SWITCH", "BACK"):
         shell(f"input keyevent {key}")
@@ -279,6 +296,8 @@ def use(tablet, args):
     time.sleep(3)
     expect("no other app comes up", APP in tablet.front())
 
+    # The web view Android 10 came with cannot do better; see "Known limitations".
+    clean = ("/found?", "/found?cache") if shell("getprop ro.build.version.sdk") == "29" else ("/found?",)
     wait("a box from the page does not stay", lambda: "/no-box" in hits, 10)
     before = len(hits)
     tablet.touch(0.4, 0.52)
@@ -295,10 +314,11 @@ def use(tablet, args):
     wait("typing works", lambda: "/typed?hi" in hits, 10)
     tablet.pixel(0.1, 0.35, "4-keyboard")
 
-    found = opens(tablet, "after the app is killed", lambda: shell(f"kill -9 $(pidof {APP})"), "5-killed")
-    expect(f"without an idle reset the data stays: {found}", "local,database" in found)  # Android saves cookies only every 30 s
-    wait("it is locked again", lambda: "locked=true" in tablet.state(), 60)
-    opens(tablet, "after the page crashes", lambda: shell("pkill -9 -f sandboxed_process"), "6-crashed")
+    found = opens(tablet, "after the page crashes", lambda: shell("pkill -9 -f sandboxed_process"), "5-crashed")
+    expect(f"for the same visitor the data stays: {found}", "local,database" in found)  # Android saves cookies only every 30 s
+    found = opens(tablet, "after the app is killed", lambda: shell(f"kill -9 $(pidof {APP})"), "6-killed")
+    expect(f"a new start deletes the data: {found}", found in clean)
+    wait("it is locked again", tablet.locked, 120)
 
     def hang():
         time.sleep(60)  # after two crashes in a minute the offline video plays for a while
@@ -321,8 +341,6 @@ def use(tablet, args):
     before = len(hits)
     wait("after 15 s without a touch the site opens again", lambda: "/stored" in hits[before:], 40)
     found = next(hit for hit in hits[before:] if hit.startswith("/found"))
-    # The web view Android 10 came with cannot do better; see "Known limitations".
-    clean = ("/found?", "/found?cache") if shell("getprop ro.build.version.sdk") == "29" else ("/found?",)
     expect(f"and nothing is left of the last visitor: {found}", found in clean)
     expect("not even a kept file", hits.count("/cached.js") == cached + 1)
     wait("after 30 s the screen saver plays", lambda: not tablet.shows_site("11-screensaver"), 40)
@@ -350,6 +368,7 @@ def use(tablet, args):
         wait("when the tablet sleeps, the site opens again at once", lambda: "/stored" in hits[before:], 10)
         found = next(hit for hit in hits[before:] if hit.startswith("/found"))
         expect(f"without the last visitor's data: {found}", found in clean)
+        time.sleep(75)  # nothing is on a dark screen, and after 60 seconds the kiosk gives up on a site
         shell("input keyevent WAKEUP")
         wait("and it is there when the tablet wakes up", lambda: tablet.shows_site("12-awake"), 20)
 
@@ -375,7 +394,7 @@ def use(tablet, args):
         started()
         connect()
     opens(tablet, "after a restart of the tablet", restart, "16-restart", 200)
-    wait("it is locked again", lambda: "locked=true" in tablet.state(), 90)
+    wait("it is locked again", tablet.locked, 120)
 
     tablet.ask_for_pin()
     expect("three taps in the corner ask for the PIN", all(tablet.press(key) for key in ("4", "3", "2", "1")))

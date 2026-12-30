@@ -142,6 +142,24 @@ pub fn install(
         },
     ));
 
+    // tao 0.35 keeps a press outside the calendar of a date field from it, so it never closed
+    // without a real keyboard. Fixed in tao 0.37.
+    gtk_window.connect_event(crate::gesture::observe(|event: &gtk::gdk::Event| {
+        use gtk::gdk::EventType::{ButtonPress, TouchBegin};
+        use gtk::prelude::{Cast, PopoverExt};
+        if !matches!(event.event_type(), ButtonPress | TouchBegin) {
+            return;
+        }
+        let Some(open) = gtk::grab_get_current().and_then(|w| w.downcast::<gtk::Popover>().ok())
+        else {
+            return;
+        };
+        let pressed = gtk::event_widget(&mut event.clone());
+        if !pressed.is_some_and(|widget| widget.is_ancestor(&open)) {
+            open.popdown();
+        }
+    }));
+
     gtk_window.connect_key_release_event(crate::gesture::observe(|_event: &gtk::gdk::EventKey| {
         crate::input::note_activity();
     }));

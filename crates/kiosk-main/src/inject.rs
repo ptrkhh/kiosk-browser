@@ -52,7 +52,8 @@ pub fn build_injection(
     );
 
     script.push_str(
-        "Object.defineProperty(window,\"print\",{value:()=>{},writable:false,configurable:false});\n",
+        "Object.defineProperty(window,\"print\",{value:()=>{},writable:false,configurable:false});\n\
+         ['showOpenFilePicker','showSaveFilePicker','showDirectoryPicker'].forEach(function(n){delete window[n]});\n",
     );
 
     if cursor_autohide_seconds > 0 {

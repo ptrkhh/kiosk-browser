@@ -34,7 +34,7 @@ class OpenActivity : Activity() {
     }
 }
 
-/** The full lock. On Android 10 and 11 it also gets the settings from the QR code. */
+/** The full lock. It also gets the settings from a QR code if Android does not ask [ProvisioningActivity]. */
 class AdminReceiver : DeviceAdminReceiver() {
     override fun onProfileProvisioningComplete(context: Context, intent: Intent) {
         Settings.save(context, extras(intent))
@@ -43,7 +43,7 @@ class AdminReceiver : DeviceAdminReceiver() {
     }
 }
 
-/** The questions of Android 12 and newer during the set-up with a QR code. */
+/** Android's questions during the set-up with a QR code. */
 class ProvisioningActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)

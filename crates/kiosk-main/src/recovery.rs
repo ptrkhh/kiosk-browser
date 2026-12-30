@@ -5,10 +5,10 @@
 //!
 //! `ProcessFailed`'s `COREWEBVIEW2_PROCESS_FAILED_KIND` (webview2-com-sys 0.38.2
 //! bindings.rs:702-722) has ten values, and Microsoft's "Handle process-related events"
-//! guide splits them into the four cases of [`RecoveryAction`]: a hung renderer (still
-//! alive, `Reload()` is enough), a dead page or frame renderer (navigate home), a dead
-//! browser process (every control is closed, only a new app process helps), and the
-//! GPU/utility/other helpers, which WebView2 restarts by itself.
+//! guide splits them into the cases of [`RecoveryAction`]: a dead page or frame renderer (open
+//! the page again), a dead browser process (every control is closed, only a new app process
+//! helps), and the GPU/utility/other helpers, which WebView2 restarts by itself. A hung
+//! renderer is only logged: `Reload()` leaves the screen frozen, and `selfwatch` ends the app.
 //!
 //! **Recreate-vs-reload-fallback, and why this took the fallback (concern, see
 //! the implementation note):** the brief's preferred shape is "recreate/reload the
@@ -23,35 +23,30 @@
 //! process for the next navigation on the *same* `ICoreWebView2`/controller/window
 //! (the crashed process, not the controller, is what's gone) — so navigating home
 //! IS the practical recreate for this failure class, without reaching for a riskier
-//! full-object rebuild. `Reload()` for the hang case is the brief's own instruction,
-//! not a fallback.
+//! full-object rebuild.
 
 use kiosk_core::app::state::Event as AppEvent;
 use tokio::sync::mpsc;
 
-use crate::nav_policy::SharedNavPolicy;
 use crate::telemetry::Telemetry;
 
 /// What [`recovery_action`] decided to do about a `ProcessFailed` event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub enum RecoveryAction {
-    /// The renderer process is still alive but wedged: reload the current page on
-    /// the existing `ICoreWebView2`.
-    Reload,
-    /// The renderer process is gone: navigate back to `home` (see module doc on
-    /// why this stands in for "recreate the webview").
-    NavigateHome,
+    /// The renderer process is gone: tell the state machine, which opens the site or a video
+    /// again (see module doc on why this stands in for "recreate the webview").
+    OpenAgain,
     /// The browser process is gone and took the control with it: exit, so the launcher
-    /// starts a new app. The self-check cannot see this, the UI thread still answers.
+    /// starts a new app at once.
     ExitForRestart,
-    /// WebView2 replaces the process itself; navigating would only lose the user's place.
+    /// WebView2 replaces the process itself, and navigating would only lose the user's place; or
+    /// the page hangs, which the self-check (`selfwatch`) finds without this event.
     Nothing,
 }
 
 /// Any code the launcher restarts on. Never 86, which means "staff exit".
-#[cfg_attr(not(windows), allow(dead_code))]
-const EXIT_ENGINE_DIED: i32 = 1;
+pub const EXIT_ENGINE_DIED: i32 = 1;
 
 // Raw `COREWEBVIEW2_PROCESS_FAILED_KIND` values (webview2-com-sys 0.38.2
 // bindings.rs:702-722), pinned here (not imported from `windows`) so
@@ -83,14 +78,14 @@ const KIND_UNKNOWN_PROCESS_EXITED: i32 = 9;
 pub fn recovery_action(raw_kind: i32) -> RecoveryAction {
     match raw_kind {
         KIND_BROWSER_PROCESS_EXITED => RecoveryAction::ExitForRestart,
-        KIND_RENDER_PROCESS_UNRESPONSIVE => RecoveryAction::Reload,
-        KIND_UTILITY_PROCESS_EXITED
+        KIND_RENDER_PROCESS_UNRESPONSIVE
+        | KIND_UTILITY_PROCESS_EXITED
         | KIND_SANDBOX_HELPER_PROCESS_EXITED
         | KIND_GPU_PROCESS_EXITED
         | KIND_PPAPI_PLUGIN_PROCESS_EXITED
         | KIND_PPAPI_BROKER_PROCESS_EXITED
         | KIND_UNKNOWN_PROCESS_EXITED => RecoveryAction::Nothing,
-        _ => RecoveryAction::NavigateHome,
+        _ => RecoveryAction::OpenAgain,
     }
 }
 
@@ -129,23 +124,13 @@ fn termination_label(reason: webkit2gtk::WebProcessTerminationReason) -> &'stati
 }
 
 #[cfg(windows)]
-pub fn install(
-    window: &tauri::WebviewWindow,
-    tx: mpsc::Sender<AppEvent>,
-    telem: Telemetry,
-    nav_policy: SharedNavPolicy,
-) {
-    windows_impl::install(window, tx, telem, nav_policy);
+pub fn install(window: &tauri::WebviewWindow, tx: mpsc::Sender<AppEvent>, telem: Telemetry) {
+    windows_impl::install(window, tx, telem);
 }
 
 #[cfg(not(windows))]
-pub fn install(
-    window: &tauri::WebviewWindow,
-    tx: mpsc::Sender<AppEvent>,
-    telem: Telemetry,
-    nav_policy: SharedNavPolicy,
-) {
-    linux_impl::install(window, tx, telem, nav_policy);
+pub fn install(window: &tauri::WebviewWindow, tx: mpsc::Sender<AppEvent>, telem: Telemetry) {
+    linux_impl::install(window, tx, telem);
 }
 
 #[cfg(windows)]
@@ -155,15 +140,9 @@ mod windows_impl {
     use kiosk_core::app::state::Event as AppEvent;
     use tokio::sync::mpsc;
 
-    use crate::nav_policy::SharedNavPolicy;
     use crate::telemetry::Telemetry;
 
-    pub fn install(
-        window: &tauri::WebviewWindow,
-        tx: mpsc::Sender<AppEvent>,
-        telem: Telemetry,
-        nav_policy: SharedNavPolicy,
-    ) {
+    pub fn install(window: &tauri::WebviewWindow, tx: mpsc::Sender<AppEvent>, telem: Telemetry) {
         let result = window.with_webview(move |platform_webview| unsafe {
             use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ProcessFailedEventArgs;
             use webview2_com::ProcessFailedEventHandler;
@@ -179,7 +158,6 @@ mod windows_impl {
                 }
             };
 
-            let webview2_failed = webview2.clone();
             let handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args: Option<ICoreWebView2ProcessFailedEventArgs>| -> windows::core::Result<()> {
                 let Some(args) = args else { return Ok(()) };
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
@@ -188,24 +166,9 @@ mod windows_impl {
                 telem.webview_crash(super::kind_label(kind.0));
 
                 match super::recovery_action(kind.0) {
-                    super::RecoveryAction::Reload => {
-                        if let Err(e) = webview2_failed.Reload() {
-                            eprintln!("recovery: Reload() after RenderProcessUnresponsive failed: {e}");
-                        }
-                    }
-                    super::RecoveryAction::NavigateHome => {
-                        // Read the LIVE home at crash time (not a boot snapshot): an
-                        // operator config push after boot re-stores this policy, so a
-                        // later crash recovers to the CURRENT home.
-                        // ponytail: no backoff/circuit-breaker — a renderer that crashes
-                        // right after loading loops ProcessFailed->Navigate. Self-paced by
-                        // the crash cycle (no CPU spin) and webview_crash is rate-capped,
-                        // so no flood; add a crash-count circuit-breaker if that loop ever
-                        // shows up in practice.
-                        let home = nav_policy.home().to_string();
-                        if let Err(e) = webview2_failed.Navigate(&windows::core::HSTRING::from(&home)) {
-                            eprintln!("recovery: Navigate(home) after ProcessFailed failed: {e}");
-                        }
+                    super::RecoveryAction::OpenAgain => {
+                        // The state machine knows what belongs on the screen, and whether a
+                        // visitor's data must be deleted first.
                         let _ = tx.try_send(AppEvent::PageDied);
                     }
                     super::RecoveryAction::ExitForRestart => {
@@ -242,34 +205,15 @@ mod linux_impl {
     use kiosk_core::app::state::Event as AppEvent;
     use tokio::sync::mpsc;
 
-    use crate::nav_policy::SharedNavPolicy;
     use crate::telemetry::Telemetry;
 
     /// All three WebKit termination reasons mean the web process is gone, so all three
-    /// take `NavigateHome`. There is no `Reload` branch: Windows reserves it for
-    /// `RENDER_PROCESS_UNRESPONSIVE`, which has no WebKitGTK analogue (hang detection on
-    /// Linux is the JS ping, P2-C C17).
-    pub fn install(
-        window: &tauri::WebviewWindow,
-        tx: mpsc::Sender<AppEvent>,
-        telem: Telemetry,
-        nav_policy: SharedNavPolicy,
-    ) {
-        let window_handle = window.clone();
+    /// take `OpenAgain`.
+    pub fn install(window: &tauri::WebviewWindow, tx: mpsc::Sender<AppEvent>, telem: Telemetry) {
         let result = window.with_webview(move |platform_webview| {
             let webview = platform_webview.inner();
             webview.connect_web_process_terminated(move |_wv, reason| {
-                let label = super::termination_label(reason);
-                telem.webview_crash(label);
-                let home = nav_policy.home().to_string();
-                match tauri::Url::parse(&home) {
-                    Ok(url) => {
-                        if let Err(e) = window_handle.navigate(url) {
-                            eprintln!("recovery: navigate home failed after {label}: {e}");
-                        }
-                    }
-                    Err(e) => eprintln!("recovery: home URL unparseable ({home}): {e}"),
-                }
+                telem.webview_crash(super::termination_label(reason));
                 let _ = tx.try_send(AppEvent::PageDied);
             });
         });
@@ -284,20 +228,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn render_process_unresponsive_reloads_in_place() {
-        assert_eq!(recovery_action(2), RecoveryAction::Reload);
+    fn render_process_unresponsive_is_left_to_the_self_check() {
+        assert_eq!(recovery_action(2), RecoveryAction::Nothing);
         assert_eq!(kind_label(2), "render_process_unresponsive");
     }
 
     #[test]
-    fn render_process_exited_navigates_home() {
-        assert_eq!(recovery_action(1), RecoveryAction::NavigateHome);
+    fn render_process_exited_opens_again() {
+        assert_eq!(recovery_action(1), RecoveryAction::OpenAgain);
         assert_eq!(kind_label(1), "render_process_exited");
     }
 
     #[test]
-    fn frame_render_process_exited_navigates_home() {
-        assert_eq!(recovery_action(3), RecoveryAction::NavigateHome);
+    fn frame_render_process_exited_opens_again() {
+        assert_eq!(recovery_action(3), RecoveryAction::OpenAgain);
         assert_eq!(kind_label(3), "frame_render_process_exited");
     }
 
@@ -318,7 +262,7 @@ mod tests {
 
     #[test]
     fn an_unrecognized_future_kind_defaults_to_navigate_home_not_a_panic() {
-        assert_eq!(recovery_action(99), RecoveryAction::NavigateHome);
+        assert_eq!(recovery_action(99), RecoveryAction::OpenAgain);
         assert_eq!(kind_label(99), "unrecognized");
     }
 

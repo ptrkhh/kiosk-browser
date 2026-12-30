@@ -131,6 +131,12 @@ jobs:
           android/test/start-emulator.sh ${{ matrix.api }}
           PATH="$ANDROID_HOME/platform-tools:$PATH" \
             android/test/test-tablet.py --apk kiosk-android.apk --lock ${{ matrix.lock }} --screens screens
+      - name: Set it up again with the QR code
+        if: matrix.lock == 'apk' # the shortest of the three
+        run: |
+          (sudo apt-get update && sudo apt-get install -y zbar-tools) >/dev/null
+          PATH="$ANDROID_HOME/platform-tools:$PATH" \
+            android/test/test-qr.py --apk kiosk-android.apk --screens screens
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -151,6 +157,9 @@ jobs:
       # The only place the Windows-only tests run.
       - name: Test on Windows
         run: cargo test --workspace --no-fail-fast
+      - name: Test the USB set-up script for tablets
+        shell: powershell # 5.1, which every Windows has
+        run: android/test/test-setup-usb.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: kiosk-windows-${{ github.sha }}

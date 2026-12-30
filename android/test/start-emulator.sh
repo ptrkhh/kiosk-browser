@@ -14,7 +14,10 @@ for try in 1 2 3; do
   sleep 20
 done
 echo no | "$tools/avdmanager" create avd --force --name tablet --package "$image" --device "Nexus 10"
-echo "hw.keyboard=no" >> "$ANDROID_AVD_HOME/tablet.avd/config.ini"
+config="$ANDROID_AVD_HOME/tablet.avd/config.ini"
+# The processor draws every pixel. With the 2560x1600 of a Nexus 10 Android's own System UI hangs.
+sed -i '/^hw\.lcd\./d; /^skin\./d; /^hw\.keyboard=/d' "$config"
+printf '%s\n' hw.keyboard=no hw.lcd.width=1280 hw.lcd.height=800 hw.lcd.density=160 >> "$config"
 nohup "$ANDROID_HOME/emulator/emulator" -avd tablet -no-window -no-audio -no-boot-anim -no-snapshot \
   -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
 timeout 120 "$ANDROID_HOME/platform-tools/adb" wait-for-device

@@ -10,6 +10,8 @@
 <input id="short" maxlength="4"><input id="fixed" value="fixed" readonly>
 <div id="component"></div>
 <dialog id="dialog"><input id="asked"></dialog>
+<div id="popover" popover style="inset:0;width:100vw;height:100vh"><input id="popped"></div>
+<div id="editable" contenteditable></div>
 <pre id="result">running</pre>
 <script>
   var failures = [];
@@ -95,6 +97,60 @@
     check('in a dialog the keys can be touched', hit && hit.getAttribute('aria-label') === 'q');
     $('dialog').close();
     document.activeElement.blur();
+
+    $('popover').showPopover();
+    tap($('popped'), 'touch');
+    button = panel().querySelector('[aria-label="q"]').getBoundingClientRect();
+    hit = document.elementFromPoint(button.left + 5, button.top + 5);
+    check('in a popover the keys can be touched', hit && hit.getAttribute('aria-label') === 'q');
+    $('popover').hidePopover();
+    document.activeElement.blur();
+
+    // Many search boxes close at a press outside of them.
+    tap($('top'), 'touch');
+    var seen = [];
+    ['pointerdown', 'mousedown', 'touchstart', 'mouseup', 'click'].forEach(function (type) {
+      document.addEventListener(type, function () { seen.push(type); }, true);
+      panel().querySelector('[aria-label="q"]').dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
+    });
+    check('the page does not see presses on the keyboard: ' + seen, !seen.length);
+    document.activeElement.blur();
+
+    // Some pages filter a list at every "keyup".
+    var keys = [];
+    $('top').value = '';
+    ['keydown', 'keyup'].forEach(function (type) {
+      $('top').addEventListener(type, function (e) { keys.push(type + e.key + e.target.value); });
+    });
+    $('top').addEventListener('keydown', function (e) { if (e.key === 'x') e.preventDefault(); });
+    tap($('top'), 'touch');
+    key('a'); key('x'); key('backspace');
+    check('the page sees key presses: ' + keys,
+      keys.join() === 'keydowna,keyupaa,keydownxa,keyupxa,keydownBackspacea,keyupBackspace');
+
+    // Many number fields only let these key codes through.
+    $('short').value = '';
+    $('short').onkeydown = function (e) { return e.keyCode >= 48 && e.keyCode <= 57; };
+    tap($('short'), 'touch');
+    key('a'); key('symbols'); key('1'); key('2');
+    check('a field for numbers only: ' + $('short').value, $('short').value === '12');
+    document.activeElement.blur();
+
+    var inputs = 0;
+    $('editable').addEventListener('input', function () { inputs += 1; });
+    tap($('editable'), 'touch');
+    key('a'); key('b'); key('backspace');
+    check('an editable text sees every change once: ' + $('editable').textContent + inputs,
+      $('editable').textContent === 'a' && inputs === 3);
+
+    var style = document.head.appendChild(document.createElement('style'));
+    style.textContent = 'button{min-width:300px;text-transform:uppercase;text-align:left;float:left}';
+    tap($('top'), 'touch');
+    var q = panel().querySelector('[aria-label="q"]'), p = panel().querySelector('[aria-label="p"]');
+    check("the page's style does not change the keyboard", getComputedStyle(q).textTransform === 'none' &&
+      q.getBoundingClientRect().top === p.getBoundingClientRect().top && q.offsetWidth < 100);
+    style.remove();
+    document.activeElement.blur();
   }
   function load(next) {
     var script = document.createElement('script');
@@ -109,6 +165,20 @@
     touchOnly = false;
     tap($('top'), 'mouse');
     check('always: a mouse click opens it', panel());
-    $('result').textContent = failures.length ? 'FAIL\n' + failures.join('\n') : 'PASS';
+    // A list of suggestions, for example.
+    $('popover').showPopover();
+    setTimeout(function () {
+      var button = panel().querySelector('[aria-label="q"]').getBoundingClientRect();
+      var hit = document.elementFromPoint(button.left + 5, button.top + 5);
+      check('a popover that opens later does not cover the keys', hit && hit.getAttribute('aria-label') === 'q');
+      // On a small screen some keys can be outside of it.
+      var raised = 0;
+      panel().addEventListener('beforetoggle', function () { raised += 1; });
+      panel().style.transform = 'translateX(-50%)';
+      setTimeout(function () {
+        check('keys outside the screen do not make it flicker: ' + raised, !raised);
+        $('result').textContent = failures.length ? 'FAIL\n' + failures.join('\n') : 'PASS';
+      }, 700);
+    }, 1000);
   });
 </script>

@@ -6,7 +6,7 @@ Standards-Version: 4.6.2
 
 Package: kiosk
 Architecture: amd64
-Depends: ${shlibs:Depends}, adduser, seatd, cage, xwayland, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav
+Depends: ${shlibs:Depends}, adduser, seatd, cage, xwayland, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, gstreamer1.0-libav, gstreamer1.0-alsa, alsa-utils
 Conflicts: swayidle, xautolock, xscreensaver, light-locker, gnome-screensaver, xfce4-power-manager
 Description: locked-down kiosk browser
  A locked-down kiosk browser for one web site, with a watchdog.

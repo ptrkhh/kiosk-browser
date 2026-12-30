@@ -29,6 +29,16 @@ impl Started {
     fn next(&self) -> (String, String) {
         self.commands.recv_timeout(Duration::from_secs(5)).unwrap()
     }
+
+    /// The start: the last visitor's data is deleted, then the site opens at this address.
+    fn opens(&self) -> String {
+        assert_eq!(self.next().0, "blank");
+        assert_eq!(self.next().0, "clear");
+        self.kiosk.event("cleared");
+        let (command, url) = self.next();
+        assert_eq!(command, "site");
+        url
+    }
 }
 
 #[test]
@@ -39,7 +49,7 @@ fn opens_the_site_and_shows_the_offline_video_when_it_fails() {
     assert_eq!(started.view.zoom, 1.5);
     assert!(started.view.clear_data);
     let home = "http://127.0.0.1:9/home".to_string();
-    assert_eq!(started.next(), ("site".to_string(), home));
+    assert_eq!(started.opens(), home);
     started.kiosk.event("failed");
     assert_eq!(started.next().0, "offline");
 }
@@ -69,13 +79,13 @@ fn only_allowed_addresses_open_and_load() {
 #[test]
 fn a_sleeping_tablet_forgets_the_visitor_unless_the_reset_is_off() {
     let started = start("");
-    assert_eq!(started.next().0, "site");
+    started.opens();
     started.kiosk.event("slept");
     assert_eq!(started.next().0, "blank");
     assert_eq!(started.next().0, "clear");
 
     let started = start("idle_reset_seconds = 0");
-    assert_eq!(started.next().0, "site");
+    started.opens();
     started.kiosk.event("slept");
     let command = started.commands.recv_timeout(Duration::from_millis(500));
     assert!(command.is_err(), "{command:?}");

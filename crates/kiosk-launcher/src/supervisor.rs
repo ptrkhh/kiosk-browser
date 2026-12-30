@@ -97,7 +97,6 @@ fn build_telemetry(
         device_id,
         site: settings.device.site.clone(),
         app_version: kiosk_core::app_version().to_string(),
-        url_detail: settings.logging.url_detail,
     };
     let logger = Logger::new(
         ctx,
@@ -442,7 +441,6 @@ impl Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiosk_core::config::schema::UrlDetail;
     use kiosk_core::logging::auth::KEY_FILE;
     use kiosk_core::logging::client::ENTRIES_WRITE_URL;
     use kiosk_core::logging::entry::LogEntry;
@@ -583,7 +581,6 @@ mod tests {
                 device_id: "lobby-01".into(),
                 site: "hq".into(),
                 app_version: "0.1.0".into(),
-                url_detail: UrlDetail::Path,
             },
             spool,
             Some(fake_client(FakeTransport::new())),
@@ -732,7 +729,6 @@ mod tests {
                 device_id: "x".into(),
                 site: "hq".into(),
                 app_version: "0.1.0".into(),
-                url_detail: UrlDetail::Path,
             };
             let clock = established_clock();
             let mut seq = 1u64;

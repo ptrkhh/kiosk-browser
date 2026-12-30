@@ -31,19 +31,21 @@ case "${1:-}" in
     ;;
 esac
 
+trap '[ $? = 0 ] || printf "\nNOT finished. Run kiosk-setup again.\n" >&2' EXIT
+
 ask() { # QUESTION: the answer is in $answer
   printf '%s ' "$1"
   read -r answer
 }
 has() { # NAME: the line is there and has a value
-  grep -q "^ *$1 *= *[^ ;#]" "$ini"
+  grep -iq "^[[:space:]]*$1[[:space:]]*=[[:space:]]*[^[:space:];#]" "$ini"
 }
 put() { # NAME VALUE: instead of the line, or of the first one that is switched off, or at the end
   value=$(printf '%s' "$2" | sed 's/[&|\\]/\\&/g')
-  line="^ *$1 *=.*"
-  grep -q "$line" "$ini" || line="^; *$1 *=.*"
-  grep -q "$line" "$ini" || sed -i "\$a ;$1 =" "$ini"
-  sed -i "0,/$line/s|$line|$1 = $value|" "$ini"
+  line="^[[:space:]]*$1[[:space:]]*=.*"
+  grep -iq "$line" "$ini" || line="^; *$1 *=.*"
+  grep -iq "$line" "$ini" || sed -i "\$a ;$1 =" "$ini"
+  sed -i "0,/$line/Is|$line|$1 = $value|I" "$ini"
 }
 
 if [ -e /etc/kiosk/kiosk-config.json ]; then
@@ -57,7 +59,7 @@ if [ ! -x /usr/sbin/sshd ]; then
 fi
 
 [ -s "$ini" ] || cp /usr/share/kiosk/kiosk.ini.example "$ini"
-sed -i 's/\r$//' "$ini" # from Windows
+sed -i '1s/^\xef\xbb\xbf//; s/\r$//' "$ini" # from Windows
 for video in /usr/share/kiosk/kiosk-*.mp4; do
   [ -e "/etc/kiosk/${video##*/}" ] || cp "$video" /etc/kiosk/
 done
@@ -85,7 +87,6 @@ if [ -e "$key" ]; then # a key that others can read is not used
   chmod 0600 "$key"
 fi
 
-apt-mark hold libwebkit2gtk-4.1-0
 # The log-in screen of Ubuntu Desktop would take the screen, and a keyboard could reach the text
 # log-ins.
 systemctl set-default multi-user.target
@@ -93,4 +94,6 @@ mkdir -p /etc/systemd/logind.conf.d
 printf '[Login]\nNAutoVTs=0\nReserveVT=0\nIdleAction=ignore\n' >/etc/systemd/logind.conf.d/kiosk.conf
 # shellcheck disable=SC2086
 systemctl mask $sleeps $logins
+# Last, because it fails while Ubuntu installs its own updates, often just after a start.
+apt-mark hold libwebkit2gtk-4.1-0
 echo "Done. Restart the PC now: reboot"

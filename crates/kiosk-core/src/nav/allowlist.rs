@@ -148,21 +148,52 @@ fn compile(pattern: &str) -> Result<UrlPattern, urlpattern::Error> {
 ///
 /// A URL with no host (`data:`, `blob:`, `javascript:`, `about:`) has no origin to lock to,
 /// so it never matches — again, the safe direction.
+///
+/// Most servers answer `http://` with a redirect to `https://`, and the name with or without `www.`
+/// with one to the other. Those count as the same server, or the start page itself would be blocked.
 fn same_origin(home: &Url, candidate: &Url) -> bool {
-    match (home.host(), candidate.host()) {
-        (Some(h), Some(c)) => {
-            h == c
-                && home.scheme() == candidate.scheme()
-                && home.port_or_known_default() == candidate.port_or_known_default()
-        }
-        _ => false,
-    }
+    let (Some(h), Some(c)) = (home.host_str(), candidate.host_str()) else {
+        return false;
+    };
+    let same_port = home.port_or_known_default() == candidate.port_or_known_default();
+    let to_https = home.scheme() == "http" && candidate.scheme() == "https";
+    without_www(h) == without_www(c)
+        && (home.scheme() == candidate.scheme() && same_port
+            || to_https && home.port().is_none() && candidate.port().is_none())
+}
+
+pub(crate) fn without_www(host: &str) -> &str {
+    host.strip_prefix("www.").unwrap_or(host)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use url::Url;
+
+    /// Most servers answer one of these with a redirect to another.
+    #[test]
+    fn the_site_may_move_to_https_and_to_or_from_www() {
+        let home = |home: &str, url: &str| Allowlist::new(&[], home).allows(url).is_allowed();
+        for url in [
+            "https://a.test/x",
+            "http://www.a.test/x",
+            "https://www.a.test/x",
+        ] {
+            assert!(home("http://a.test/", url), "{url}");
+        }
+        assert!(home("https://www.a.test/", "https://a.test/x"));
+        for (from, url) in [
+            ("https://a.test/", "http://a.test/x"),
+            ("http://a.test/", "https://a.test:8443/x"),
+            ("http://a.test:81/", "https://a.test/x"),
+            ("http://a.test/", "https://shop.a.test/"),
+            ("http://a.test/", "https://www.www.a.test/"),
+            ("http://a.test/", "https://wwwa.test/"),
+        ] {
+            assert!(!home(from, url), "{from} to {url}");
+        }
+    }
 
     const HOME: &str = "https://app.example.com/kiosk";
     const PAT: &str = "https://app.example.com/*";

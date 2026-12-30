@@ -5,7 +5,7 @@ view, so keep **Android System WebView** (or Chrome) up to date.
 
 | Lock | What it does | How you get it |
 |---|---|---|
-| **Full** | Home, back, notifications, other apps and safe mode are blocked. The kiosk starts with the tablet. | An empty tablet, set up with USB or a QR code |
+| **Full** | Home, back, notifications, other apps and safe mode are blocked. The kiosk starts with the tablet. | An empty tablet, set up with USB |
 | **Weak** | The screen is pinned. **People can undo that** by holding two buttons or by swiping up and holding. After each start Android may ask to confirm it. | Install the app on any tablet, or use USB on a tablet that already has an account |
 
 Use the weak lock only for a trial or with staff nearby.
@@ -43,8 +43,14 @@ your settings: change `kiosk.ini` in it, the
 
 ## Full lock with USB
 
-You need a computer with [`adb`](https://developer.android.com/tools/releases/platform-tools), and
-`kiosk-android.apk` in the unpacked folder.
+This is the recommended way. On a computer, put two more things into the unpacked folder:
+
+- `kiosk-android.apk`
+- `adb`, unless your computer already has it: download Google's
+  [platform-tools](https://developer.android.com/tools/releases/platform-tools) and unpack them there,
+  so that there is a folder `platform-tools`
+
+In `my-settings/kiosk.ini` switch `pin` on: without a PIN only a factory reset opens the tablet.
 
 1. Reset the tablet to factory settings. In the first set-up connect to the Wi-Fi, but **skip adding
    an account**, and do not set a screen lock.
@@ -58,17 +64,22 @@ You need a computer with [`adb`](https://developer.android.com/tools/releases/pl
    powershell -ExecutionPolicy Bypass -File setup-usb.ps1 kiosk-android.apk my-settings       # Windows
    ```
 
-5. The last line says which lock the tablet has. Then **turn USB debugging off again** (staff exit,
+5. At the end it says which lock the tablet has. Then **turn USB debugging off again** (staff exit,
    settings): whoever can use it can remove the kiosk.
 
 ## Full lock with a QR code
 
-Good for many tablets, without a cable. The Google key does not fit in the code, so these tablets
-keep their logs to themselves unless you add the key with USB later.
+**Google may refuse this.** During this set-up a tablet with Google Play only takes apps that
+[Google has approved](https://support.google.com/work/android/answer/16694822), and this kiosk is not
+one of them. If the tablet says "App blocked to protect your device", reset it and use USB. Try one
+tablet before you plan with it.
+
+It works without a cable. The Google key does not fit in the code, so these tablets keep their logs to
+themselves unless you add the key with USB later.
 
 1. Open `make-qr.html` in a browser on your computer; `qrcode.js` must stay next to it. Paste your
-   `kiosk.ini`, type the Wi-Fi, and make the code. **The code contains the Wi-Fi password and
-   the PIN.** Do not leave it lying around.
+   `kiosk.ini` with a PIN, type the Wi-Fi, and make the code. **The code contains the Wi-Fi password
+   and the PIN.** Do not leave it lying around.
 2. Reset the tablet to factory settings. On the first screen touch the same empty spot six times.
    The camera opens.
 3. Scan the code. The tablet downloads the app from this project's release page and locks itself.
@@ -108,7 +119,8 @@ adb shell content read --uri content://io.github.ptrkhh.kiosk.setup/logs > kiosk
 adb shell content call --uri content://io.github.ptrkhh.kiosk.setup --method state
 ```
 
-The second command says which lock is on.
+The second command says which lock is on. If your computer does not find `adb`, write
+`platform-tools/adb` instead (Windows: `platform-tools\adb`).
 
 ## Give a tablet back
 

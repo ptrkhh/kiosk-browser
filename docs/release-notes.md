@@ -6,8 +6,32 @@ before you put it in front of the public.
 | Your device | File | Guide |
 |---|---|---|
 | Windows 10 or 11 PC | `kiosk-windows-x64.zip` | `README.md` in the zip |
-| Ubuntu 24.04 or 26.04 PC | `kiosk_0.2.1_amd64.deb` | [Ubuntu](https://github.com/ptrkhh/kiosk-browser/blob/main/packaging/linux/lockdown.md) |
+| Ubuntu 24.04 or 26.04 PC | `kiosk_0.2.2_amd64.deb` | [Ubuntu](https://github.com/ptrkhh/kiosk-browser/blob/main/packaging/linux/lockdown.md) |
 | Android 10 or newer tablet | `kiosk-android.apk` and `kiosk-android-setup.zip` | `README.md` in the zip |
+
+**New in 0.2.2**
+
+- **Closed ways out:** a button to choose a file no longer opens a window with the files of the PC
+  (Windows and Linux). Everybody should update.
+- **Windows: one command makes the PC a kiosk**, and one undoes it: an account for the kiosk, automatic
+  sign-in, no swipes from the edge, no sleep. A PC that is a kiosk already: run the new `setup.ps1` too,
+  with `-Account NAME` if its account is not called `kiosk`. That account gets a new, secret password.
+- **Nothing is left of the last visitor:** the clipboard, the browser history, log-ins in the browser's
+  own box and forms that ask "leave the page?" are cleared too, and every start of the kiosk begins by
+  deleting. A site that needs a login that stays: `clear_data_on_reset = false`.
+- **Your site may redirect** from `http://` to `https://` and to or from `www.`; until now the kiosk
+  blocked that.
+- **It keeps going when nobody is there:** a site that never finishes loading (a camera picture, say) no
+  longer restarts the kiosk every 90 seconds. A server that does not answer, or on Ubuntu one that
+  answers with an error, brings the offline video instead of a black screen or an error page. Windows
+  now restarts the kiosk when the page hangs. A video that failed is tried again.
+- **The on-screen keyboard** works with more sites, such as search boxes that show suggestions.
+- **Ubuntu:** the site has sound, and the calendar of a date field closes when you touch elsewhere.
+- **Android:** use USB to lock a tablet. Google may refuse the way with a QR code, because it only
+  allows apps it has approved.
+- **`kiosk.ini`:** a value can have a `#` in it, such as `Lobby #2`; for a comment put a space on both
+  sides of the `#`, or use `;`. `idle_reset_seconds` is at least 10. An `allowlist` address that ends in
+  `/` now allows everything below it. `log_url_detail` did nothing and is gone.
 
 **New in 0.2.1**
 
@@ -32,6 +56,5 @@ before you put it in front of the public.
 **Good to know**
 
 - The Windows programs are not signed, so Windows warns at the first start.
-- The app alone does not make a safe kiosk: lock the device down with the guide. **On Windows one command
-  does most of it now**, `setup.ps1`, and the same command with `-Remove` undoes it.
+- The app alone does not make a safe kiosk: lock the device down with the guide.
 - [Known limitations](https://github.com/ptrkhh/kiosk-browser#known-limitations)

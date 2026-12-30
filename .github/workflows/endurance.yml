@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: How long the offline video plays
+        description: How long each video plays
         default: "120"
 
 env:
@@ -18,7 +18,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     secrets: inherit # the Android signing key
 
-  offline-video:
+  video:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 330
@@ -28,17 +28,18 @@ jobs:
         image:
           - noble/release/ubuntu-24.04
           - resolute/release/ubuntu-26.04
+        video: [offline, screensaver]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: kiosk-deb-${{ github.sha }}
-      - name: Play the offline video in a virtual PC
-        run: packaging/linux/test-vm.sh ${{ matrix.image }} --soak ${{ inputs.minutes || 120 }}
+      - name: Play the video in a virtual PC
+        run: packaging/linux/test-vm.sh ${{ matrix.image }} --soak ${{ inputs.minutes || 120 }} --video ${{ matrix.video }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: offline-video-${{ strategy.job-index }}-${{ github.sha }}
+          name: video-${{ strategy.job-index }}-${{ github.sha }}
           path: screens
 
   windows-memory:
