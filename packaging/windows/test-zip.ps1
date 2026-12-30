@@ -14,10 +14,6 @@ function Wait-For([int]$Seconds, [scriptblock]$Test) {
     foreach ($i in 1..($Seconds * 2)) { if (& $Test) { return $true }; Start-Sleep -Milliseconds 500 }
     return $false
 }
-function Invoke-Setup([string]$Path) {
-    powershell -NoProfile -ExecutionPolicy Bypass -File "$Path\setup.ps1" -Account kiosktest @args 2>&1 | Out-Host
-    return $LASTEXITCODE -eq 0
-}
 function Get-Readers([string]$Path) {
     (Get-Acl -LiteralPath $Path).Access |
         ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } |
@@ -52,57 +48,33 @@ foreach ($exe in 'kiosk-main.exe', 'kiosk-launcher.exe') {
     Check "$exe runs without the Visual C++ runtime" (-not $text.Contains('VCRUNTIME140'))
 }
 
-# --- setup.ps1 ---
-$sid = powershell -NoProfile -Command '(New-LocalUser -Name kiosktest -NoPassword).SID.Value'
-$system = 'S-1-5-18'; $administrators = 'S-1-5-32-544'
-Copy-Item "$folder\setup.ps1" $env:TEMP
-Check 'setup refuses a folder that every account can change' (-not (Invoke-Setup $env:TEMP))
-Set-Content "$folder\kiosk-credential.json" '{}'
-$settings = Get-FileHash "$folder\kiosk.ini"
-Check 'a moved folder keeps the old permissions' ((Get-Writers $folder) -contains 'S-1-5-11')
-foreach ($run in 'first', 'second') {
-    Check "$run setup run" (Invoke-Setup $folder)
-    Check "$run run: only administrators and Windows can change the programs and settings" `
-        (-not (Compare-Object (Get-Writers "$folder\kiosk.ini") @($system, $administrators)) -and
-            (Get-Writers $folder) -notcontains 'S-1-5-11')
-    $task = Get-ScheduledTask -TaskName KioskLauncher
-    Check "$run run: the task starts the launcher" ($task.Actions[0].Execute -eq "$folder\kiosk-launcher.exe")
-    Check "$run run: at sign-in of the account" ($task.Triggers[0].UserId -match 'kiosktest|' + [regex]::Escape($sid))
-    Check "$run run: only the account and SYSTEM can read the key" `
-        (-not (Compare-Object (Get-Readers "$folder\kiosk-credential.json") @($system, $sid)))
-    Check "$run run: only they and administrators can open the data folder" `
-        (-not (Compare-Object (Get-Readers $data) @($system, $sid, $administrators)))
-}
-Check 'setup leaves kiosk.ini alone' ((Get-FileHash "$folder\kiosk.ini").Hash -eq $settings.Hash)
-Invoke-Setup $folder -NoAutoStart | Out-Null
-Check 'setup -NoAutoStart deletes the task' (-not (Get-ScheduledTask -TaskName KioskLauncher -ErrorAction SilentlyContinue))
-Invoke-Setup $folder | Out-Null
-Invoke-Setup $folder -Remove | Out-Null
-Check 'setup -Remove deletes the task' (-not (Get-ScheduledTask -TaskName KioskLauncher -ErrorAction SilentlyContinue))
-Remove-Item "$folder\kiosk-credential.json"
-Check 'an administrator can delete the key' (-not (Test-Path "$folder\kiosk-credential.json"))
-
-# --- the kiosk itself ---
 $site = New-Item -ItemType Directory "$env:TEMP\kiosk-site"
 Set-Content "$site\home.html" '<!doctype html><title>home</title><h1>kiosk test page</h1><input autofocus>'
 $serverLog = "$env:TEMP\kiosk-site.log"
 $server = Start-Process python -PassThru -WindowStyle Hidden -RedirectStandardError $serverLog `
     -ArgumentList "-u -m http.server 8099 --bind 127.0.0.1 --directory `"$site`""
+
+. "$PSScriptRoot\test-setup.ps1"
+
+# --- the kiosk itself ---
+(Get-Item "$site\home.html").LastWriteTime = Get-Date # the browser keeps an older page and does not ask for it
 $ini = (Get-Content -Raw "$folder\kiosk.ini") -replace '(?m)^url = .*', 'url = http://127.0.0.1:8099/home.html'
 # Nobody has touched this machine since it started, so the screen saver would start at once.
 $ini -replace 'screensaver_seconds = 300', 'screensaver_seconds = 0' | Set-Content "$folder\kiosk.ini"
 
+$loads = Get-PageLoads
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
-Check 'the kiosk opens the site' (Wait-For 90 { (Get-PageLoads) -ge 1 })
+Check 'the kiosk opens the site' (Wait-For 90 { (Get-PageLoads) -gt $loads })
 Check 'the log has config.applied' (Wait-For 20 { (Get-Log) -match '"event":"config.applied"' })
 Start-Sleep 3
 Save-Screen 'site'
+$loads = Get-PageLoads
 Stop-Process -Name kiosk-main -Force
-Check 'the launcher starts the kiosk again' (Wait-For 60 { (Get-PageLoads) -ge 2 })
+Check 'the launcher starts the kiosk again' (Wait-For 60 { (Get-PageLoads) -gt $loads })
 Stop-Process -Id $launcher.Id -Force
 Check 'without the launcher the kiosk ends too' (Wait-For 10 { -not (Get-Process kiosk-main -ErrorAction SilentlyContinue) })
 
-$ini | Set-Content "$folder\kiosk.ini"
+$ini -replace 'screensaver_seconds = 300', 'screensaver_seconds = 10' | Set-Content "$folder\kiosk.ini"
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
 Start-Sleep 20 # no check of the site here: it can come from the cache, or the screen saver can be faster
 Save-Screen 'screensaver'
