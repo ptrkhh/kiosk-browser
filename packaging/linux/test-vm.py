@@ -26,6 +26,7 @@ SITE_PORT = 8000
 PAGE = """<!doctype html><meta name=viewport content="width=device-width">
 <body style="margin:0;background:rgb(0,160,0)">
 <input id=field style="position:fixed;left:440px;top:200px;width:400px;height:60px;font-size:30px">
+<input type=date style="position:fixed;left:440px;top:20px;width:400px;height:60px">
 <script>
 fetch('/loaded');
 const sound = new AudioContext(), tone = sound.createOscillator();
@@ -335,6 +336,11 @@ def use(pc, deb):
     wait("the site makes a sound", lambda: plays_the_tone(pc), 30)
     # The virtual sound card also plays what is muted; a real one does not.
     assert "[on]" in pc.run("amixer -c0 sget Master"), "the sound is muted"
+
+    pc.touch(640, 50)
+    wait("a date field opens a calendar", lambda: not is_green(pc.screen("2-calendar")(640, 160)), 15)
+    pc.touch(200, 700)
+    wait("a touch elsewhere closes it", lambda: is_green(pc.screen("2-calendar-closed")(640, 160)), 15)
 
     pc.touch(640, 230)
     x, y = wait("touching a field opens the keyboard",
