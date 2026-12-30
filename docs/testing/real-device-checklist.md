@@ -10,7 +10,7 @@ Write down the device, its system version and what went wrong. Send the logs alo
 
 | Do this | This should happen |
 |---|---|
-| Put your real site in `kiosk.ini` and use it for ten minutes: every page, form and login | It works as in a normal browser. If something is missing, add its address to `allowlist` |
+| Put your real site in `kiosk.ini` and use it for ten minutes: every page, form and login | It works as in a normal browser. If something is missing, add its address and the site's own server to `allowlist` |
 | Fill in a form by touch | The keyboard opens, does not cover the field, and types what you touch |
 | Pinch with two fingers, touch and hold, swipe from every edge | The page does not zoom, no menu opens, nothing else comes up |
 | Pull the network cable or turn the Wi-Fi off, then on again | The "We'll be right back" video plays, then the site comes back by itself |

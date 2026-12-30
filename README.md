@@ -86,7 +86,8 @@ Windows it stays next to the programs, on Linux it goes in `/etc/kiosk`, and on 
 you type it in the app or [the set-up](android/README.md) copies it there. It is read once, when the app starts, so
 restart the kiosk after a change.
 
-Each line is `name = value`, and a `;` in front switches the line off. The order does not matter.
+Each line is `name = value`, and a `;` in front switches the line off. What comes after a space and
+a `;` is a comment. The order does not matter.
 Only `url` is required:
 
 ```ini
@@ -97,21 +98,21 @@ idle_reset_seconds = 60
 | Setting | Default | Meaning |
 |---|---|---|
 | `url` | — | the address of the site; `{device_id}` in it becomes the device's name |
-| `allowlist` | empty | what the site may open and load. Empty: everything on the site's own server and nothing else. If you fill it in, list the site's own server too: `https://example.com/* https://cdn.example.com/*` |
-| `camera`, `microphone`, `geolocation`, `notifications`, `clipboard_read` | `false` | what the site may use |
-| `zoom` | `1.0` | page size |
-| `idle_reset_seconds` | `180` | go back to the start page after this long without a touch, on Android also when the screen is turned off; `0`: never |
-| `clear_data_on_reset` | `true` | also delete cookies, forms and logins at that moment |
+| `allowlist` | empty | what the site may open and load. Empty: everything on the site's own server and nothing else (with and without `www.` is the same server). If you fill it in, list the site's own server too: `https://example.com/* https://cdn.example.com/*` |
+| `camera`, `microphone`, `geolocation`, `notifications`, `clipboard_read` | `false` | what the site may use. `clipboard_read` works only on Windows |
+| `zoom` | `1.0` | page size, 0.5 to 3 |
+| `idle_reset_seconds` | `180` | go back to the start page after this long without a touch, on Android also when the screen is turned off; at least 10; `0`: never |
+| `clear_data_on_reset` | `true` | delete cookies, forms and logins at that moment, and also when the kiosk starts, the screen saver plays and `nightly_reload` runs. Is the site itself behind a login that must stay? Then `false` |
 | `screensaver_seconds` | `0` | play the screen saver after this long without a touch (10 to 86400); `0`: never. The file that comes with the kiosk says `300` |
 | `pin` | — | the PIN of the staff exit, only digits; without it the kiosk has no exit |
-| `exit_taps`, `exit_corner` | `7`, `top-left` | how many taps open the PIN pad, and where: `top-left`, `top-right`, `bottom-left`, `bottom-right` or `center` |
-| `monitor`, `cursor_autohide_seconds`, `keep_awake` | `0`, `5`, `true` | which screen, hide the mouse pointer, keep the screen on |
+| `exit_taps`, `exit_corner` | `7`, `top-left` | how many taps (3 to 10) open the PIN pad, and where: `top-left`, `top-right`, `bottom-left`, `bottom-right` or `center` |
+| `monitor`, `cursor_autohide_seconds`, `keep_awake` | `0`, `5`, `true` | which screen (Windows only; `0` is the first), hide the mouse pointer after this many seconds, keep the screen on |
 | `nightly_reload` | off | reload the site every day at this local time, for example `03:00` |
-| `max_webview_mem_mb` | `1500` | restart when the page uses more memory than this; `0`: never |
+| `max_webview_mem_mb` | `1500` | restart when the page uses more memory than this (256 to 8192); `0`: never |
 | `connectivity_check_url` | Google's | the address used to check the connection |
 | `device_id`, `site` | the computer's own ID, `kiosk` | the names of the device and of its place in the logs |
-| `log_level`, `log_url_detail` | `info`, `path` | how much to log; `log_url_detail`: `host`, `path` or `full` |
-| `log_max_mb` | `50` | how much space the logs may use on the device; the oldest are deleted first |
+| `log_level` | `info` | how much to log: `debug`, `info`, `warning`, `error` or `critical` |
+| `log_max_mb` | `50` | how much space the logs may use on the device (5 to 1024); the oldest are deleted first |
 | `project_id` | the key's | the Google Cloud project for the logs |
 
 **Files in the same folder**, all optional. To use your own, keep the name:
@@ -139,8 +140,7 @@ are not listed here are in [`schema.rs`](crates/kiosk-core/src/config/schema.rs)
 <a id="old-settings"></a>**From a version before 0.2:** there were two files, and `kiosk-config.json` had
 the rules of the site. Move its settings into a new `kiosk.ini` and delete it; until then the kiosk
 shows a page that says so. The names are the same without the part before the dot (`content.zoom` is
-now `zoom`), except `log_level`, `log_url_detail`,
-`log_max_mb`, `exit_taps` and `exit_corner`. A Google key must be called `kiosk-credential.json`.
+now `zoom`), except `log_level`, `log_max_mb`, `exit_taps` and `exit_corner`. A Google key must be called `kiosk-credential.json`.
 
 **From 0.2.0:** write `pin = 4291` instead of `pin_hash`, and `nightly_reload` instead of
 `restart_app`, and delete `timezone`. Do that **before** you update: until then the kiosk shows a page
@@ -196,6 +196,8 @@ the browser engine, so cover them with the setup named here.
   to a server that is not allowed can get out during the first load after a start.
 - **Blocked requests are not logged:** WebKitGTK does not report what the filter blocked. If the
   filter is missing, nothing is blocked and the log says `egress.filter_absent`: set an alert on it.
+- **Pages behind the browser's own login box:** the box does not open, so the server's "not allowed"
+  page shows. A login that is part of the page works. Android is the same.
 - **Frozen display:** if cage itself freezes, nothing restarts it. Power-cycle the device.
 
 **Android**
@@ -226,4 +228,6 @@ the browser engine, so cover them with the setup named here.
   conditions: the disk is encrypted, and each device has its own key that may only write logs.
 - **Suspended app:** the hang check runs inside the app, so it does not notice when the whole
   process is suspended.
+- **Uploads:** a button to choose a file does nothing, because the window for it shows the files of
+  the device.
 - **PDFs:** they are not blocked. Do not link to them from the kiosk site.

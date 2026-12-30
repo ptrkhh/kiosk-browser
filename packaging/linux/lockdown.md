@@ -5,14 +5,20 @@ start, because it has no desktop; Ubuntu Desktop works too. Use a PC that is onl
 
 ## Set up
 
+Download `kiosk_…_amd64.deb` from the [releases](https://github.com/ptrkhh/kiosk-browser/releases). On
+Ubuntu Server: `wget` and the address of the file. Then, in the folder with the file:
+
 ```sh
-sudo -i
+sudo -s
 apt update
 apt install openssh-server
 apt install ./kiosk_*_amd64.deb
 kiosk-setup
 reboot
 ```
+
+If `kiosk-setup` says that it is not finished, Ubuntu is probably installing its own updates. Wait a
+few minutes and run it again.
 
 `kiosk-setup` asks for the address of the site and the PIN of the staff exit: seven taps in the top
 left corner, then the PIN. **After the restart nobody can log in at the PC itself**, so try SSH from
@@ -48,9 +54,9 @@ apt-mark hold libwebkit2gtk-4.1-0
 reboot
 ```
 
-Your settings stay as they are. **From 0.2.0** run `kiosk-setup` before the restart: it asks for the PIN
-again, because it is stored in another way now. If the screen freezes and does not recover within a minute, turn the
-PC off and on.
+Use the new file of the kiosk, and delete the old one first. Your settings stay as they are. **From
+0.2.0** run `kiosk-setup` before the restart: it asks for the PIN again, because it is stored in
+another way now. If the screen freezes and does not recover within a minute, turn the PC off and on.
 
 ## Check
 
