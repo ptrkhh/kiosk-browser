@@ -368,7 +368,6 @@ def use(tablet, args):
         wait("when the tablet sleeps, the site opens again at once", lambda: "/stored" in hits[before:], 10)
         found = next(hit for hit in hits[before:] if hit.startswith("/found"))
         expect(f"without the last visitor's data: {found}", found in clean)
-        time.sleep(75)  # nothing is on a dark screen, and after 60 seconds the kiosk gives up on a site
         shell("input keyevent WAKEUP")
         wait("and it is there when the tablet wakes up", lambda: tablet.shows_site("12-awake"), 20)
 
