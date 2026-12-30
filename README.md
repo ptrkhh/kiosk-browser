@@ -127,9 +127,9 @@ screen saver and opens the start page. With `clear_data_on_reset`, the last visi
 before it starts.
 
 **Typing on a touch screen:** the kiosk has its own on-screen keyboard (English layout). On
-Windows it opens when a field is touched, never by a mouse click;
-[Windows' own keyboard](packaging/windows/README.md#touch-keyboard) must be off. On Linux it opens for
-every field. It does not open for fields inside a frame from another page or in a closed web component.
+Windows it opens when a field is touched, never by a mouse click, so turn off
+[Windows' own keyboard](packaging/windows/README.md#touch-keyboard). On Linux it opens for every
+field. It does not open for fields inside a frame from another page or in a closed web component.
 Android uses the tablet's own keyboard. It is asked not to remember what visitors type.
 
 The file is not signed: whoever can change it decides what the kiosk shows. Make sure the kiosk
