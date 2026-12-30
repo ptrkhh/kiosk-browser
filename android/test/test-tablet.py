@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Sets up a simulated tablet with setup-usb.sh and uses it the way visitors and staff do.
+"""Sets up a simulated tablet with setup-usb.sh or .ps1 and uses it the way visitors and staff do.
 
-Needs adb and one started, empty emulator without a Google account and with `adb root`.
+Needs adb, pwsh and one started, empty emulator without a Google account and with `adb root`.
 """
 import argparse
 import http.server
@@ -255,7 +255,10 @@ def use(tablet, args):
         f"url = http://localhost:{SITE}/\ndevice_id = simulated\npin = 1234\nexit_taps = 3\n"
         f"idle_reset_seconds = {idle}\nscreensaver_seconds = {saver}\n"
         f"connectivity_check_url = http://localhost:{SITE}/check\n")
-    set_up = lambda: print(subprocess.run([HERE.parent / "setup/setup-usb.sh", args.apk, settings], check=True,
+    # The Windows script on every other Android version: that way each script sees both locks.
+    windows = int(shell("getprop ro.build.version.sdk")) % 2 == 0
+    script = ["pwsh", "-File", HERE.parent / "setup/setup-usb.ps1"] if windows else [HERE.parent / "setup/setup-usb.sh"]
+    set_up = lambda: print(subprocess.run([*script, args.apk, settings], check=True,
                                           capture_output=True, text=True, timeout=300).stdout[-600:], flush=True)
     full = args.lock == "full"
     if not full:
