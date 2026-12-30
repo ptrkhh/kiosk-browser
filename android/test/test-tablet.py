@@ -172,15 +172,25 @@ class Tablet:
     def state(self):
         return shell(f"content call --uri {DOOR} --method state")
 
-    def ready(self, name):
-        """The site is on the screen. With the weak lock Android asks first."""
-        if "Not Responding" in shell("dumpsys window windows", check=False):
-            self.press("Wait", 1)  # the emulator is slow, not the kiosk
-        if not self.full and "locked=true" not in self.state():
-            self.press("Got it", 1)  # Android 16 explains the full screen when the keyboard is gone
+    def locked(self):
+        """With the weak lock Android asks first, on a slow tablet a minute late."""
+        if "locked=true" in self.state():
+            return True
+        if not self.full:
             for x, y in ((0.592, 0.954), (0.626, 0.872)):  # "Got it" on Android 14 and up, and on 10
                 self.touch(x, y)
-        return self.shows_site(name)
+        return False
+
+    def ready(self, name):
+        """The site is on the screen."""
+        if "Not Responding" in shell("dumpsys window windows", check=False):
+            self.press("Wait", 1)  # the emulator is slow, not the kiosk
+        self.locked()
+        if self.shows_site(name):
+            return True
+        if not self.full:
+            self.press("Got it", 1)  # Android explains the full screen, once
+        return False
 
     def type(self):
         """The "g" on the tablet's own keyboard."""
@@ -238,9 +248,9 @@ def only_the_apk(tablet, args):
         shell(f"input text {line}; input keyevent ENTER")
     tablet.pixel(0.1, 0.35, "3-typed")
     opens(tablet, "after Start", lambda: expect("Start", tablet.press("Start")), "4-start")
-    wait("the screen is pinned", lambda: "locked=true" in tablet.state(), 60)
+    wait("the screen is pinned", tablet.locked, 120)
     opens(tablet, "after the app is killed", lambda: shell(f"kill -9 $(pidof {APP})"), "5-killed")
-    wait("the screen is pinned again", lambda: "locked=true" in tablet.state(), 60)
+    wait("the screen is pinned again", tablet.locked, 120)
     tablet.ask_for_pin()
     tablet.enter_pin()
     shell("input keyevent HOME")
@@ -266,7 +276,7 @@ def use(tablet, args):
     found = opens(tablet, "after the USB set-up", set_up, "1-start")
     expect("a new kiosk has no data", found == "/found?")
     expect(f"the lock is {args.lock}", f"lock={args.lock}" in tablet.state())
-    wait("the tablet is locked", lambda: "locked=true" in tablet.state(), 60)
+    wait("the tablet is locked", tablet.locked, 120)
 
     for key in ("HOME", "APP_SWITCH", "BACK"):
         shell(f"input keyevent {key}")
@@ -297,7 +307,7 @@ def use(tablet, args):
 
     found = opens(tablet, "after the app is killed", lambda: shell(f"kill -9 $(pidof {APP})"), "5-killed")
     expect(f"without an idle reset the data stays: {found}", "local,database" in found)  # Android saves cookies only every 30 s
-    wait("it is locked again", lambda: "locked=true" in tablet.state(), 60)
+    wait("it is locked again", tablet.locked, 120)
     opens(tablet, "after the page crashes", lambda: shell("pkill -9 -f sandboxed_process"), "6-crashed")
 
     def hang():
@@ -375,7 +385,7 @@ def use(tablet, args):
         started()
         connect()
     opens(tablet, "after a restart of the tablet", restart, "16-restart", 200)
-    wait("it is locked again", lambda: "locked=true" in tablet.state(), 90)
+    wait("it is locked again", tablet.locked, 120)
 
     tablet.ask_for_pin()
     expect("three taps in the corner ask for the PIN", all(tablet.press(key) for key in ("4", "3", "2", "1")))
