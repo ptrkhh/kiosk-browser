@@ -102,7 +102,7 @@ Check 'the launcher starts the kiosk again' (Wait-For 60 { (Get-PageLoads) -ge 2
 Stop-Process -Id $launcher.Id -Force
 Check 'without the launcher the kiosk ends too' (Wait-For 10 { -not (Get-Process kiosk-main -ErrorAction SilentlyContinue) })
 
-$ini | Set-Content "$folder\kiosk.ini"
+$ini -replace 'screensaver_seconds = 300', 'screensaver_seconds = 15' | Set-Content "$folder\kiosk.ini"
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
 Start-Sleep 20 # no check of the site here: it can come from the cache, or the screen saver can be faster
 Save-Screen 'screensaver'
