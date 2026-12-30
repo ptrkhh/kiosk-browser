@@ -5,6 +5,7 @@ With --soak it plays the offline video for that many minutes instead.
 Needs /dev/kvm, qemu-system-x86 and cloud-image-utils. Screenshots go to --screens.
 """
 import argparse
+import array
 import http.server
 import json
 import os
@@ -27,6 +28,9 @@ PAGE = """<!doctype html><meta name=viewport content="width=device-width">
 <input id=field style="position:fixed;left:440px;top:200px;width:400px;height:60px;font-size:30px">
 <script>
 fetch('/loaded');
+const sound = new AudioContext(), tone = sound.createOscillator();
+tone.connect(sound.destination);
+tone.start(); // 440 Hz
 field.oninput = () => fetch('/typed?' + encodeURIComponent(field.value));
 let told = false;
 setInterval(() => fetch('/hang').then(r => r.text()).then(now => { while (now); }), 1000);
@@ -104,6 +108,8 @@ class Pc:
                 "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22",
                 "-device", f"virtio-vga,xres={WIDTH},yres={HEIGHT}",
                 "-device", "virtio-multitouch-pci", "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci",
+                "-audiodev", f"wav,id=sound,path={work}/sound.wav",
+                "-device", "intel-hda", "-device", "hda-output,audiodev=sound",
                 "-display", "none", "-serial", f"file:{screens}/console.txt",
                 "-qmp", f"unix:{work}/qmp,server=on,wait=off",
             ]
@@ -196,6 +202,17 @@ class Pc:
         return lambda x, y: tuple(pixels[3 * (y * width + x):][:3])
 
 
+def plays_the_tone(pc):
+    """The last second of what the sound card got: 44100 times two numbers of 2 bytes."""
+    with open(pc.work / "sound.wav", "rb") as file:
+        size = (file.seek(0, os.SEEK_END) - 44) // 4 * 4  # 44: the start of the file
+        if size < 44100 * 4:
+            return False
+        file.seek(44 + size - 44100 * 4)
+        left = array.array("h", file.read(44100 * 4))[::2]
+    return 430 < sum(a < 0 <= b for a, b in zip(left, left[1:])) < 450
+
+
 def is_green(colour):
     return all(abs(a - b) < 12 for a, b in zip(colour, GREEN))
 
@@ -267,8 +284,10 @@ def install(pc, deb):
 
     assert pc.run("systemctl is-active kiosk || true") == "inactive", "it took the screen without settings"
     print("ok: without settings the kiosk does not start", flush=True)
-    # The log-in screen of Ubuntu Desktop.
-    pc.run("DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends gdm3")
+    # The log-in screen and the sound system of Ubuntu Desktop, and the sound drivers that Ubuntu
+    # 24.04 leaves out for virtual PCs.
+    pc.run("export DEBIAN_FRONTEND=noninteractive; apt-get install -yq --no-install-recommends gdm3 pipewire-alsa;"
+           " modinfo snd_hda_intel >/dev/null || apt-get install -yq linux-modules-extra-$(uname -r)")
 
     print(pc.run(f"printf 'http://10.0.2.2:{SITE_PORT}/?a=1&b=2\\nab12\\n1234\\n' | kiosk-setup"))
     settings = pc.run("cat /etc/kiosk/kiosk.ini")
@@ -312,6 +331,10 @@ def use(pc, deb):
     site = start_site()
     opens(pc, "after a restart of the PC", pc.restart, "1-start")
     assert pc.run("systemctl is-active gdm3 || true") == "inactive", "Ubuntu Desktop's log-in screen runs"
+
+    wait("the site makes a sound", lambda: plays_the_tone(pc), 30)
+    # The virtual sound card also plays what is muted; a real one does not.
+    assert "[on]" in pc.run("amixer sget Master"), "the sound is muted"
 
     pc.touch(640, 230)
     x, y = wait("touching a field opens the keyboard",
