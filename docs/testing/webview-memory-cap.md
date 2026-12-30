@@ -1,7 +1,8 @@
 # Webview memory-cap release note
 
-The health sampler reports `health.sample.webview_rss_mb` as the sum of the
-supervised process's descendant working sets. When
+The health sampler reports `health.sample.webview_rss_mb` as the sum of the memory of the
+supervised process's descendants: on Linux what is in the RAM, on Windows their private memory, because
+Windows takes away the RAM that a page does not touch any more. When
 `max_webview_mem_mb` is non-zero, five consecutive samples strictly
 over the cap exit with code 80; the surviving launcher records the restart and
 restarts the app. A sample at or below the cap resets the consecutive run.

@@ -72,7 +72,8 @@ class MainActivity : Activity(), SiteEvents {
         Lock.prepare(this)
         if (Lock.isFirstStart(this)) {
             Settings.forgetStarts(this)
-            startActivity(Intent(this, CurtainActivity::class.java))
+            // Not after the first settings: Android would refuse to pin the page behind the curtain.
+            if (!hasWindowFocus()) startActivity(Intent(this, CurtainActivity::class.java))
         }
         Thread.setDefaultUncaughtExceptionHandler { _, error ->
             Core.log("panic", error.stackTraceToString())
@@ -244,9 +245,9 @@ class MainActivity : Activity(), SiteEvents {
             val now = SystemClock.elapsedRealtime()
             val full = Lock.isOwner(this@MainActivity)
             val mayAsk = full || now - askedAt >= ASK_AGAIN_MS
-            // Refused, it did not ask: it tries again as soon as the kiosk is in front.
-            if (hasWindowFocus() && !Lock.isOn(this@MainActivity) && mayAsk && Lock.on(this@MainActivity)) {
+            if (hasWindowFocus() && !Lock.isOn(this@MainActivity) && mayAsk) {
                 askedAt = now
+                Lock.on(this@MainActivity)
             }
             main.postDelayed(this, if (full && !Lock.isOn(this@MainActivity)) 1000 else ASK_AGAIN_MS)
         }

@@ -17,6 +17,7 @@ before you put it in front of the public.
 - **Android without a computer:** open the APK on the tablet, type the address, touch **Start**.
 - Fewer settings: `nightly_reload` replaces `restart_app`, and the ones for the time zone and for
   internal timings are gone.
+- **Windows:** `max_webview_mem_mb` now also restarts a page that uses more and more memory slowly.
 
 **New in 0.2.0**
 
