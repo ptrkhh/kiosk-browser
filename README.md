@@ -165,7 +165,7 @@ such as Alt+Tab, the Windows key or swipes from the edge of the screen. Set up t
 - **Linux:** a PC with **Ubuntu 24.04 or 26.04 LTS**. One command, `kiosk-setup`, makes it a kiosk: no
   desktop, no log-in screen, no text log-ins, no sleep
   ([`packaging/linux/lockdown.md`](packaging/linux/lockdown.md)).
-- **Android:** a tablet with **Android 10 or newer**, set up with a USB cable or a QR code
+- **Android:** a tablet with **Android 10 or newer**, set up with a USB cable
   ([`android/README.md`](android/README.md)). Only an empty tablet can be locked completely. On a
   tablet that already has an account the screen is just pinned, which people can undo.
 
@@ -205,6 +205,8 @@ the browser engine, so cover them with the setup named here.
 - **Allowed addresses:** Android does not show the app where a request inside a page is redirected
   to, nor WebSocket connections. Those can reach servers that are not in the allowlist. The page
   itself cannot leave it.
+- **QR code:** Google only lets apps it has approved be installed during a set-up with a QR code, so a
+  tablet may refuse the kiosk there. Set it up with USB.
 - **Memory:** there is no limit for the page (`max_webview_mem_mb` does nothing). If
   Android ends the page to free memory, the site opens again.
 - **Barcode scanners and USB keyboards:** while one is connected, Android may hide its on-screen
