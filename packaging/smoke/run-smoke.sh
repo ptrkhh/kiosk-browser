@@ -24,8 +24,6 @@ KIOSK_MAIN="${KIOSK_BIN:-${KIOSK_MAIN:-$SMOKE_DIR/../../target/debug/kiosk-main}
 FIXTURE_PORT=8099
 WAYLAND_OUT_W=1280
 WAYLAND_OUT_H=720
-# `kioskctl hash-pin 1234`
-PIN_1234_HASH='$argon2id$v=19$m=19456,t=2,p=1$Kn5qsAIqws95/PrcE4YMHA$0eTfNAqyXuOVvkfsrsYOKp8+InvGYBPxnN094Hwvapg'
 
 RUNTIME_DIR="$(mktemp -d)"
 SERVE_DIR="$(mktemp -d)"   # httpd document root: a refreshable COPY of fixtures/, never the source
@@ -207,7 +205,7 @@ stage_config() {
     case "$1" in
       camera) echo "camera = true" ;;
       idle) echo "idle_reset_seconds = 3" ;;
-      gesture) printf 'exit_taps = 3\npin_hash = %s\n' "$PIN_1234_HASH" ;;
+      gesture) printf 'exit_taps = 3\npin = 1234\n' ;;
       *) log "unknown option: $1"; return 1 ;;
     esac >>"$STAGED_CONFIG"
     shift
@@ -598,7 +596,7 @@ scenario_3() {
   # construction.
   #
   # This -- and the whole offline/recovery window below -- runs on the default probe
-  # intervals (probe_offline_s=10, probe_online_s=30), as devices do. So this scenario
+  # intervals (10 s offline, 30 s online), as devices do. So this scenario
   # genuinely costs on the order of a minute and a half: real damped-probe timing, not
   # a harness inefficiency.
   wait_until 20 event_at_least net.online 1

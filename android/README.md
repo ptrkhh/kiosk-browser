@@ -6,16 +6,39 @@ view, so keep **Android System WebView** (or Chrome) up to date.
 | Lock | What it does | How you get it |
 |---|---|---|
 | **Full** | Home, back, notifications, other apps and safe mode are blocked. The kiosk starts with the tablet. | An empty tablet, set up with USB or a QR code |
-| **Weak** | The screen is pinned. **People can undo that** by holding two buttons or by swiping up and holding. After each start Android may ask to confirm it. | A tablet that already has an account |
+| **Weak** | The screen is pinned. **People can undo that** by holding two buttons or by swiping up and holding. After each start Android may ask to confirm it. | Install the app on any tablet, or use USB on a tablet that already has an account |
 
 Use the weak lock only for a trial or with staff nearby.
 
-Unpack `kiosk-android-setup.zip` from the
+## Just try it, without a computer
+
+This is safe on a tablet you also use yourself: nothing is erased, and your home screen stays.
+
+1. Open the [download page](https://github.com/ptrkhh/kiosk-browser/releases) in the tablet's browser,
+   download `kiosk-android.apk` and open it. Android asks whether the browser may install apps.
+2. Open **Kiosk**. It shows its settings. Type the address of your site over the example, and remove
+   the `;` in front of `pin = 4291` to have a staff exit. All settings are on the
+   [project page](https://github.com/ptrkhh/kiosk-browser#settings).
+3. Touch **Start**, and **Got it** when Android asks to pin the screen.
+
+To leave, use the staff exit, or undo the pinning. To change the settings, open Android's settings for
+the app **Kiosk** and delete its storage; it then asks again. If your site needs the camera, the
+microphone, the location or (on Android 17) a server in your own network, allow that there too. To
+get rid of the kiosk, uninstall it.
+
+**Do not use the QR code on such a tablet:** it needs a factory reset, which erases everything. The
+USB script makes the kiosk the home screen, and locks the tablet completely if it has no account.
+
+Google plans stricter rules in 2027 for apps that do not come from a store. Android will then first
+want a [one-time set-up with a day of waiting](https://developer.android.com/developer-verification).
+USB is not affected.
+
+## Prepare your settings
+
+For the other ways, unpack `kiosk-android-setup.zip` from the
 [download page](https://github.com/ptrkhh/kiosk-browser/releases). Its folder `my-settings` is for
 your settings: change `kiosk.ini` in it, the
-[project page](https://github.com/ptrkhh/kiosk-browser#settings) explains how. For the staff exit you
-need a PIN hash: `kioskctl hash-pin 4291`; `kioskctl` is in the Windows zip and in the Ubuntu package
-(`/usr/lib/kiosk/kioskctl`).
+[project page](https://github.com/ptrkhh/kiosk-browser#settings) explains how.
 
 ## Full lock with USB
 
@@ -50,7 +73,7 @@ keep their logs to themselves unless you add the key with USB later.
 3. Scan the code. The tablet downloads the app from this project's release page and locks itself.
    Touch **Got it** if Android shows a hint about the full screen.
 
-## Weak lock
+## Weak lock with USB
 
 Run the USB script on a tablet that already has an account. It says that the lock is weak. Touch
 **Got it** when Android asks on the tablet.
@@ -101,4 +124,5 @@ cd android && ./gradlew :app:assembleRelease
 ```
 
 An app you build yourself has another signature. A tablet does not take it as an update of the
-released one, and the QR page needs its certificate's checksum.
+released one, and the QR page needs its certificate's checksum. GitHub signs the released app with the
+key in the repository secrets `KIOSK_KEY_BASE64` and `KIOSK_KEY_PASSWORD`.

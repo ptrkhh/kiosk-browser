@@ -23,7 +23,6 @@ jobs:
         run: |
           cargo build --release -p kiosk-main -p kiosk-launcher
           cargo build --release -p kiosk-main --example clear_probe
-          cargo build --release -p kiosk-core --example kioskctl
           cargo build --release -p kiosk-smoke --bin fixture-httpd
           # Ask cargo where the test binary went: Rust 1.100 moved test executables
           # out of target/release/deps into the build dir.
@@ -39,7 +38,6 @@ jobs:
             target/release/kiosk-launcher
             target/release/fixture-httpd
             target/release/examples/clear_probe
-            target/release/examples/kioskctl
             target/release/smoke_linux-*
           if-no-files-found: error
       # The project has no licence file yet, so the package cannot name one.
@@ -122,7 +120,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [29, 34, 35, 36]
-        lock: [full, weak]
+        lock: [full, weak, apk]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -150,7 +148,6 @@ jobs:
       - name: Build Windows release artifacts
         run: |
           cargo build --release -p kiosk-main -p kiosk-launcher
-          cargo build --release -p kiosk-core --example kioskctl
       # The only place the Windows-only tests run.
       - name: Test on Windows
         run: cargo test --workspace --no-fail-fast
@@ -160,14 +157,13 @@ jobs:
           path: |
             target/release/kiosk-main.exe
             target/release/kiosk-launcher.exe
-            target/release/examples/kioskctl.exe
           if-no-files-found: error
       - name: Make the zip folder
         shell: pwsh
         run: |
           New-Item -ItemType Directory kiosk | Out-Null
           Copy-Item target/release/kiosk-main.exe, target/release/kiosk-launcher.exe,
-            target/release/examples/kioskctl.exe, dist-template/*, packaging/windows/setup.ps1,
+            dist-template/*, packaging/windows/setup.ps1,
             packaging/windows/KioskLauncher.xml, packaging/windows/README.md,
             packaging/windows/lockdown.md kiosk
           Compress-Archive kiosk kiosk-windows-x64.zip

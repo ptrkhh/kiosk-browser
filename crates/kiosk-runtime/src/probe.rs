@@ -57,7 +57,7 @@ pub async fn probe_once(url: &str, any_answer: bool) -> ProbeOutcome {
     }
 }
 
-/// The probe loop: re-reads `prober.interval(&network)` every iteration (30 s online /
+/// The probe loop: re-reads `prober.interval()` every iteration (30 s online /
 /// 10 s offline, spec §3.3) so a flip's new interval takes effect on the very next
 /// sleep, GETs `probe_url`, and on a damped flip emits BOTH the matching
 /// `net.online`/`net.offline` telemetry event and the FSM event.
@@ -79,7 +79,7 @@ pub async fn run(
     // online. A check url the operator chose must still succeed.
     let any_answer = probe_url != network.connectivity_check_url;
     loop {
-        let wait = prober.interval(&network);
+        let wait = prober.interval();
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = tokio::time::sleep(wait) => {}

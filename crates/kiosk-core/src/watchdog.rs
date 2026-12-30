@@ -10,7 +10,7 @@ use crate::logging::event::Event as LogEvent;
 pub const EXIT_STAFF: i32 = 86;
 /// The screen stopped answering.
 pub const EXIT_HANG: i32 = 70;
-/// No page came up within `startup_grace_s`.
+/// No page came up in time.
 pub const EXIT_NO_READY: i32 = 71;
 /// The safe page was up for [`SAFE_RETRY_S`]: time to try the site again.
 pub const EXIT_SAFE_RETRY: i32 = 72;
@@ -18,6 +18,8 @@ pub const EXIT_SAFE_RETRY: i32 = 72;
 /// How long safe mode lasts before the site gets another try.
 pub const SAFE_RETRY_S: u64 = 600;
 
+/// After this long the launcher forgets earlier crashes.
+pub const HEALTHY_RUN_S: u64 = 120;
 pub const WINDOW_S: u64 = 600; // crash-loop sliding window
 pub const CRASH_LIMIT: usize = 5; // more restarts than this within the window -> safe mode
 const SAFE_FAIL_LIMIT: u32 = 3; // failed safe-mode starts in a row -> SafeModeFailed
@@ -123,8 +125,6 @@ impl Watchdog {
 mod tests {
     use super::*;
 
-    const HEALTHY_RUN_S: u64 = 120;
-
     fn restart(code: i32, backoff_s: u64, cause: &'static str) -> WatchdogEvent {
         WatchdogEvent::Restart {
             code,
@@ -188,7 +188,7 @@ mod tests {
         assert!(w.safe());
     }
 
-    /// `startup_grace_s` may be longer than `healthy_run_s`. An app that never shows a page
+    /// Even when the wait for the first page is longer than a healthy run. An app that never shows a page
     /// must still reach safe mode.
     #[test]
     fn a_start_that_never_showed_a_page_is_not_a_healthy_run() {
@@ -239,7 +239,7 @@ mod tests {
 
     #[test]
     fn the_site_gets_another_try_after_ten_minutes_of_safe_mode() {
-        // The safe page ended itself. `healthy_run_s` may be longer than that.
+        // The safe page ended itself. A healthy run may be longer than that.
         let mut w = Watchdog::new(3600);
         for now in 1..=6 {
             w.on_exit(1, 1, now);

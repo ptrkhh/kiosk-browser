@@ -14,7 +14,7 @@
 //!    reliability, so a locked-down device is never unexitable (spec §3.5).
 //!
 //! **No fail-open (cfg-12).** [`effective_gesture`] returns `None` when
-//! `kiosk.ini` has no `pin_hash` — the
+//! `kiosk.ini` has no `pin` — the
 //! gesture is DISABLED in that case: [`open_pin_pad`] and the tap-capture hook both
 //! no-op. This module only opens the pad, it never verifies anything.
 

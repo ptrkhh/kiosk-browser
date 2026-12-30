@@ -57,9 +57,16 @@ class MainActivity : Activity(), SiteEvents {
         fullScreen()
         ignoreBack()
         if (!Settings.exist(this)) {
-            cover(Message(this, "This tablet is not set up yet.\n\ngithub.com/ptrkhh/kiosk-browser/tree/main/android"))
+            cover(FirstSettings(this) {
+                cover(null)
+                begin()
+            })
             return
         }
+        begin()
+    }
+
+    private fun begin() {
         Lock.prepare(this)
         if (Lock.isFirstStart(this)) {
             Settings.forgetStarts(this)

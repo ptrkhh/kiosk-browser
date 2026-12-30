@@ -17,7 +17,6 @@ safe.
 | `kiosk-offline.mp4` | the video that plays while the site cannot be reached |
 | `kiosk-screensaver.mp4` | the screen saver; delete it if you do not want one |
 | `kiosk-credential.json` | optional, not in the zip: a Google key, to send the logs to Google Cloud |
-| `kioskctl.exe` | makes the hash for the staff PIN: `kioskctl.exe hash-pin 4291` |
 | `setup.ps1`, `KioskLauncher.xml` | optional: start at sign-in, see below |
 
 The [project page](https://github.com/ptrkhh/kiosk-browser#settings) explains the settings.
@@ -56,6 +55,9 @@ keyboard when not in tablet mode and there's no keyboard attached**.
 End the kiosk with the staff exit, copy `kiosk-main.exe` and `kiosk-launcher.exe` from the new zip
 over the old ones, and restart the PC. Do not unpack the whole zip over the folder: that would
 replace your settings.
+
+From 0.2.0: change `pin_hash` in `kiosk.ini` to the PIN itself, such as `pin = 4291`, and delete
+`kioskctl.exe`.
 
 From a version before 0.2: also copy the two videos, `kiosk-offline.mp4` and
 `kiosk-screensaver.mp4`, and take the new `kiosk.ini` as well. There is only

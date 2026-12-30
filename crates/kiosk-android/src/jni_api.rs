@@ -1,4 +1,5 @@
-//! The functions of Kotlin's `object Core`. The app calls `start` first, once per process.
+//! The functions of Kotlin's `object Core`. The app calls `start` before all but
+//! `problem`, once per process.
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -52,6 +53,17 @@ pub extern "system" fn Java_io_github_ptrkhh_kiosk_Core_start(
     let (kiosk, view) = Kiosk::start(&settings, &data, &device_id, command);
     let _ = KIOSK.set(kiosk);
     answer(&env, view)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_io_github_ptrkhh_kiosk_Core_problem(
+    mut env: JNIEnv,
+    _core: JObject,
+    ini: JString,
+) -> jstring {
+    let ini = PathBuf::from(text(&mut env, &ini));
+    env.new_string(crate::problem(&ini).unwrap_or_default())
+        .map_or(std::ptr::null_mut(), JString::into_raw)
 }
 
 #[no_mangle]

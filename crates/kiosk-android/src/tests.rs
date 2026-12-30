@@ -1,9 +1,6 @@
 use super::*;
 use std::sync::mpsc::{channel, Receiver};
 
-const PHC_1234: &str =
-    "$argon2id$v=19$m=19456,t=2,p=1$fsrz9R8cQjyfR0fI1Unrsg$yP77kmD/LziluK9uN0QEZSSJDOlEYGSeb2X9qkT1dDI";
-
 struct Started {
     kiosk: Kiosk,
     view: View,
@@ -13,9 +10,7 @@ struct Started {
 
 fn start(settings: &str) -> Started {
     let dir = tempfile::tempdir().unwrap();
-    let ini = format!(
-        "url = http://127.0.0.1:9/home\npin_hash = {PHC_1234}\nexit_taps = 3\n{settings}\n"
-    );
+    let ini = format!("url = http://127.0.0.1:9/home\npin = 1234\nexit_taps = 3\n{settings}\n");
     std::fs::write(dir.path().join("kiosk.ini"), ini).unwrap();
     let (tx, commands) = channel();
     let screen: Screen = Arc::new(move |command, url| {
@@ -115,4 +110,15 @@ fn many_starts_in_a_short_time_are_a_crash_loop() {
     assert!(!crash_loop(dir.path(), 2000 + WINDOW_S as i64));
     // A clock that was wrong before does not count as many starts.
     assert!(!crash_loop(dir.path(), 500));
+}
+
+#[test]
+fn settings_typed_on_the_tablet_are_checked_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let ini = dir.path().join("new.ini");
+    std::fs::write(&ini, "url = example.com\n").unwrap();
+    assert!(problem(&ini).unwrap().contains("https://"));
+    // No name for the device: Android has one.
+    std::fs::write(&ini, include_str!("../../../dist-template/kiosk.ini")).unwrap();
+    assert_eq!(problem(&ini), None);
 }

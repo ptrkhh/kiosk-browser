@@ -1,6 +1,6 @@
 //! The staff's way to the PIN pad: some quick taps in one place of the screen.
 //!
-//! Without a `pin_hash` there is no way to the pad at all ([`effective_gesture`]).
+//! Without a `pin` there is no way to the pad at all ([`effective_gesture`]).
 
 use kiosk_core::config::schema::{GestureRegion, Input};
 
@@ -65,15 +65,15 @@ impl TapCounter {
 pub struct EffectiveGesture {
     pub taps: u8,
     pub region: GestureRegion,
-    pub pin_hash: String,
+    pub pin: String,
 }
 
-/// `None` without a `pin_hash`: then the kiosk has no exit (cfg-12, no fail-open).
+/// `None` without a `pin`: then the kiosk has no exit (cfg-12, no fail-open).
 pub fn effective_gesture(input: &Input) -> Option<EffectiveGesture> {
     Some(EffectiveGesture {
         taps: input.exit_taps,
         region: input.exit_corner,
-        pin_hash: input.pin_hash.clone()?,
+        pin: input.pin.clone()?,
     })
 }
 
@@ -251,7 +251,7 @@ mod tests {
     fn without_a_pin_there_is_no_exit() {
         let mut input = Input::default();
         assert_eq!(effective_gesture(&input), None);
-        input.pin_hash = Some("$h".into());
+        input.pin = Some("4291".into());
         let gesture = effective_gesture(&input).unwrap();
         assert_eq!((gesture.taps, gesture.region), (7, GestureRegion::TopLeft));
     }

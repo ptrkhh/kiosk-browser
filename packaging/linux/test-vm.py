@@ -272,7 +272,7 @@ def install(pc, deb):
 
     print(pc.run(f"printf 'http://10.0.2.2:{SITE_PORT}/?a=1&b=2\\nab12\\n1234\\n' | kiosk-setup"))
     settings = pc.run("cat /etc/kiosk/kiosk.ini")
-    assert f"\nurl = http://10.0.2.2:{SITE_PORT}/?a=1&b=2\n" in settings and "\npin_hash = $argon2" in settings, settings
+    assert f"\nurl = http://10.0.2.2:{SITE_PORT}/?a=1&b=2\n" in settings and "\npin = 1234\n" in settings, settings
     pc.run("sed -i 's/$/\\r/' /etc/kiosk/kiosk.ini; kiosk-setup </dev/null")  # as saved on Windows
     assert pc.run("cat /etc/kiosk/kiosk.ini") == settings, "a second set-up changed the settings"
     print("ok: kiosk-setup", flush=True)

@@ -15,13 +15,13 @@ impl FieldError {
         reason: impl Into<String>,
         value: impl Into<String>,
     ) -> Self {
-        let mut value = value.into();
+        let (field, mut value) = (field.into(), value.into());
         // Errors are on the screen and in the logs. Two lines can have become one.
-        if value.contains("$argon2") {
+        if field == "pin" || value.to_ascii_lowercase().contains("pin") {
             value.clear();
         }
         FieldError {
-            field: field.into(),
+            field,
             reason: reason.into(),
             value,
         }

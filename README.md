@@ -3,7 +3,7 @@
 A locked-down, single-URL kiosk browser for unattended displays: Windows and Ubuntu PCs (Rust +
 Tauri 2) and Android tablets (Rust + a small Kotlin app). Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-design.md`](docs/superpowers/specs/2026-07-05-kiosk-browser-design.md).
 
-> **Status: 0.2.0, a test version.** All planned parts for Windows, Ubuntu and Android are built and
+> **Status: 0.2.1, a test version.** All planned parts for Windows, Ubuntu and Android are built and
 > tested automatically, but this version has not run on real kiosks yet: go through the
 > [checklist for real devices](docs/testing/real-device-checklist.md) first. What the app will not
 > do, on purpose, is under [Known limitations](#known-limitations).
@@ -83,7 +83,7 @@ identically.
 
 Everything is in one file, **`kiosk.ini`**. Copy it from [`dist-template/`](dist-template). On
 Windows it stays next to the programs, on Linux it goes in `/etc/kiosk`, and on Android
-[the set-up](android/README.md) copies it into the app. It is read once, when the app starts, so
+you type it in the app or [the set-up](android/README.md) copies it there. It is read once, when the app starts, so
 restart the kiosk after a change.
 
 Each line is `name = value`, and a `;` in front switches the line off. The order does not matter.
@@ -103,7 +103,7 @@ idle_reset_seconds = 60
 | `idle_reset_seconds` | `180` | go back to the start page after this long without a touch, on Android also when the screen is turned off; `0`: never |
 | `clear_data_on_reset` | `true` | also delete cookies, forms and logins at that moment |
 | `screensaver_seconds` | `0` | play the screen saver after this long without a touch (10 to 86400); `0`: never. The file that comes with the kiosk says `300` |
-| `pin_hash` | — | the PIN of the staff exit, made with `kioskctl hash-pin 4291`; without it the kiosk has no exit |
+| `pin` | — | the PIN of the staff exit, only digits; without it the kiosk has no exit |
 | `exit_taps`, `exit_corner` | `7`, `top-left` | how many taps open the PIN pad, and where: `top-left`, `top-right`, `bottom-left`, `bottom-right` or `center` |
 | `monitor`, `cursor_autohide_seconds`, `keep_awake` | `0`, `5`, `true` | which screen, hide the mouse pointer, keep the screen on |
 | `nightly_reload` | off | reload the site every day, for example at `03:00` |
@@ -133,8 +133,8 @@ field. It does not open for fields inside a frame from another page or in a clos
 Android uses the tablet's own keyboard. It is asked not to remember what visitors type.
 
 The file is not signed: whoever can change it decides what the kiosk shows. Make sure the kiosk
-account can read but not change it. The few settings that are not listed here, such as
-timings of the connection check, are in [`schema.rs`](crates/kiosk-core/src/config/schema.rs).
+account can read but not change it. Whoever can read it knows the PIN. Two rarely used settings that
+are not listed here are in [`schema.rs`](crates/kiosk-core/src/config/schema.rs).
 
 <a id="old-settings"></a>**From a version before 0.2:** there were two files, and `kiosk-config.json` had
 the rules of the site. Move its settings into a new `kiosk.ini` and delete it; until then the kiosk
@@ -142,15 +142,17 @@ shows a page that says so. The names are the same without the part before the do
 now `zoom`), except `log_level`, `log_url_detail`,
 `log_max_mb`, `exit_taps` and `exit_corner`. A Google key must be called `kiosk-credential.json`.
 
+**From 0.2.0:** write `pin = 4291` instead of `pin_hash`, and `nightly_reload` instead of
+`restart_app`; until then the kiosk shows a page that says so. The settings for the time zone and for
+the timing of internal checks are gone.
+
 ## Staff exit
 
 Tap seven times in the top left corner and type the PIN. On Windows and Linux Ctrl+Alt+Shift+K opens
 the PIN pad too. The kiosk then ends and stays closed until the next start.
 
-Without a `pin_hash` there is no exit in the app, only the ways the operating system leaves open.
-`kioskctl` makes the hash. It comes with the Windows zip and the Linux package, where
-`kiosk-setup` runs it for you; from the source code it is
-`cargo run -p kiosk-core --example kioskctl -- hash-pin 4291`.
+Without a `pin` there is no exit in the app, only the ways the operating system leaves open. Use
+another PIN on each device.
 
 ## Lock the device down
 

@@ -22,7 +22,7 @@ function Get-PageLoads { @(Select-String -Path $serverLog -SimpleMatch "GET /ope
 function Start-Kiosk([string]$Page, [hashtable]$Maintenance) {
     Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
     $script:page = $Page
-    $settings = @{ url = "http://127.0.0.1:8099/$Page"; idle_reset_seconds = 0; health_sample_s = 10 } + $Maintenance
+    $settings = @{ url = "http://127.0.0.1:8099/$Page"; idle_reset_seconds = 0 } + $Maintenance
     $settings.GetEnumerator() | ForEach-Object { "$($_.Key) = $($_.Value)" } | Set-Content "$folder\kiosk.ini"
     $script:loads = Get-PageLoads
     $script:launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
@@ -38,6 +38,7 @@ $site = New-Item -ItemType Directory "$env:TEMP\kiosk-memory\site"
 # The page itself can come from the browser's cache, so it tells the server that it is open.
 $opened = '<script>fetch("/opened?" + location.pathname.slice(1) + "&" + Math.random())</script>'
 Set-Content "$site\plain.html" "<!doctype html><title>plain</title><h1>plain page</h1>$opened"
+# The kiosk measures once a minute, and restarts after five times too much.
 # 10 MB every second, up to 700 MB.
 Set-Content "$site\leak.html" ('<!doctype html>' + $opened + @'
 <title>leak</title><h1>leaking page</h1>
@@ -56,16 +57,22 @@ Stop-Kiosk
 
 $limit = $plain + 300
 Start-Kiosk leak.html @{ max_webview_mem_mb = $limit }
-Check "above $limit MB the kiosk restarts" (Wait-For 240 { Get-Events 'watchdog.restart' })
+Check "above $limit MB the kiosk restarts" (Wait-For 480 { Get-Events 'watchdog.restart' })
 Check 'because of the limit' (@(Get-Events 'watchdog.restart')[0].code -eq 80)
 Check 'and opens the page again' (Wait-For 60 { (Get-PageLoads) -ge $loads + 2 })
 Check 'without the safe page' (-not (Get-Events 'watchdog.safe_mode'))
 Stop-Kiosk
 
-Start-Kiosk leak.html @{ max_webview_mem_mb = 0; nightly_reload = (Get-Date).AddMinutes(3).ToString('HH:mm') }
-Check 'the nightly reload opens the page again' (Wait-For 240 { (Get-PageLoads) -ge $loads + 2 })
+$night = (Get-Date).AddMinutes(4)
+$night = $night.AddSeconds(-$night.Second)
+# Or the new page would have filled the memory again before the next measurement.
+$until = ([DateTimeOffset]$night).ToUnixTimeMilliseconds()
+(Get-Content "$site\leak.html" -Raw).Replace('kept.length < 70', "kept.length < 70 && Date.now() < $until") |
+    Set-Content "$site\night.html"
+Start-Kiosk night.html @{ max_webview_mem_mb = 0; nightly_reload = $night.ToString('HH:mm') }
+Check 'the nightly reload opens the page again' (Wait-For 300 { (Get-PageLoads) -ge $loads + 2 })
 $peak = (Get-Memory | Measure-Object -Maximum).Maximum
-Start-Sleep 25
+Start-Sleep 70
 $after = (Get-Memory)[-1]
 Write-Host "$peak MB before the reload, $after MB after it."
 Check 'the memory is free again' ($after -lt $peak - 200)

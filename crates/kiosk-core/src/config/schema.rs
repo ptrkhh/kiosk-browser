@@ -32,10 +32,6 @@ pub struct Device {
     pub site: String,
     /// The Google Cloud project. `None`: the one in the key file.
     pub project_id: Option<String>,
-    /// How long the first page may take.
-    pub startup_grace_s: u64,
-    /// After this long the launcher forgets earlier crashes.
-    pub healthy_run_s: u64,
 }
 
 impl Default for Device {
@@ -45,8 +41,6 @@ impl Default for Device {
             device_id: None,
             site: "kiosk".into(),
             project_id: None,
-            startup_grace_s: 90,
-            healthy_run_s: 120,
         }
     }
 }
@@ -120,8 +114,8 @@ pub enum GestureRegion {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Input {
     pub allow_text_selection: bool,
-    /// Without it there is no staff exit (spec cfg-12).
-    pub pin_hash: Option<String>,
+    /// Only digits. Without it there is no staff exit (spec cfg-12).
+    pub pin: Option<String>,
     pub exit_taps: u8,
     pub exit_corner: GestureRegion,
 }
@@ -130,7 +124,7 @@ impl Default for Input {
     fn default() -> Self {
         Input {
             allow_text_selection: false,
-            pin_hash: None,
+            pin: None,
             exit_taps: 7,
             exit_corner: GestureRegion::TopLeft,
         }
@@ -140,16 +134,12 @@ impl Default for Input {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Network {
     pub connectivity_check_url: String,
-    pub probe_online_s: u64,
-    pub probe_offline_s: u64,
 }
 
 impl Default for Network {
     fn default() -> Self {
         Network {
             connectivity_check_url: "https://www.gstatic.com/generate_204".into(),
-            probe_online_s: 30,
-            probe_offline_s: 10,
         }
     }
 }
@@ -157,8 +147,6 @@ impl Default for Network {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Maintenance {
     pub nightly_reload: Option<String>,
-    pub restart_app: Option<String>,
-    pub timezone: Option<String>,
     pub max_webview_mem_mb: u64,
 }
 
@@ -166,8 +154,6 @@ impl Default for Maintenance {
     fn default() -> Self {
         Maintenance {
             nightly_reload: None,
-            restart_app: None,
-            timezone: None,
             max_webview_mem_mb: 1500,
         }
     }
@@ -189,7 +175,6 @@ pub struct Logging {
     pub max_mb: u64,
     #[serde(rename = "log_url_detail")]
     pub url_detail: UrlDetail,
-    pub health_sample_s: u64,
 }
 
 impl Default for Logging {
@@ -198,7 +183,6 @@ impl Default for Logging {
             level: "info".into(),
             max_mb: 50,
             url_detail: UrlDetail::Path,
-            health_sample_s: 60,
         }
     }
 }

@@ -47,7 +47,7 @@ function Click-Screen {
 # As people do it: unpacked on the drive, where every account may change it, and then moved.
 Expand-Archive -LiteralPath $Zip -DestinationPath "$env:SystemDrive\"
 Move-Item "$env:SystemDrive\kiosk" $folder
-foreach ($exe in 'kiosk-main.exe', 'kiosk-launcher.exe', 'kioskctl.exe') {
+foreach ($exe in 'kiosk-main.exe', 'kiosk-launcher.exe') {
     $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$folder\$exe"))
     Check "$exe runs without the Visual C++ runtime" (-not $text.Contains('VCRUNTIME140'))
 }

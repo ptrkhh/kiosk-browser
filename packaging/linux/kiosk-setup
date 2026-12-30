@@ -68,14 +68,13 @@ while ! has url || grep -q '^ *url *= *https://example.com/ *$' "$ini"; do
     *) echo "That is not an address." ;;
   esac
 done
-while ! has pin_hash; do
+while ! has pin; do
   ask "PIN for the staff exit, only digits (empty: the kiosk has no exit):"
   [ -n "$answer" ] || break
-  if hash=$(/usr/lib/kiosk/kioskctl hash-pin "$answer" 2>/dev/null); then
-    put pin_hash "$hash"
-  else
-    echo "That is not a PIN."
-  fi
+  case "$answer" in
+    *[!0-9]*) echo "That is not a PIN." ;;
+    *) put pin "$answer" ;;
+  esac
 done
 # The kiosk reads these files and cannot change them.
 chown root:kiosk-browser /etc/kiosk/*

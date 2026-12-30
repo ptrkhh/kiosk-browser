@@ -18,9 +18,6 @@ HERE = pathlib.Path(__file__).resolve().parent
 APP = "io.github.ptrkhh.kiosk"
 DOOR = f"content://{APP}.setup"
 SITE, OTHER = 8099, 8098
-# "1234"; the same hash as in the tests of kiosk-core.
-PIN_HASH = ("$argon2id$v=19$m=19456,t=2,p=1$fsrz9R8cQjyfR0fI1Unrsg"
-            "$yP77kmD/LziluK9uN0QEZSSJDOlEYGSeb2X9qkT1dDI")
 
 # Green, so that a screenshot shows whether it is there. It tells the server what the last visitor
 # left behind, and then leaves everything a page can leave behind.
@@ -216,16 +213,47 @@ def opens(tablet, what, action, name, seconds=90):
     return next(hit for hit in hits[before:] if hit.startswith("/found"))
 
 
+def open_icon():
+    shell(f"am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {APP}/.OpenActivity")
+
+
+def only_the_apk(tablet, args):
+    """Without a computer, as on a tablet that somebody also uses for other things."""
+    adb("install", str(args.apk))
+    shell("input keyevent HOME")
+    time.sleep(3)
+    expect("the home screen stays the tablet's own", not re.search(f"{APP}|Resolver", tablet.front()))
+    open_icon()
+    wait("a new app shows the settings to change", lambda: "Staff exit" in tablet.text(), 60)
+    tablet.pixel(0.1, 0.35, "1-settings")
+    shell("input text localhost")
+    expect("Start", tablet.press("Start"))
+    wait("a wrong address is refused", lambda: "must be a web address" in tablet.text(), 20)
+    tablet.pixel(0.1, 0.35, "2-refused")
+    shell("input keyevent " + "DEL " * len("localhost"))
+    for line in (f"http://localhost:{SITE}/", "pin=1234", "exit_taps=3", "device_id=simulated"):
+        shell(f"input text {line}; input keyevent ENTER")
+    tablet.pixel(0.1, 0.35, "3-typed")
+    opens(tablet, "after Start", lambda: expect("Start", tablet.press("Start")), "4-start")
+    wait("the screen is pinned", lambda: "locked=true" in tablet.state(), 60)
+    opens(tablet, "after the app is killed", lambda: shell(f"kill -9 $(pidof {APP})"), "5-killed")
+    wait("the screen is pinned again", lambda: "locked=true" in tablet.state(), 60)
+    tablet.ask_for_pin()
+    tablet.enter_pin()
+    shell("input keyevent HOME")
+    time.sleep(3)
+    expect("after the staff exit the tablet is a normal one", APP not in tablet.front())
+    opens(tablet, "the kiosk's icon", open_icon, "6-icon")
+
+
 def use(tablet, args):
     settings = pathlib.Path(tempfile.mkdtemp())
     write = lambda idle, saver: (settings / "kiosk.ini").write_text(
-        f"url = http://localhost:{SITE}/\ndevice_id = simulated\npin_hash = {PIN_HASH}\nexit_taps = 3\n"
+        f"url = http://localhost:{SITE}/\ndevice_id = simulated\npin = 1234\nexit_taps = 3\n"
         f"idle_reset_seconds = {idle}\nscreensaver_seconds = {saver}\n"
-        f"connectivity_check_url = http://localhost:{SITE}/check\nprobe_online_s = 5\nprobe_offline_s = 5\n")
+        f"connectivity_check_url = http://localhost:{SITE}/check\n")
     set_up = lambda: print(subprocess.run([HERE.parent / "setup/setup-usb.sh", args.apk, settings], check=True,
                                           capture_output=True, text=True, timeout=300).stdout[-600:], flush=True)
-    open_icon = lambda: shell("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
-                              f" -n {APP}/.OpenActivity")
     full = args.lock == "full"
     if not full:
         shell("pm create-user somebody")  # as with an account: no full lock
@@ -279,7 +307,7 @@ def use(tablet, args):
 
     adb("reverse", "--remove", f"tcp:{SITE}")
     wait("without a connection the offline video plays",
-         lambda: not tablet.shows_site() and max(tablet.pixel(0.1, 0.1, "8-offline")) > 20, 60)
+         lambda: not tablet.shows_site() and max(tablet.pixel(0.1, 0.1, "8-offline")) > 20, 120)
     cached = hits.count("/cached.js")
     opens(tablet, "with the connection back", connect, "9-online")
     expect("the browser keeps files", hits.count("/cached.js") == cached)
@@ -382,7 +410,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--apk", type=pathlib.Path, required=True)
     parser.add_argument("--screens", type=pathlib.Path, required=True)
-    parser.add_argument("--lock", choices=("full", "weak"), required=True)
+    parser.add_argument("--lock", choices=("full", "weak", "apk"), required=True,
+                        help="apk: only the app, set up on the tablet itself")
     args = parser.parse_args()
     args.screens.mkdir(parents=True, exist_ok=True)
     for port in (SITE, OTHER):
@@ -397,7 +426,7 @@ def main():
     shell("settings put global hide_error_dialogs 1")  # a slow emulator: "System UI isn't responding"
     tablet = Tablet(args.screens, args.lock == "full")
     try:
-        use(tablet, args)
+        (only_the_apk if args.lock == "apk" else use)(tablet, args)
     except BaseException:
         tablet.pixel(0.5, 0.5, "failed")
         (args.screens / "kiosk.jsonl").write_text(shell(f"content read --uri {DOOR}/logs", check=False))
