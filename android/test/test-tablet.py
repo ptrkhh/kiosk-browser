@@ -373,6 +373,14 @@ def use(tablet, args):
         time.sleep(75)  # longer than the kiosk waits for a page
         shell("input keyevent WAKEUP")
         wait("and it is there when the tablet wakes up", lambda: tablet.shows_site("12-awake"), 20)
+        shell("input keyevent SLEEP")
+        adb("reverse", "--remove", f"tcp:{SITE}")
+        time.sleep(75)  # the connection check fails twice
+        before = len(hits)
+        connect()
+        shell("input keyevent WAKEUP")
+        wait("also when it had no connection while it slept", lambda: tablet.shows_site("12-awake-again"), 10)
+        expect("because it asked for the site again", "/" in hits[before:])
 
     write(0, 0)
 

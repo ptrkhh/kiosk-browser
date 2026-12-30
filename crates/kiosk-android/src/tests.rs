@@ -91,6 +91,21 @@ fn a_sleeping_tablet_forgets_the_visitor_unless_the_reset_is_off() {
     assert!(command.is_err(), "{command:?}");
 }
 
+/// A tablet can switch its network off while it sleeps.
+#[test]
+fn a_tablet_that_wakes_up_with_the_offline_video_tries_the_site_at_once() {
+    let started = start("");
+    let home = started.opens();
+    started.kiosk.event("shown");
+    started.kiosk.event("woke");
+    let command = started.commands.recv_timeout(Duration::from_millis(500));
+    assert!(command.is_err(), "the site stays: {command:?}");
+    started.kiosk.event("failed");
+    assert_eq!(started.next().0, "offline");
+    started.kiosk.event("woke");
+    assert_eq!(started.next(), ("site".to_string(), home));
+}
+
 /// Another app would come up over the kiosk.
 #[test]
 fn the_scheme_list_opens_no_other_app() {
