@@ -49,7 +49,23 @@ mod windows_impl {
         telem.nav_error(reason);
     }
 
+    fn clear_clipboard() -> windows::core::Result<()> {
+        use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard};
+        unsafe {
+            OpenClipboard(None)?;
+            let emptied = EmptyClipboard();
+            CloseClipboard()?;
+            emptied
+        }
+    }
+
     pub fn clear(window: &tauri::WebviewWindow, tx: mpsc::Sender<AppEvent>, telem: Telemetry) {
+        if let Err(e) = clear_clipboard() {
+            report_failure(
+                &telem,
+                &format!("clear_profile: clipboard not cleared: {e}"),
+            );
+        }
         // Cloned so the outer `with_webview`-failure branch below still has its own
         // handle after the inner closure (which needs its own `move`d copies) runs.
         let tx_outer = tx.clone();
@@ -149,14 +165,22 @@ mod windows_impl {
 
 #[cfg(not(windows))]
 mod linux_impl {
+    use std::cell::OnceCell;
+
+    use gtk::gdk;
     use kiosk_core::app::state::Event as AppEvent;
     use tokio::sync::mpsc;
     use webkit2gtk::{
-        gio, glib, CookieManagerExt, WebContextExt, WebViewExt, WebsiteDataManagerExt,
-        WebsiteDataManagerExtManual, WebsiteDataTypes,
+        gio, glib, glib::prelude::ObjectExt, CookieManagerExt, WebContextExt, WebViewExt,
+        WebViewSessionState, WebsiteDataManagerExt, WebsiteDataManagerExtManual, WebsiteDataTypes,
     };
 
     use crate::telemetry::Telemetry;
+
+    thread_local! {
+        /// The way back as it was at the first clear, which runs before the site opens.
+        static NO_HISTORY: OnceCell<Option<WebViewSessionState>> = const { OnceCell::new() };
+    }
 
     fn report_failure(telem: &Telemetry, reason: &str) {
         eprintln!("clear: {reason}");
@@ -176,6 +200,13 @@ mod linux_impl {
         let telem_outer = telem.clone();
         let result = window.with_webview(move |platform_webview| {
             let webview = platform_webview.inner();
+            // Without a keyboard, mouse or touch screen nobody copied anything, and GTK would crash.
+            if gdk::Display::default().is_some_and(|d| d.default_seat().is_some()) {
+                for clipboard in [gdk::SELECTION_CLIPBOARD, gdk::SELECTION_PRIMARY] {
+                    gtk::Clipboard::get(&clipboard).set_text("");
+                }
+            }
+            NO_HISTORY.with(|state| _ = state.get_or_init(|| webview.session_state()));
             let Some(manager) = webview.context().and_then(|c| c.website_data_manager()) else {
                 report_failure(
                     &telem,
@@ -193,6 +224,7 @@ mod linux_impl {
             }
             let telem_done = telem.clone();
             let tx_done = tx.clone();
+            let webview = glib::SendWeakRef::from(webview.downgrade());
             // `TimeSpan::from_seconds(0)` means *all data, all time* — it is not a
             // placeholder, do not "fix" it.
             manager.clear(
@@ -208,6 +240,12 @@ mod linux_impl {
                             ),
                         );
                     }
+                    // Going back would open the last visitor's pages, addresses and all.
+                    NO_HISTORY.with(|state| {
+                        if let (Some(Some(state)), Some(webview)) = (state.get(), webview.upgrade()) {
+                            webview.restore_session_state(state);
+                        }
+                    });
                     // Success OR failure: the gate must release either way.
                     let _ = tx_done.try_send(AppEvent::ProfileCleared);
                 },

@@ -28,8 +28,9 @@ class Video(context: Context, private val name: String) : SurfaceView(context), 
         holder.addCallback(this)
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) =
-        play(holder, File(Settings.folder(context), name).takeIf { it.exists() })
+    private val start = Runnable { play(holder, File(Settings.folder(context), name).takeIf { it.exists() }) }
+
+    override fun surfaceCreated(holder: SurfaceHolder) = start.run()
 
     /** The owner's video, or the one in the app if there is none or it does not work. */
     private fun play(holder: SurfaceHolder, own: File?) {
@@ -37,7 +38,8 @@ class Video(context: Context, private val name: String) : SurfaceView(context), 
             Core.log("warn", "$name cannot be played ($reason)")
             player?.release()
             player = null
-            if (own != null) play(holder, null)
+            // Nobody may touch the screen for weeks.
+            if (own != null) play(holder, null) else postDelayed(start, 60_000)
         }
         player = MediaPlayer()
         player?.apply {
@@ -63,6 +65,7 @@ class Video(context: Context, private val name: String) : SurfaceView(context), 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        removeCallbacks(start)
         player?.release()
         player = null
     }

@@ -3,5 +3,8 @@
 # Ubuntu 24.04's cage (0.1.5) always ends with 0, so after a technician exit (86) systemd would
 # start the kiosk again.
 status="$XDG_RUNTIME_DIR/launcher-status"
+# On Ubuntu Desktop sound goes to PipeWire, which only runs for people who log in. The kiosk uses the
+# sound card itself, or what the owner wrote in asound.conf.
+{ echo 'pcm.!default cards.pcm.default'; cat /etc/asound.conf; } >"$HOME/.asoundrc" 2>/dev/null
 cage -- sh -c '"$1" --config /etc/kiosk; echo $? > "$0"' "$status" "${0%/*}/kiosk-launcher"
 exit "$(cat "$status")" # no file: cage itself failed, and so does this

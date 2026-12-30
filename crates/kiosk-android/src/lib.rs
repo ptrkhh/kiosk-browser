@@ -52,6 +52,7 @@ pub struct Kiosk {
     pin: PinPadState,
     taps: Mutex<Option<(TapCounter, EffectiveGesture)>>,
     idle_reset: bool,
+    home: String,
     tx: mpsc::Sender<AppEvent>,
     cancel: CancellationToken,
     _runtime: tokio::runtime::Runtime,
@@ -183,6 +184,7 @@ impl Kiosk {
             pin: PinPadState::new(pin, data.to_path_buf()),
             taps: Mutex::new(gesture.map(|g| (TapCounter::new(g.taps, TAP_WINDOW_MS), g))),
             idle_reset: config.content.idle_reset_seconds > 0,
+            home,
             tx,
             cancel,
             _runtime: runtime,
@@ -200,7 +202,8 @@ impl Kiosk {
 
     /// `failed`: the site did not load. `cleared`: the visitor's data is deleted. `touched`: a
     /// touch ended the screen saver. `shown`: the site is on the screen. `slept`: the screen went
-    /// off, and the idle timer stands still until it is on again.
+    /// off, and the idle timer stands still until it is on again. `woke`: it is on again, and the
+    /// offline video may be there only because the tablet had switched its network off.
     pub fn event(&self, name: &str) {
         let event = match name {
             "failed" => AppEvent::NavigationFailed,
@@ -209,6 +212,9 @@ impl Kiosk {
             "shown" => AppEvent::SiteShown,
             "slept" if self.idle_reset => AppEvent::IdleExpired,
             "slept" => return,
+            "woke" => AppEvent::ConfigApplied {
+                url: self.home.clone(),
+            },
             _ => return debug_assert!(false, "unknown event {name}"),
         };
         let _ = self.tx.try_send(event);

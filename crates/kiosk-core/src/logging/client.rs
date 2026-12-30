@@ -322,7 +322,6 @@ impl GclClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::schema::UrlDetail;
     use crate::logging::auth::ServiceAccount;
     use crate::logging::entry::{EntryContext, LogEntry};
     use crate::logging::event::Event;
@@ -489,7 +488,6 @@ mod tests {
             device_id: "lobby-01".into(),
             site: "hq".into(),
             app_version: "0.1.0".into(),
-            url_detail: UrlDetail::Path,
         }
     }
 

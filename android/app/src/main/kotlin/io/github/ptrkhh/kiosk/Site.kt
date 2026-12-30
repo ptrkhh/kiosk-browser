@@ -36,6 +36,7 @@ import androidx.annotation.RequiresApi
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.io.File
 
 /** What the owner's page says back. All on the main thread, but [typed]. */
 interface SiteEvents {
@@ -184,8 +185,13 @@ class Site(
             if (url.startsWith("http") && !Core.allowed(url, true)) events.strayed()
         }
 
+        /** The page has arrived. Unlike the next one this also comes while the screen is off. */
+        override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = Core.event("shown")
+
         override fun onPageCommitVisible(view: WebView, url: String) {
             visible = true
+            // As in every browser. Black until now, so that nothing flashes between two pages.
+            view.setBackgroundColor(android.graphics.Color.WHITE)
             events.shown()
         }
 
@@ -199,7 +205,7 @@ class Site(
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             handler.cancel()
-            if (error.url == view.url || !visible) fail("certificate: $error")
+            if (error.url == view.url || !visible) fail("certificate: problem ${error.primaryError}")
         }
 
         override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {
@@ -278,8 +284,15 @@ class Site(
          */
         private val CLEARS_ALL = WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)
 
-        /** Requests of service workers do not go through a web view. Once per process. */
-        fun watchServiceWorkers(clearData: Boolean) {
+        private var started = false
+
+        /** Before the first web view. Again in the same process it only sets the same rules. */
+        fun start(context: Context, clearData: Boolean) {
+            // Killed within half a minute of a visitor's first step, an old web view does not know
+            // any more what it has to delete. The folder itself must stay: Android has just made it.
+            if (clearData && !started) File(context.dataDir, "app_webview").listFiles()?.forEach { it.deleteRecursively() }
+            started = true
+            // Requests of service workers do not go through a web view.
             val none = clearData && !CLEARS_ALL
             ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
                 override fun shouldInterceptRequest(request: WebResourceRequest) =

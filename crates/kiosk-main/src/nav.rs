@@ -26,6 +26,7 @@ use kiosk_core::nav::BlockReason;
 use tokio::sync::mpsc;
 
 use crate::nav_policy::{NavPolicy, SharedNavPolicy};
+use crate::scheme_guard;
 use crate::telemetry::Telemetry;
 
 /// Pure, host-testable (compiled on all targets): does a navigation to `url` feed the
@@ -71,8 +72,14 @@ pub(crate) fn should_block(
     url: &str,
     is_main_frame: bool,
 ) -> Option<BlockReason> {
-    if !is_main_frame || !crate::nav_policy::is_remote_origin(url) {
+    if !is_main_frame {
         return None;
+    }
+    let other_app = scheme_guard::navigation_block_reason(url, policy.scheme_allowlist());
+    // A browser opens some addresses that `Url` cannot read, so those are for `decision_for`.
+    let own_page = tauri::Url::parse(url).is_ok() && !crate::nav_policy::is_remote_origin(url);
+    if other_app.is_some() || own_page {
+        return other_app;
     }
     policy.decision_for(url).block_reason()
 }
@@ -166,6 +173,7 @@ mod windows_impl {
             use webview2_com::Microsoft::Web::WebView2::Win32::{
                 ICoreWebView2, ICoreWebView2ContentLoadingEventArgs,
                 ICoreWebView2NavigationCompletedEventArgs,
+                ICoreWebView2NavigationCompletedEventArgs2,
                 ICoreWebView2NavigationStartingEventArgs, ICoreWebView2NewWindowRequestedEventArgs,
                 COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
                 COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
@@ -175,6 +183,8 @@ mod windows_impl {
                 ContentLoadingEventHandler, NavigationCompletedEventHandler,
                 NavigationStartingEventHandler, NewWindowRequestedEventHandler,
             };
+
+            use windows::core::Interface;
 
             let controller = platform_webview.controller();
             let webview2 = match controller.CoreWebView2() {
@@ -250,6 +260,12 @@ mod windows_impl {
                     args.NavigationId(&mut nav_id)?;
                     let mut is_error_page = windows::core::BOOL(0);
                     args.IsErrorPage(&mut is_error_page)?;
+                    // Not `NavigationCompleted`: a page with a camera stream never gets there. Any
+                    // page counts, also the bundled offline page: the self-check asks "is the app
+                    // alive and rendering", not "is the site reachable".
+                    if !is_error_page.as_bool() {
+                        let _ = ready.set(ready_window.clone());
+                    }
                     if let Some(load) = loads_content.borrow_mut().get_mut(&nav_id) {
                         load.on_screen = Some(if is_error_page.as_bool() {
                             OnScreen::ErrorPage
@@ -301,13 +317,6 @@ mod windows_impl {
                     let mut is_success = windows::core::BOOL(0);
                     args.IsSuccess(&mut is_success)?;
 
-                    // Any page counts, also the bundled offline page: the self-check asks "is
-                    // the app alive and rendering", not "is the site reachable". So this must
-                    // run BEFORE the `feeds_fsm` filter below.
-                    if is_success.as_bool() {
-                        let _ = ready.set(ready_window.clone());
-                    }
-
                     // C1: only genuine remote/content navigations reach the FSM. An
                     // app-origin bundled page or an
                     // uncorrelated navId (e.g. the very first boot splash, whose
@@ -318,6 +327,15 @@ mod windows_impl {
                     };
 
                     if is_success.as_bool() {
+                        return Ok(());
+                    }
+                    // "Not found" and the like are no success for WebView2. The server's own page
+                    // is on the screen then, as in every browser; from 500 on the site is broken.
+                    let mut http = 0;
+                    if let Ok(args) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                        args.HttpStatusCode(&mut http)?;
+                    }
+                    if (400..500).contains(&http) {
                         return Ok(());
                     }
                     let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
@@ -381,7 +399,7 @@ mod windows_impl {
 /// `load-failed-with-tls-errors` are `WebKitWebView`-level signals that track the **main
 /// frame's** load only, so a sub-frame's (iframe's) load never fires them —
 /// `webkit2gtk-2.0.2`'s bindings (`web_view.rs:2287,2316,2355`) give signatures only, no
-/// doc text confirming frame scope. The failure latch depends on this holding.
+/// doc text confirming frame scope.
 ///
 /// Measured on WebKitGTK 2.52.3 by disabling [`is_policy_cancellation`] (forcing it to
 /// `false`) and re-running smoke scenarios 2 and 5: **both stayed green with
@@ -399,12 +417,11 @@ mod windows_impl {
 ///   [`is_policy_cancellation`] is load-bearing for those.
 #[cfg(not(windows))]
 mod linux_impl {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
     use kiosk_core::app::state::Event as AppEvent;
     use tokio::sync::mpsc;
-    use webkit2gtk::{LoadEvent, NetworkError, PolicyError, WebViewExt};
+    use webkit2gtk::{
+        LoadEvent, NetworkError, PolicyError, URIResponseExt, WebResourceExt, WebViewExt,
+    };
 
     use crate::nav_policy::SharedNavPolicy;
     use crate::telemetry::Telemetry;
@@ -436,34 +453,29 @@ mod linux_impl {
         let result = window.with_webview(move |platform_webview| {
             let webview = platform_webview.inner();
 
-            // One latch, GTK-main-thread-only, so `Rc<Cell<..>>` is sufficient.
-            let failed = Rc::new(Cell::new(false));
-
-            let failed_changed = failed.clone();
             let tx_changed = tx.clone();
+            let telem_changed = telem.clone();
             webview.connect_load_changed(move |wv, event| {
-                match event {
-                    // The only per-load boundary WebKit gives us: a load-failed with no
-                    // following FINISHED must not hide the next page that loads fine.
-                    LoadEvent::Started => failed_changed.set(false),
-                    LoadEvent::Committed => {
-                        if wv.uri().is_some_and(|u| super::feeds_fsm(&u)) {
-                            let _ = tx_changed.try_send(AppEvent::SiteShown);
-                        }
-                    }
-                    LoadEvent::Finished => {
-                        // Any page counts, also the bundled offline page: the self-check
-                        // asks "is the app alive and rendering", not "is the site
-                        // reachable".
-                        if !failed_changed.get() {
-                            let _ = ready.set(ready_window.clone());
-                        }
-                    }
-                    _ => {}
+                // Not `Finished`: a page with a camera stream never gets there.
+                if event != LoadEvent::Committed {
+                    return;
                 }
+                // Any page counts, also the bundled offline page: the self-check asks "is the
+                // app alive and rendering", not "is the site reachable".
+                let _ = ready.set(ready_window.clone());
+                if !wv.uri().is_some_and(|u| super::feeds_fsm(&u)) {
+                    return;
+                }
+                let response = wv.main_resource().and_then(|r| r.response());
+                let status = response.map_or(0, |r| r.status_code());
+                let _ = tx_changed.try_send(if status >= 500 {
+                    telem_changed.nav_error(&format!("HTTP {status}"));
+                    AppEvent::NavigationFailed
+                } else {
+                    AppEvent::SiteShown
+                });
             });
 
-            let failed_load = failed.clone();
             let tx_load = tx.clone();
             let telem_load = telem.clone();
             webview.connect_load_failed(move |wv, _event, failing_uri, err| {
@@ -477,11 +489,9 @@ mod linux_impl {
                     return true;
                 }
                 if is_policy_cancellation(err) || is_cancelled_load(err) {
-                    // No AppEvent, no telemetry, no latch change: the page that is already up
-                    // is fine.
+                    // No AppEvent, no telemetry: the page that is already up is fine.
                     return true;
                 }
-                failed_load.set(true);
                 // Both the FSM event and the telemetry sit inside the remote-origin
                 // filter, mirroring Windows where `nav_error` sits after the `feeds_fsm`
                 // early return. App-origin load failures stay silent.
@@ -492,11 +502,9 @@ mod linux_impl {
                 true
             });
 
-            let failed_tls = failed;
             let tx_tls = tx;
             let telem_tls = telem;
             webview.connect_load_failed_with_tls_errors(move |_wv, failing_uri, _cert, _errors| {
-                failed_tls.set(true);
                 if super::feeds_fsm(failing_uri) {
                     telem_tls.nav_error("tls_error");
                     let _ = tx_tls.try_send(AppEvent::NavigationFailed);
@@ -646,6 +654,29 @@ mod tests {
             should_block(&p, "http://kioskasset.localhost/kiosk-offline.mp4", true),
             None
         );
+    }
+
+    #[test]
+    fn an_address_that_cannot_be_read_is_blocked() {
+        let p = policy(&[], "https://home.test/app");
+        assert_eq!(
+            should_block(&p, "https://xn--a.evil.test/x", true),
+            Some(BlockReason::Unparseable)
+        );
+    }
+
+    /// `window.open('file:///C:/')` reaches the guard as the kiosk's own navigation on Windows.
+    #[test]
+    fn a_file_or_another_app_is_blocked_but_an_empty_page_is_not() {
+        let p = policy(&[], "https://home.test/app");
+        for url in ["file:///C:/", "edge://settings", "ms-settings:"] {
+            assert_eq!(
+                should_block(&p, url, true),
+                Some(BlockReason::SchemeNotAllowed),
+                "{url}"
+            );
+        }
+        assert_eq!(should_block(&p, "about:blank", true), None);
     }
 
     #[test]

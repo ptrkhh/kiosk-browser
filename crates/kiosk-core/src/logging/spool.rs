@@ -696,7 +696,6 @@ impl Spool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::schema::UrlDetail;
     use crate::logging::entry::{EntryContext, LogEntry};
     use crate::logging::event::Event;
     use crate::logging::time::TrustedClock;
@@ -708,7 +707,6 @@ mod tests {
             device_id: "d1".into(),
             site: "s".into(),
             app_version: "0.1.0".into(),
-            url_detail: UrlDetail::Path,
         }
     }
 

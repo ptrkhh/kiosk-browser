@@ -90,6 +90,7 @@ enum Verdict {
     Both,
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn classify_user_media(audio: bool, video: bool) -> Verdict {
     match (audio, video) {
         (false, false) => Verdict::Deny,
@@ -101,7 +102,14 @@ fn classify_user_media(audio: bool, video: bool) -> Verdict {
 
 #[cfg(windows)]
 mod windows_impl {
-    use windows::core::Interface;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2, ICoreWebView2DevToolsProtocolEventReceivedEventArgs, ICoreWebView2_11,
+    };
+    use webview2_com::{
+        take_pwstr, CallDevToolsProtocolMethodCompletedHandler,
+        DevToolsProtocolEventReceivedEventHandler,
+    };
+    use windows::core::{w, Interface, HSTRING, PWSTR};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Storage::EnhancedStorage::PKEY_EdgeGesture_DisableTouchWhenFullscreen;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -111,6 +119,69 @@ mod windows_impl {
 
     use crate::nav_policy::{permission_allowed, SharedNavPolicy};
     use crate::telemetry::Telemetry;
+
+    /// The system's file window shows every file, also the settings and the Google key. WebView2 has
+    /// no setting for it; this is how test tools keep it closed. A frame from another site has a
+    /// session of its own, and so has a frame in it.
+    unsafe fn no_file_windows(
+        webview2: &ICoreWebView2,
+        telem: &Telemetry,
+    ) -> windows::core::Result<()> {
+        let webview2 = webview2.cast::<ICoreWebView2_11>()?;
+        let attached = webview2.GetDevToolsProtocolEventReceiver(w!("Target.attachedToTarget"))?;
+        let (page, warn) = (webview2.clone(), telem.clone());
+        let handler = DevToolsProtocolEventReceivedEventHandler::create(Box::new(
+            move |_sender, args: Option<ICoreWebView2DevToolsProtocolEventReceivedEventArgs>| {
+                let Some(args) = args else { return Ok(()) };
+                let mut json = PWSTR::null();
+                args.ParameterObjectAsJson(&mut json)?;
+                let target: serde_json::Value =
+                    serde_json::from_str(&take_pwstr(json)).unwrap_or_default();
+                if target["targetInfo"]["type"] == "iframe" {
+                    let session = target["sessionId"].as_str().unwrap_or_default();
+                    no_file_window_in(&page, session, &warn);
+                }
+                Ok(())
+            },
+        ));
+        attached.add_DevToolsProtocolEventReceived(&handler, &mut 0)?;
+        std::mem::forget(attached); // it must stay as long as the window
+        no_file_window_in(&webview2, "", telem);
+        Ok(())
+    }
+
+    /// An empty `session` is the page itself.
+    unsafe fn no_file_window_in(webview2: &ICoreWebView2_11, session: &str, telem: &Telemetry) {
+        for (method, parameters) in [
+            ("Page.enable", "{}"),
+            (
+                "Page.setInterceptFileChooserDialog",
+                r#"{"enabled":true,"cancel":true}"#,
+            ),
+            (
+                "Target.setAutoAttach",
+                r#"{"autoAttach":true,"waitForDebuggerOnStart":false,"flatten":true}"#,
+            ),
+        ] {
+            let warn = telem.clone();
+            let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                move |result, _json| {
+                    if let Err(e) = result {
+                        warn.config_warn("hardening.file_window", &format!("{method}: {e}"));
+                    }
+                    Ok(())
+                },
+            ));
+            if let Err(e) = webview2.CallDevToolsProtocolMethodForSession(
+                &HSTRING::from(session),
+                &HSTRING::from(method),
+                &HSTRING::from(parameters),
+                &done,
+            ) {
+                telem.config_warn("hardening.file_window", &format!("{method}: {e}"));
+            }
+        }
+    }
 
     pub fn apply(
         window: &tauri::WebviewWindow,
@@ -132,7 +203,9 @@ mod windows_impl {
                 ICoreWebView2Settings4, ICoreWebView2Settings5, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
                 COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD,
             };
-            use webview2_com::{PermissionRequestedEventHandler, ScriptDialogOpeningEventHandler};
+            use webview2_com::{
+                PermissionRequestedEventHandler, ScriptDialogOpeningEventHandler,
+            };
 
             let controller = platform_webview.controller();
 
@@ -244,6 +317,11 @@ mod windows_impl {
                 ),
             }
 
+            // ---- The system's file window ------------------------------------------
+            if let Err(e) = no_file_windows(&webview2, &telem) {
+                telem.config_warn("hardening.file_window", &e.to_string());
+            }
+
             // ---- Step 3: script dialogs (M3) --------------------------------------
             let dialog_handler = ScriptDialogOpeningEventHandler::create(Box::new(
                 move |_sender, args: Option<ICoreWebView2ScriptDialogOpeningEventArgs>| -> windows::core::Result<()> {
@@ -252,12 +330,9 @@ mod windows_impl {
                     args.Kind(&mut kind)?;
 
                     if kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD {
-                        // Never surfaced, ever. Returning without a `GetDeferral`
-                        // resolves the request synchronously as an implicit dismiss —
-                        // for `beforeunload` that means "leave the page" (don't block
-                        // navigation on a page-authored confirmation), which is the
-                        // kiosk-correct outcome.
-                        return Ok(());
+                        // Leave the page. Without `Accept` the visitor's form would stay on
+                        // the screen after an idle reset.
+                        return args.Accept();
                     }
 
                     // Every `alert`/`confirm`/`prompt` also just returns here: no
@@ -315,8 +390,8 @@ mod windows_impl {
     }
 
     /// Asks Windows to ignore touch swipes from the screen edges while this window is full
-    /// screen and in front. Microsoft documents it up to Windows 10 only, so lockdown.md §3
-    /// still has to switch them off in Windows too.
+    /// screen and in front. Microsoft documents it up to Windows 10 only, so setup.ps1
+    /// switches them off in Windows too.
     fn block_edge_swipes(hwnd: HWND) -> windows::core::Result<()> {
         // Safety: plain COM calls; Windows checks the window handle itself.
         unsafe {
@@ -377,10 +452,10 @@ mod linux_impl {
     //! Linux smoke scenarios; the generated bindings expose signatures, not the
     //! default-handler prose.
 
-    use webkit2gtk::glib::prelude::Cast;
+    use webkit2gtk::glib::{prelude::Cast, translate::ToGlibPtr};
     use webkit2gtk::{
-        PermissionRequestExt, SecurityManagerExt, SettingsExt, UserMediaPermissionRequestExt,
-        WebContextExt, WebViewExt,
+        FileChooserRequestExt, PermissionRequestExt, SecurityManagerExt, SettingsExt,
+        UserMediaPermissionRequestExt, WebContextExt, WebViewExt,
     };
 
     use super::{classify_user_media, Verdict};
@@ -435,6 +510,26 @@ mod linux_impl {
             // B14: the print signal is the only native print entry point exposed by
             // this WebKitGTK version. Consuming it denies the operation.
             webview.connect_print(|_, _| true);
+
+            // The system's file window shows every file, also the settings and the Google key.
+            webview.connect_run_file_chooser(|_, request| {
+                request.cancel();
+                true
+            });
+
+            // WebKit keeps such a log-in for every later visitor until the app ends, and has no
+            // way to delete it. Without one the server's own "not allowed" page opens.
+            webview.connect_authenticate(|_, request| {
+                // The Rust binding lacks this call. `cancel` would stop the whole load.
+                // SAFETY: `request` is alive during its signal, and null means "without a log-in".
+                unsafe {
+                    webkit2gtk_sys::webkit_authentication_request_authenticate(
+                        request.to_glib_none().0,
+                        std::ptr::null_mut(),
+                    )
+                };
+                true
+            });
 
             let policy = nav_policy.clone();
             webview.connect_permission_request(move |_, request| {

@@ -3,7 +3,7 @@
 A locked-down, single-URL kiosk browser for unattended displays: Windows and Ubuntu PCs (Rust +
 Tauri 2) and Android tablets (Rust + a small Kotlin app). Spec of record: [`docs/superpowers/specs/2026-07-05-kiosk-browser-design.md`](docs/superpowers/specs/2026-07-05-kiosk-browser-design.md).
 
-> **Status: 0.2.1, a test version.** All planned parts for Windows, Ubuntu and Android are built and
+> **Status: 0.2.2, a test version.** All planned parts for Windows, Ubuntu and Android are built and
 > tested automatically, but this version has not run on real kiosks yet: go through the
 > [checklist for real devices](docs/testing/real-device-checklist.md) first. What the app will not
 > do, on purpose, is under [Known limitations](#known-limitations).
@@ -21,7 +21,8 @@ Tauri 2) and Android tablets (Rust + a small Kotlin app). Spec of record: [`docs
   gives a warning in the log.
 - **Between visitors** it goes back to the start page and deletes cookies, forms and logins. A
   screen saver can play until somebody touches the screen.
-- **Without a connection** it plays a video and opens the site again by itself.
+- **Without a connection**, or when the site gives an error or nothing within a minute, it plays a video
+  and opens the site again by itself.
 - **After a crash or a hang** it starts again by itself. If it keeps failing it shows a page with the
   error.
 - **Staff exit:** taps in a corner, then a PIN. Wrong PINs lock it for longer and longer, also after a
@@ -86,7 +87,8 @@ Windows it stays next to the programs, on Linux it goes in `/etc/kiosk`, and on 
 you type it in the app or [the set-up](android/README.md) copies it there. It is read once, when the app starts, so
 restart the kiosk after a change.
 
-Each line is `name = value`, and a `;` in front switches the line off. The order does not matter.
+Each line is `name = value`, and a `;` in front switches the line off. What comes after a space and
+a `;` is a comment. The order does not matter.
 Only `url` is required:
 
 ```ini
@@ -97,21 +99,21 @@ idle_reset_seconds = 60
 | Setting | Default | Meaning |
 |---|---|---|
 | `url` | — | the address of the site; `{device_id}` in it becomes the device's name |
-| `allowlist` | empty | what the site may open and load. Empty: everything on the site's own server and nothing else. If you fill it in, list the site's own server too: `https://example.com/* https://cdn.example.com/*` |
-| `camera`, `microphone`, `geolocation`, `notifications`, `clipboard_read` | `false` | what the site may use |
-| `zoom` | `1.0` | page size |
-| `idle_reset_seconds` | `180` | go back to the start page after this long without a touch, on Android also when the screen is turned off; `0`: never |
-| `clear_data_on_reset` | `true` | also delete cookies, forms and logins at that moment |
+| `allowlist` | empty | what the site may open and load. Empty: everything on the site's own server and nothing else (with and without `www.` is the same server). If you fill it in, list the site's own server too. `/*` or `/` at the end means everything below that address: `https://example.com/* https://cdn.example.com/*` |
+| `camera`, `microphone`, `geolocation`, `notifications`, `clipboard_read` | `false` | what the site may use. `clipboard_read` works only on Windows |
+| `zoom` | `1.0` | page size, 0.5 to 3 |
+| `idle_reset_seconds` | `180` | go back to the start page after this long without a touch, on Android also when the screen is turned off; at least 10; `0`: never |
+| `clear_data_on_reset` | `true` | delete cookies, forms and logins at that moment, and also when the kiosk starts, the screen saver plays and `nightly_reload` runs. Is the site itself behind a login that must stay? Then `false` |
 | `screensaver_seconds` | `0` | play the screen saver after this long without a touch (10 to 86400); `0`: never. The file that comes with the kiosk says `300` |
 | `pin` | — | the PIN of the staff exit, only digits; without it the kiosk has no exit |
-| `exit_taps`, `exit_corner` | `7`, `top-left` | how many taps open the PIN pad, and where: `top-left`, `top-right`, `bottom-left`, `bottom-right` or `center` |
-| `monitor`, `cursor_autohide_seconds`, `keep_awake` | `0`, `5`, `true` | which screen, hide the mouse pointer, keep the screen on |
+| `exit_taps`, `exit_corner` | `7`, `top-left` | how many taps (3 to 10) open the PIN pad, and where: `top-left`, `top-right`, `bottom-left`, `bottom-right` or `center` |
+| `monitor`, `cursor_autohide_seconds`, `keep_awake` | `0`, `5`, `true` | which screen (Windows only; `0` is the first), hide the mouse pointer after this many seconds, keep the screen on |
 | `nightly_reload` | off | reload the site every day at this local time, for example `03:00` |
-| `max_webview_mem_mb` | `1500` | restart when the page uses more memory than this; `0`: never |
+| `max_webview_mem_mb` | `1500` | restart when the page uses more memory than this (256 to 8192); `0`: never |
 | `connectivity_check_url` | Google's | the address used to check the connection |
 | `device_id`, `site` | the computer's own ID, `kiosk` | the names of the device and of its place in the logs |
-| `log_level`, `log_url_detail` | `info`, `path` | how much to log; `log_url_detail`: `host`, `path` or `full` |
-| `log_max_mb` | `50` | how much space the logs may use on the device; the oldest are deleted first |
+| `log_level` | `info` | how much to log: `debug`, `info`, `warning`, `error` or `critical` |
+| `log_max_mb` | `50` | how much space the logs may use on the device (5 to 1024); the oldest are deleted first |
 | `project_id` | the key's | the Google Cloud project for the logs |
 
 **Files in the same folder**, all optional. To use your own, keep the name:
@@ -126,10 +128,27 @@ idle_reset_seconds = 60
 screen saver and opens the start page. With `clear_data_on_reset`, the last visitor's data is deleted
 before it starts.
 
+<a id="missing"></a>**Pictures, the layout or a log-in are missing:** most sites load parts of their pages from other
+servers, and the kiosk blocks those until they are in `allowlist`. To find them, open the site in Chrome
+or Edge on another computer, press F12, choose "Network", right-click the title row of the list, switch
+on "Domain" and load the page again. Add the servers that belong to the site, each as
+`https://server/*`, with a space between them. `https://*.example.com/*` stands for every server whose
+name ends in `.example.com`. Leave out advertising and statistics. Visitors can then also open pages on
+these servers, if the site has links to them. On Windows and Android the log names what was blocked
+(`nav.blocked`). For Wikipedia the line is:
+
+```ini
+allowlist = https://en.wikipedia.org/* https://*.wikimedia.org/*
+```
+
+**The site does not open at all:** some sites send visitors to another address, a phone or a tablet for
+example to `m.example.com`. Use that address as `url`, or add it to `allowlist`.
+
 **Typing on a touch screen:** the kiosk has its own on-screen keyboard (English layout). On
 Windows it opens when a field is touched, never by a mouse click, so turn off
 [Windows' own keyboard](packaging/windows/README.md#touch-keyboard). On Linux it opens for every
-field. It does not open for fields inside a frame from another page or in a closed web component.
+field. It does not open for fields in a closed web component, inside a frame from another page or, on
+Linux, inside any frame.
 Android uses the tablet's own keyboard. It is asked not to remember what visitors type.
 
 The file is not signed: whoever can change it decides what the kiosk shows. Make sure the kiosk
@@ -139,8 +158,7 @@ are not listed here are in [`schema.rs`](crates/kiosk-core/src/config/schema.rs)
 <a id="old-settings"></a>**From a version before 0.2:** there were two files, and `kiosk-config.json` had
 the rules of the site. Move its settings into a new `kiosk.ini` and delete it; until then the kiosk
 shows a page that says so. The names are the same without the part before the dot (`content.zoom` is
-now `zoom`), except `log_level`, `log_url_detail`,
-`log_max_mb`, `exit_taps` and `exit_corner`. A Google key must be called `kiosk-credential.json`.
+now `zoom`), except `log_level`, `log_max_mb`, `exit_taps` and `exit_corner`. A Google key must be called `kiosk-credential.json`.
 
 **From 0.2.0:** write `pin = 4291` instead of `pin_hash`, and `nightly_reload` instead of
 `restart_app`, and delete `timezone`. Do that **before** you update: until then the kiosk shows a page
@@ -159,13 +177,14 @@ another PIN on each device.
 **The app alone does not make a safe kiosk.** It cannot block what belongs to the operating system,
 such as Alt+Tab, the Windows key or swipes from the edge of the screen. Set up the device itself too:
 
-- **Windows:** [`packaging/windows/lockdown.md`](packaging/windows/lockdown.md). Use **Windows
-  Enterprise, IoT Enterprise or Education**: only they have Shell Launcher, which starts the kiosk
-  instead of the desktop, and Keyboard Filter. Home and Pro cannot be locked completely.
+- **Windows:** a PC with **Windows 10 or 11**. One command, `setup.ps1`, makes it a kiosk and can undo
+  it ([`packaging/windows/README.md`](packaging/windows/README.md)). If the public can reach a keyboard,
+  use **Windows Enterprise, IoT Enterprise or Education**: only they can block its keys and start the
+  kiosk instead of the desktop ([`packaging/windows/lockdown.md`](packaging/windows/lockdown.md)).
 - **Linux:** a PC with **Ubuntu 24.04 or 26.04 LTS**. One command, `kiosk-setup`, makes it a kiosk: no
   desktop, no log-in screen, no text log-ins, no sleep
   ([`packaging/linux/lockdown.md`](packaging/linux/lockdown.md)).
-- **Android:** a tablet with **Android 10 or newer**, set up with a USB cable or a QR code
+- **Android:** a tablet with **Android 10 or newer**, set up with a USB cable
   ([`android/README.md`](android/README.md)). Only an empty tablet can be locked completely. On a
   tablet that already has an account the screen is just pinned, which people can undo.
 
@@ -185,10 +204,11 @@ the browser engine, so cover them with the setup named here.
 - **Home and Pro:** they have no Shell Launcher or Keyboard Filter, so they cannot be locked
   completely. Use them only where the public cannot reach a keyboard or a USB port.
 - **Touch gestures:** the app can only ask Windows to ignore edge swipes, and not swipes with
-  three or four fingers. Turn both off in Windows. On Home there is no switch for the bottom
-  edge, so there only the app's request covers it.
+  three or four fingers. `setup.ps1` turns both off in Windows; on Home check the switches yourself.
 - **Printing:** WebView2 has no switch to turn it off. The app blocks `window.print()` and
   Ctrl+P.
+- **WebSocket connections:** WebView2 does not show them to the app. They can reach servers that are
+  not in the allowlist.
 
 **Linux**
 
@@ -196,6 +216,8 @@ the browser engine, so cover them with the setup named here.
   to a server that is not allowed can get out during the first load after a start.
 - **Blocked requests are not logged:** WebKitGTK does not report what the filter blocked. If the
   filter is missing, nothing is blocked and the log says `egress.filter_absent`: set an alert on it.
+- **Pages behind the browser's own login box:** the box does not open, so the server's "not allowed"
+  page shows. A login that is part of the page works. Android is the same.
 - **Frozen display:** if cage itself freezes, nothing restarts it. Power-cycle the device.
 
 **Android**
@@ -205,6 +227,8 @@ the browser engine, so cover them with the setup named here.
 - **Allowed addresses:** Android does not show the app where a request inside a page is redirected
   to, nor WebSocket connections. Those can reach servers that are not in the allowlist. The page
   itself cannot leave it.
+- **QR code:** Google only lets apps it has approved be installed during a set-up with a QR code, so a
+  tablet may refuse the kiosk there. Set it up with USB.
 - **Memory:** there is no limit for the page (`max_webview_mem_mb` does nothing). If
   Android ends the page to free memory, the site opens again.
 - **Barcode scanners and USB keyboards:** while one is connected, Android may hide its on-screen
@@ -226,4 +250,6 @@ the browser engine, so cover them with the setup named here.
   conditions: the disk is encrypted, and each device has its own key that may only write logs.
 - **Suspended app:** the hang check runs inside the app, so it does not notice when the whole
   process is suspended.
+- **Uploads:** a button to choose a file does nothing, because the window for it shows the files of
+  the device.
 - **PDFs:** they are not blocked. Do not link to them from the kiosk site.

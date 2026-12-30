@@ -65,7 +65,6 @@
   function insertText(el, data) {
     if (el.isContentEditable) {
       document.execCommand('insertText', false, data);
-      dispatchInput(el, data);
       return;
     }
     var value = text(el);
@@ -77,7 +76,6 @@
   function backspace(el) {
     if (el.isContentEditable) {
       document.execCommand('delete', false, null);
-      dispatchInput(el, null);
       return;
     }
     var value = text(el);
@@ -88,14 +86,15 @@
     setText(el, value.slice(0, start) + value.slice(end), start, null);
   }
 
-  function pressEnter(el, type) {
+  function press(el, type, key, keyCode) {
     return el.dispatchEvent(new KeyboardEvent(type, {
-      key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true
+      key: key, code: key.length > 1 ? key : '', keyCode: keyCode, which: keyCode,
+      bubbles: true, cancelable: true, composed: true
     }));
   }
 
   function enter(el) {
-    if (pressEnter(el, 'keydown') && pressEnter(el, 'keypress')) {
+    if (press(el, 'keydown', 'Enter', 13) && press(el, 'keypress', 'Enter', 13)) {
       if (el.tagName === 'TEXTAREA' || el.isContentEditable) {
         insertText(el, '\n');
       } else if (el.form) {
@@ -105,7 +104,43 @@
         else el.form.requestSubmit();
       }
     }
-    pressEnter(el, 'keyup');
+    press(el, 'keyup', 'Enter', 13);
+  }
+
+  // The codes of a real keyboard: number fields often refuse everything else. For the other signs
+  // 229, which the keyboards of phones send.
+  function keyCode(data) {
+    if (/[a-z0-9 ]/i.test(data)) return data.toUpperCase().charCodeAt(0);
+    return { ',': 188, '-': 189, '.': 190, '/': 191 }[data] || 229;
+  }
+
+  function type(el, data) {
+    if (press(el, 'keydown', data, keyCode(data))) insertText(el, data);
+    press(el, 'keyup', data, keyCode(data));
+  }
+
+  function erase(el) {
+    if (press(el, 'keydown', 'Backspace', 8)) backspace(el);
+    press(el, 'keyup', 'Backspace', 8);
+  }
+
+  function pressed(key) {
+    if (!active) return;
+    if (key === 'shift') {
+      shifted = !shifted;
+    } else if (key === 'symbols') {
+      symbols = !symbols;
+    } else if (key === 'backspace') {
+      erase(active);
+    } else if (key === 'enter') {
+      enter(active);
+    } else if (key === 'space') {
+      type(active, ' ');
+    } else {
+      type(active, shifted && !symbols ? key.toUpperCase() : key);
+      shifted = false;
+    }
+    rebuild();
   }
 
   function hide() {
@@ -135,27 +170,8 @@
     button.textContent = keyLabel(key);
     button.setAttribute('aria-label', key);
     var width = key === 'space' ? '30vw;max-width:360px' : '8vw;max-width:84px';
-    button.style.cssText = 'width:' + width + ';height:52px;margin:3px;padding:0;border:1px solid #777;border-radius:6px;background:#222;color:#fff;font:20px sans-serif;user-select:none;-webkit-user-select:none;touch-action:manipulation;';
-    button.addEventListener('pointerdown', function (event) {
-      event.preventDefault();
-      if (!active) return;
-      if (key === 'shift') {
-        shifted = !shifted;
-      } else if (key === 'symbols') {
-        symbols = !symbols;
-      } else if (key === 'backspace') {
-        backspace(active);
-      } else if (key === 'enter') {
-        enter(active);
-      } else if (key === 'space') {
-        insertText(active, ' ');
-      } else {
-        var value = shifted && !symbols ? key.toUpperCase() : key;
-        insertText(active, value);
-        if (shifted) shifted = false;
-      }
-      rebuild();
-    }, true);
+    // "all" keeps the page's own style for buttons away.
+    button.style.cssText = 'all:initial;box-sizing:border-box;text-align:center;width:' + width + ';height:52px;margin:3px;padding:0;border:1px solid #777;border-radius:6px;background:#222;color:#fff;font:20px sans-serif;user-select:none;-webkit-user-select:none;touch-action:manipulation;';
     return button;
   }
 
@@ -179,12 +195,20 @@
     panel.appendChild(controls);
   }
 
-  // Everything outside an open modal dialog is dead, so the keyboard has to be in it.
+  // Everything outside an open modal dialog is dead, and everything outside a popover or a full
+  // screen element is behind it, so the keyboard has to be in it.
   function place(el) {
     for (var node = el; node; node = node.parentNode || node.host) {
-      if (node.tagName === 'DIALOG' && node.matches(':modal')) return node;
+      if (node.matches && node.matches(':is(:modal,:popover-open,:fullscreen)')) return node;
     }
     return document.body;
+  }
+
+  // The keyboard is a popover itself. The last one that opened is above all others.
+  function raise() {
+    if (!panel.showPopover) return;
+    if (panel.matches(':popover-open')) panel.hidePopover();
+    panel.showPopover();
   }
 
   // The field with the focus, also inside web components.
@@ -204,19 +228,41 @@
       symbols = el.type === 'number' || el.type === 'tel';
       panel = document.createElement('div');
       panel.id = 'kiosk-osk';
+      panel.popover = 'manual';
       panel.setAttribute('role', 'group');
       panel.setAttribute('aria-label', 'On-screen keyboard');
-      panel.style.cssText = 'position:fixed;z-index:2147483647;left:0;right:0;padding:4px;background:rgba(0,0,0,.92);color:#fff;user-select:none;-webkit-user-select:none;';
+      panel.style.cssText = 'all:initial;display:block;position:fixed;z-index:2147483647;left:0;right:0;padding:4px;background:rgba(0,0,0,.92);color:#fff;user-select:none;-webkit-user-select:none;';
       // On the other half of the screen, so it never covers the field.
       var box = el.getBoundingClientRect();
       panel.style[box.top + box.height / 2 > innerHeight / 2 ? 'top' : 'bottom'] = '0';
-      // A press on the keyboard must not take the focus away from the field.
-      panel.addEventListener('mousedown', function (event) { event.preventDefault(); }, true);
       place(el).appendChild(panel);
+      raise();
     }
     rebuild();
   }
 
+  // The page may open a popover later, such as a list of suggestions.
+  setInterval(function () {
+    if (!panel) return;
+    var covered = Array.prototype.some.call(panel.querySelectorAll('button'), function (button) {
+      var box = button.getBoundingClientRect();
+      var hit = panel.getRootNode().elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return hit && hit !== button; // nothing: the key is outside the screen
+    });
+    if (covered) raise();
+  }, 300);
+  // The page must not see presses on the keyboard: many search boxes close at a press outside of
+  // them. This is the first listener on the window.
+  ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click'].forEach(function (name) {
+    window.addEventListener(name, function (event) {
+      if (!panel || event.composedPath().indexOf(panel) === -1) return;
+      event.stopImmediatePropagation();
+      // The field keeps the focus.
+      if (name === 'pointerdown' || name === 'mousedown') event.preventDefault();
+      var key = name === 'pointerdown' && event.composedPath()[0].getAttribute('aria-label');
+      if (key && event.composedPath()[0] !== panel) pressed(key);
+    }, true);
+  });
   document.addEventListener('pointerdown', function (event) {
     touched = event.pointerType !== 'mouse';
   }, true);

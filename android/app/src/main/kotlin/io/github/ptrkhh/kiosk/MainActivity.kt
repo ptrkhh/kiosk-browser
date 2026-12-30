@@ -101,17 +101,18 @@ class MainActivity : Activity(), SiteEvents {
         for ((name, permission) in permissions) {
             if (!Lock.has(this, permission)) Core.log("warn", "Android does not let the app use: $name")
         }
-        registerReceiver(slept, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        registerReceiver(sleep, IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON) })
         if (view.isNull("error")) {
-            Site.watchServiceWorkers(view.getBoolean("clear_data"))
+            Site.start(this, view.getBoolean("clear_data"))
         } else {
             val device = view.getString("device_id")
             cover(Message(this, "Kiosk safe mode\n\ndevice: $device\n\n${view.getString("error")}"))
         }
     }
 
-    private val slept = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = Core.event("slept")
+    private val sleep = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) =
+            Core.event(if (intent.action == Intent.ACTION_SCREEN_OFF) "slept" else "woke")
     }
 
     private fun command(name: String, url: String) {

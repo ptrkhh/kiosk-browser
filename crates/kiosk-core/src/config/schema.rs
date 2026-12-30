@@ -159,22 +159,12 @@ impl Default for Maintenance {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UrlDetail {
-    Path,
-    Host,
-    Full,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Logging {
     #[serde(rename = "log_level")]
     pub level: String,
     #[serde(rename = "log_max_mb")]
     pub max_mb: u64,
-    #[serde(rename = "log_url_detail")]
-    pub url_detail: UrlDetail,
 }
 
 impl Default for Logging {
@@ -182,7 +172,6 @@ impl Default for Logging {
         Logging {
             level: "info".into(),
             max_mb: 50,
-            url_detail: UrlDetail::Path,
         }
     }
 }

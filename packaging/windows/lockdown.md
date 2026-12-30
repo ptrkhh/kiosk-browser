@@ -1,284 +1,144 @@
-# Windows kiosk lockdown runbook
+# Lock a Windows PC down
 
-This checklist is a deployment gate for Windows 10/11 kiosks. The app only blocks browser shortcuts such as `Ctrl+P`. Everything else is up to these Windows settings. A device that does not pass this runbook is **not a secure kiosk**.
+The app alone does not make a safe kiosk: it cannot block what belongs to Windows, such as Alt+Tab
+or Ctrl+Alt+Del. [`setup.ps1`](README.md#set-up) does what every edition of Windows allows. This page
+says what that is, how to check it, and what you can add. Use a PC that is only a kiosk.
 
-Commands assume an elevated 64-bit Windows PowerShell session and the local account `kiosk`. Replace that name consistently. Apply user policies to the kiosk account, not the technician account. Domain GPO or MDM should own settings on managed fleets; do not also stamp conflicting local registry values.
+## What your edition can do
 
-## 0. Record recovery data before lockdown
+| | Home | Pro | Enterprise, Education, IoT Enterprise |
+|---|---|---|---|
+| `setup.ps1` | yes, but see below | yes | yes |
+| Encrypt the disk with BitLocker | no | yes | yes |
+| Block keys (Keyboard Filter) | no | no | yes |
+| Show no desktop at all (Shell Launcher) | no | no | yes |
 
-1. Create and test a separate named technician administrator. Never add `kiosk` to Administrators, Remote Desktop Users, or another group nested into Administrators.
-2. Export current policy and boot state:
+**On Home and Pro keep keyboards, and USB ports that take one, out of reach.** With a keyboard
+people can get out of the kiosk there.
 
-   ```powershell
-   New-Item C:\KioskRecovery -ItemType Directory -Force
-   gpresult /h C:\KioskRecovery\gpresult-before.html
-   reg export 'HKLM\SOFTWARE\Policies\Microsoft\Windows' C:\KioskRecovery\hklm-policies.reg /y
-   manage-bde -status C: > C:\KioskRecovery\bitlocker-before.txt
-   schtasks /Query /TN KioskLauncher /XML > C:\KioskRecovery\KioskLauncher.xml
-   ```
+**On Home** Microsoft does not promise that the settings for swipes and update hours work. Set them by
+hand too:
 
-3. Store the BitLocker recovery key and UEFI supervisor password in the organization's escrow system. Test the technician login and remote-management path before enabling Shell Launcher or autologon.
-4. Keep recovery material off the kiosk. `C:\KioskRecovery` is only a temporary collection location; copy it to protected administration storage, then remove it under the site's retention procedure.
+- After the staff exit, still signed in as `kiosk`: **Settings > Bluetooth & devices > Touch**, turn off
+  **Three- and four-finger touch gestures** and both switches under **Touch screen edge gestures**.
+- As administrator: **Settings > Windows Update > Advanced options > Active hours**, the hours in which
+  the PC must not restart.
 
-## 1. OS edition and covering lockdown
+## What setup.ps1 changes
 
-Check the installed edition and build:
+It writes the old values down first, in `C:\ProgramData\kiosk-setup`, which only administrators can
+open. `-Remove` puts them back.
 
-```powershell
-Get-ComputerInfo | Select-Object WindowsProductName, WindowsVersion, OsBuildNumber
-```
-
-This project's secure Windows baseline requires **Enterprise, Enterprise LTSC, Education, IoT Enterprise, or IoT Enterprise LTSC**. Shell Launcher is supported only on those editions. Assigned Access capabilities vary by Windows release and XML schema; Windows Pro may expose some Assigned Access features, but Pro and Home do not meet this project's SEC-07/PF-01/OD-5 deployment gate. Home also lacks Local Group Policy Editor. Upgrade the image rather than treating app hotkey blocking as equivalent.
-
-Choose exactly one model:
-
-- **Shell Launcher, preferred:** replaces `explorer.exe` for `kiosk` with `kiosk-launcher.exe`. No desktop shell exists to escape into. Shell Launcher owns initial shell launch; run `setup.ps1` with `-NoAutoStart`, so that the `KioskLauncher` task does not start a second launcher.
-- **Assigned Access plus Scheduled Task:** Assigned Access supplies the restricted user experience; the `KioskLauncher` task ([how to create it](README.md#start-at-sign-in)) starts `kiosk-launcher.exe` at `kiosk` logon with `InteractiveToken`, `LeastPrivilege`, and no `RestartOnFailure`. Use this where the organization's MDM/provisioning system already owns Assigned Access. Do not use legacy `Set-AssignedAccess` single-app syntax for this desktop launcher.
-
-Microsoft references: [Shell Launcher edition requirements and enablement](https://learn.microsoft.com/windows/configuration/shell-launcher/configure), [Shell Launcher WMI provider](https://learn.microsoft.com/windows/configuration/shell-launcher/wesl-usersetting), and [Assigned Access configuration](https://learn.microsoft.com/windows/configuration/assigned-access/configure-multi-app-kiosk).
-
-### Option A: Shell Launcher
-
-Enable the feature, assign the launcher to the kiosk SID, preserve technician exit code `86`, then enable Shell Launcher:
-
-```powershell
-Enable-WindowsOptionalFeature -Online -FeatureName Client-DeviceLockdown,Client-EmbeddedShellLauncher -All -NoRestart
-
-$account = New-Object System.Security.Principal.NTAccount("$env:COMPUTERNAME", 'kiosk')
-$sid = $account.Translate([System.Security.Principal.SecurityIdentifier]).Value
-$shell = [wmiclass]'\\localhost\root\standardcimv2\embedded:WESL_UserSetting'
-
-# Shell Launcher actions: 0 restart shell, 1 restart device, 2 shut down, 3 do nothing.
-# Normal/crash exit restarts kiosk-launcher. Technician exit 86 does not restart it.
-$result = $shell.SetCustomShell($sid, '"C:\Program Files\kiosk\kiosk-launcher.exe"', [int[]]@(86), [int[]]@(3), 0)
-if ($result.ReturnValue -ne 0) { throw "SetCustomShell failed: $($result.ReturnValue)" }
-$result = $shell.SetEnabled($true)
-if ($result.ReturnValue -ne 0) { throw "SetEnabled failed: $($result.ReturnValue)" }
-
-Disable-ScheduledTask -TaskName KioskLauncher -ErrorAction SilentlyContinue
-Restart-Computer
-```
-
-Exit code 86 deliberately leaves the kiosk shell stopped; it does **not** reveal Explorer. Technician work therefore uses the separate admin/remote-management path. If field workflow requires an Explorer desktop after code 86, use Assigned Access plus Scheduled Task instead.
-
-Verify after signing in as `kiosk`:
-
-```powershell
-Get-CimInstance -Namespace root\standardcimv2\embedded -ClassName WESL_UserSetting |
-  Select-Object Sid, Shell, DefaultAction, CustomReturnCodes, CustomReturnCodesAction
-Get-ScheduledTask -TaskName KioskLauncher | Select-Object TaskName, State
-$launcher = @(Get-Process kiosk-launcher -ErrorAction SilentlyContinue)
-$main = @(Get-Process kiosk-main -ErrorAction SilentlyContinue)
-if ($launcher.Count -ne 1 -or $main.Count -ne 1) {
-  throw "Expected one launcher and one main; found launcher=$($launcher.Count), main=$($main.Count)"
-}
-```
-
-Expected: the kiosk SID maps to the quoted launcher path, default action is `0`, code `86` maps to `3`, task is disabled, and one launcher/main pair runs.
-
-Rollback from the technician administrator or management channel:
-
-```powershell
-$account = New-Object System.Security.Principal.NTAccount("$env:COMPUTERNAME", 'kiosk')
-$sid = $account.Translate([System.Security.Principal.SecurityIdentifier]).Value
-$shell = [wmiclass]'\\localhost\root\standardcimv2\embedded:WESL_UserSetting'
-$null = $shell.RemoveCustomShell($sid)
-$null = $shell.SetEnabled($false)
-Enable-ScheduledTask -TaskName KioskLauncher
-Restart-Computer
-```
-
-Do not remove the Windows feature until this rollback and an Explorer login have succeeded.
-
-### Option B: Assigned Access plus Scheduled Task
-
-Configure a Windows 11 multi-app/restricted-user Assigned Access profile through one authoritative channel:
-
-- Intune: **Devices > Configuration > Create > Windows 10 and later > Templates > Kiosk**, assign it to the device group, choose the local `kiosk` account, and allow `C:\Program Files\kiosk\kiosk-launcher.exe` plus only site-approved support applications.
-- CSP/provisioning package: apply the version-correct Assigned Access XML at `./Vendor/MSFT/AssignedAccess/Configuration`. Validate the XML against the schema for the deployed Windows build; do not copy an XML from another release blindly.
-
-The `KioskLauncher` task is the only startup entry. Verify its exact contract:
-
-```powershell
-schtasks /Query /TN KioskLauncher /V /FO LIST
-[xml]$task = schtasks /Query /TN KioskLauncher /XML
-$task.Task.Triggers.LogonTrigger.UserId
-$task.Task.Principals.Principal.LogonType
-$task.Task.Principals.Principal.RunLevel
-$task.Task.Settings.RestartOnFailure
-```
-
-Expected: logon trigger belongs to `kiosk`, logon type is `InteractiveToken`, run level is `LeastPrivilege`, launcher path is `C:\Program Files\kiosk\kiosk-launcher.exe`, and `RestartOnFailure` is absent. The launcher owns crash restart; adding task restart would defeat technician exit code 86.
-
-After kiosk logon, assert process counts instead of accepting mere process presence:
-
-```powershell
-$launcher = @(Get-Process kiosk-launcher -ErrorAction SilentlyContinue)
-$main = @(Get-Process kiosk-main -ErrorAction SilentlyContinue)
-if ($launcher.Count -ne 1 -or $main.Count -ne 1) {
-  throw "Expected one launcher and one main; found launcher=$($launcher.Count), main=$($main.Count)"
-}
-```
-
-Rollback: remove the Assigned Access profile through the same MDM/provisioning channel. On a locally configured recovery machine, use **Settings > Accounts > Other users > Kiosk > Remove kiosk**, then run `gpupdate /force` and sign out/in. Do not use `Clear-AssignedAccess` unless the profile was originally created by the matching legacy cmdlet.
-
-## 2. Kiosk account and autologon
-
-Create an unprivileged local account with a unique, random password entered as a secure prompt:
-
-```powershell
-$password = Read-Host 'Unique kiosk password' -AsSecureString
-New-LocalUser -Name kiosk -Password $password -Description 'Kiosk interactive account' -AccountNeverExpires
-Set-LocalUser -Name kiosk -PasswordNeverExpires $true
-Remove-Variable password
-Get-LocalGroupMember Administrators
-Get-LocalGroupMember 'Remote Desktop Users'
-```
-
-Confirm `kiosk` is absent from both outputs and from any nested administrator group. The non-expiring password prevents an unattended reboot from stranding the device; compensate with a unique high-entropy password, BitLocker, no remote logon, and a scheduled per-device rotation procedure. Apply **Deny access to this computer from the network** and **Deny log on through Remote Desktop Services** to the kiosk account at `Computer Configuration > Windows Settings > Security Settings > Local Policies > User Rights Assignment`, unless a documented support dependency requires otherwise. Do not grant service-account, install-driver, backup, debug, or shutdown rights.
-
-Autologon is needed so an update or power-loss reboot returns to kiosk operation. Preferred method is Microsoft Sysinternals [Autologon](https://learn.microsoft.com/sysinternals/downloads/autologon) in its GUI: enter `kiosk`, local computer name, and password, then select **Enable**. It stores the password as an LSA secret instead of the Winlogon `DefaultPassword` value. An administrator can still recover an LSA secret; full-disk encryption, firmware controls, a unique low-privilege password, and restricted admin access remain mandatory. Do not pass the password on the Autologon command line because process inspection and shell history can expose it.
-
-The legacy alternative uses these real values under `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon`:
-
-- `AutoAdminLogon` (`REG_SZ`) = `1`
-- `DefaultUserName` (`REG_SZ`) = `kiosk`
-- `DefaultDomainName` (`REG_SZ`) = local computer name
-- `DefaultPassword` (`REG_SZ`) = the password
-
-**Warning:** the legacy alternative stores `DefaultPassword` as clear text in the registry and may expose it remotely to authenticated users. Use it only when the device is physically secured, remote registry access is blocked, and the organization explicitly accepts the risk. Never put the password in a script, ticket, or command line.
-
-Verify only non-secret values:
-
-```powershell
-$winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-Get-ItemProperty $winlogon | Select-Object AutoAdminLogon, DefaultUserName, DefaultDomainName
-```
-
-Reboot twice, including once after an update test, and confirm `kiosk-launcher` and `kiosk-main` return without intervention. To roll back, select **Disable** in Sysinternals Autologon. For legacy configuration, set `AutoAdminLogon` to `0` and remove `DefaultPassword`; do not export that key while it contains a password.
-
-### Kiosk-account password rotation
-
-Treat the local password and Autologon LSA secret as one maintenance transaction. They are not updated by one Windows API, so never reboot, sign out, or permit an update restart between these steps:
-
-1. Start a technician-admin maintenance session, pause scheduled restarts, and retain the old password in the approved password vault until validation finishes.
-2. Obtain a new unique password through the vault, then change the account without putting the secret in command history:
-
-   ```powershell
-   $newPassword = Read-Host 'New unique kiosk password' -AsSecureString
-   Set-LocalUser -Name kiosk -Password $newPassword
-   Remove-Variable newPassword
-   ```
-
-3. Immediately open the Sysinternals Autologon GUI, enter the same new password, and select **Enable**. Never use its password-bearing command-line form.
-4. Check only `AutoAdminLogon`, `DefaultUserName`, and `DefaultDomainName` with the non-secret query above. Perform one controlled reboot and assert exactly one launcher/main pair returns.
-5. If Autologon cannot be updated or the reboot test fails, remain in the technician session: restore the old local password, re-enable Autologon with the old password in the GUI, and diagnose before any unattended reboot. Retire the old vault entry only after the new reboot test passes.
-
-## 3. Per-user shell and keyboard policies
-
-Use a domain/MDM user policy scoped only to `kiosk`, or create a user-specific Multiple Local GPO: open `mmc.exe` as a technician, select **File > Add/Remove Snap-in > Group Policy Object Editor > Add > Browse > Users**, select the concrete local **kiosk** account, then **Finish > OK**. Confirm the console root names that user before configuring these enabled policies. Do not select **Non-Administrators**: that broader LGPO also restricts technician-standard accounts.
-
-| Control | Group Policy path | Registry mapping for audit |
+| For the whole PC | Value | Source |
 |---|---|---|
-| Remove Task Manager | User Configuration > Administrative Templates > System > Ctrl+Alt+Del Options > Remove Task Manager | `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System\DisableTaskMgr` DWORD `1` |
-| Remove Run menu | User Configuration > Administrative Templates > Start Menu and Taskbar > Remove Run menu from Start Menu | `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoRun` DWORD `1` |
-| Prevent registry editing tools | User Configuration > Administrative Templates > System > Prevent access to registry editing tools | `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System\DisableRegistryTools` DWORD `1` |
-| Remove Lock Computer | User Configuration > Administrative Templates > System > Ctrl+Alt+Del Options > Remove Lock Computer | `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System\DisableLockWorkstation` DWORD `1` |
-| Remove Change Password | User Configuration > Administrative Templates > System > Ctrl+Alt+Del Options > Remove Change Password | `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System\DisableChangePassword` DWORD `1` |
-| Remove Logoff | User Configuration > Administrative Templates > Start Menu and Taskbar > Remove Logoff on the Start Menu | `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoLogoff` DWORD `1` |
-| Turn off Windows Key hotkeys | User Configuration > Administrative Templates > Windows Components > File Explorer > Turn off Windows Key hotkeys | `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\NoWinKeys` DWORD `1` |
+| Signs in by itself after a start | `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon`: `AutoAdminLogon` 1, `DefaultUserName`, `DefaultDomainName`; no `DefaultPassword`, `AutoLogonCount` or `ForceAutoLogon`. The password is an LSA secret, as with Microsoft's own Autologon | [1][autologon] |
+| Does not lock itself after an update | `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`: `DisableAutomaticRestartSignOn` 1 | [2][arso] |
+| No "Switch user" | same key: `HideFastUserSwitching` 1 | [3][logon] |
+| No animation at the first sign-in | same key: `EnableFirstLogonAnimation` 0 | [3][logon] |
+| No questions about privacy | `HKLM\SOFTWARE\Policies\Microsoft\Windows\OOBE`: `DisablePrivacyExperience` 1 | [4][privacy] |
+| No swipes from the edge of the screen | `...\Windows\EdgeUI`: `AllowEdgeSwipe` 0 | [5][edge] |
+| No Game Bar and no recording | `...\Windows\GameDVR`: `AllowGameDVR` 0 | [6][game] |
+| Restarts for updates from 22:00 to 7:00 | `...\Windows\WindowsUpdate`: `SetActiveHours` 1, `ActiveHoursStart` 7, `ActiveHoursEnd` 22. Hours that are there already stay | [7][restart] |
+| Screen, sleep and hibernation: never while plugged in | `powercfg`: `VIDEOIDLE`, `STANDBYIDLE`, `HIBERNATEIDLE` 0 | [8][powercfg] |
 
-`DisableLockWorkstation` is the registry value behind the policy named **Remove Lock Computer**. The policy removes the lock action; the name is not a command to lock the device.
+| Only for the kiosk account | Value in its own registry | Source |
+|---|---|---|
+| No Task Manager, registry editor, lock or new password | `Software\Microsoft\Windows\CurrentVersion\Policies\System`: `DisableTaskMgr`, `DisableRegistryTools`, `DisableLockWorkstation`, `DisableChangePassword` 1 | [9][cad], [10][regedit] |
+| No Run window, no Windows key shortcuts, no "Sign out" after Ctrl+Alt+Del | `...\Policies\Explorer`: `NoRun`, `NoWinKeys`, `NoLogoff` 1 | [11][start], [12][explorer], [9][cad] |
+| No Sticky Keys, Filter Keys, Toggle Keys and their shortcuts | `Control Panel\Accessibility`: `Flags` 506, 122, 58 | [13][sticky], [14][filter], [15][toggle] |
+| No screen saver of Windows | `Software\Policies\Microsoft\Windows\Control Panel\Desktop`: `ScreenSaveActive` 0 | [16][saver] |
+| No swipes with three or four fingers | `Control Panel\Desktop`: `TouchGestureSetting` 0 | [17][fingers] (\*) |
+| No touch keyboard of Windows | `Software\Microsoft\TabletTip\1.7`: `TouchKeyboardTapInvoke`, `EnableDesktopModeAutoInvoke` 0 | [18][touch] (\*) |
+| No "Let's finish setting up", welcome page or tips | `Software\Microsoft\Windows\CurrentVersion`: `UserProfileEngagement\ScoobeSystemSettingEnabled`, `ContentDeliveryManager\SubscribedContent-310093Enabled` and `-338389Enabled` 0 | [19][vdi], [20][hobl] |
 
-For an unmanaged reference image, sign in once as `kiosk`, run this block in that user's non-elevated PowerShell before applying the covering lockdown, then sign out:
+(\*) Microsoft describes these switches in **Settings**, but not the names of their values. Look at them
+once on your device: **Settings > Bluetooth & devices > Touch**, and **Settings > Time & language >
+Typing > Touch keyboard**.
+
+It also makes the account `kiosk`, an ordinary one with a random password, sets the permissions of the
+program folder, the logs and the Google key, and starts the kiosk with the task `KioskLauncher`.
+If a value is wrong, run it again: that sets everything right.
+
+[autologon]: https://learn.microsoft.com/troubleshoot/windows-server/user-profiles-and-logon/turn-on-automatic-logon
+[arso]: https://learn.microsoft.com/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-
+[logon]: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-windowslogon
+[privacy]: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-privacy#disableprivacyexperience
+[edge]: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-lockdown
+[game]: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-applicationmanagement#allowgamedvr
+[restart]: https://learn.microsoft.com/windows/deployment/update/waas-restart
+[powercfg]: https://learn.microsoft.com/windows-hardware/design/device-experiences/powercfg-command-line-options
+[cad]: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-ctrlaltdel
+[regedit]: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-shellcommandpromptregedittools
+[start]: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-startmenu#norun
+[explorer]: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-windowsexplorer#nowindowshotkeys
+[sticky]: https://learn.microsoft.com/windows/win32/api/winuser/ns-winuser-stickykeys
+[filter]: https://learn.microsoft.com/windows/win32/api/winuser/ns-winuser-filterkeys
+[toggle]: https://learn.microsoft.com/windows/win32/api/winuser/ns-winuser-togglekeys
+[saver]: https://learn.microsoft.com/windows/client-management/mdm/policy-csp-admx-controlpaneldisplay
+[fingers]: https://learn.microsoft.com/troubleshoot/windows/win32/finger3or4-touch-interaction-no-longer-works
+[touch]: https://support.microsoft.com/windows/hardware/input-devices/enable-and-disable-the-touch-keyboard-in-windows
+[vdi]: https://learn.microsoft.com/windows-server/remote/remote-desktop-services/remote-desktop-services-vdi-optimize-configuration
+[hobl]: https://github.com/microsoft/HOBL/blob/main/docs/support/docs/HOBL_Prep.md
+
+## Test it at the device
+
+| Do this as `kiosk` | This should happen |
+|---|---|
+| Swipe in from every edge with one finger; swipe with three and four fingers | Nothing of Windows opens |
+| With a keyboard: `Win+L`, `Win+G`, `Win+K`, Shift five times, hold the right Shift, hold Num Lock | Nothing opens |
+| With a keyboard: `Ctrl+Alt+Del` | Windows always shows this screen, but without Task Manager, lock and sign-out |
+| With a keyboard: the Windows key, `Alt+Tab`, `Alt+F4`, `Ctrl+Esc` | With Keyboard Filter: nothing. Without it people get out of the kiosk |
+
+## For higher security
+
+All of this is optional. Do it in this order, after the kiosk has started by itself once. Every block
+of commands needs PowerShell as administrator.
+
+### 1. Firmware
+
+Set a password for the firmware (UEFI) of the PC, turn Secure Boot on, and turn off starting from USB
+and from the network. `Confirm-SecureBootUEFI` in PowerShell must then say `True`. Without this
+somebody with a USB stick can start their own system.
+
+### 2. BitLocker (not on Home)
+
+Without it, whoever takes the disk can read it: the settings, the Google key and the password of the
+account.
+
+Open **Control Panel > System and Security > BitLocker Drive Encryption > Turn on BitLocker**. Save the
+recovery key on a USB stick or print it, and keep it away from the kiosk: **without this key you
+cannot open the disk after a repair or a firmware update.** Choose to encrypt the entire drive. Then
+check, as administrator:
 
 ```powershell
-$system = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System'
-$explorer = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
-New-Item $system,$explorer -Force | Out-Null
-New-ItemProperty $system DisableTaskMgr -PropertyType DWord -Value 1 -Force | Out-Null
-New-ItemProperty $system DisableRegistryTools -PropertyType DWord -Value 1 -Force | Out-Null
-New-ItemProperty $system DisableLockWorkstation -PropertyType DWord -Value 1 -Force | Out-Null
-New-ItemProperty $system DisableChangePassword -PropertyType DWord -Value 1 -Force | Out-Null
-New-ItemProperty $explorer NoRun -PropertyType DWord -Value 1 -Force | Out-Null
-New-ItemProperty $explorer NoLogoff -PropertyType DWord -Value 1 -Force | Out-Null
-New-ItemProperty $explorer NoWinKeys -PropertyType DWord -Value 1 -Force | Out-Null
+manage-bde -status C:
 ```
 
-Do not run that block from the technician profile: `HKCU` means the process owner. Verify as `kiosk` with `reg query` against the mappings above. For rollback, set each mapped GPO to **Not Configured** through its owner, or remove only these seven named values from the kiosk profile.
+It must say **Fully Encrypted** and **Protection On**. On PCs that a company manages, Intune or Active
+Directory can keep the keys:
+[BitLocker operations guide](https://learn.microsoft.com/windows/security/operating-system-security/data-protection/bitlocker/operations-guide).
 
-### Accessibility activation shortcuts
+### 3. Keyboard Filter (Enterprise, Education, IoT Enterprise)
 
-While signed in as `kiosk`, open **Settings > Accessibility > Keyboard** and turn off both the feature and its keyboard shortcut for:
-
-- Sticky Keys: feature off; shortcut for pressing Shift five times off.
-- Filter Keys: feature off; shortcut for holding Right Shift off.
-- Toggle Keys: feature off; shortcut for holding Num Lock off.
-
-These settings are per-user bit fields, not policy DWORDs. On the validated Windows 10/11 reference image, the conventional disabled/no-hotkey values are:
+Needed only if the public can reach a keyboard. Turn it on:
 
 ```powershell
-reg add 'HKCU\Control Panel\Accessibility\StickyKeys' /v Flags /t REG_SZ /d 506 /f
-reg add 'HKCU\Control Panel\Accessibility\Keyboard Response' /v Flags /t REG_SZ /d 122 /f
-reg add 'HKCU\Control Panel\Accessibility\ToggleKeys' /v Flags /t REG_SZ /d 58 /f
-```
-
-Export those three keys before automation and re-check them after every OS feature update. Microsoft defines the values as bit masks; do not treat the decimal strings as universal across unvalidated images or overwrite site-required accessibility settings. The supported fallback is the Settings UI above.
-
-### Xbox Game Bar and capture
-
-Enable `Computer Configuration > Administrative Templates > Windows Components > Windows Game Recording and Broadcasting > Enables or disables Windows Game Recording and Broadcasting`, then choose **Disabled**. Registry mapping:
-
-```powershell
-New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' -Force | Out-Null
-New-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' AllowGameDVR -PropertyType DWord -Value 0 -Force | Out-Null
-```
-
-Verify:
-
-```powershell
-Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' -Name AllowGameDVR
-```
-
-Rollback by setting the GPO to **Not Configured** or removing only `AllowGameDVR` if local registry stamping owned it.
-
-### Touch gestures
-
-A swipe from the edge of a touch screen opens Windows' own panels on top of the app. The app asks Windows to ignore these swipes while it is full screen and in front. Do not rely on that alone: Microsoft describes it [only up to Windows 10](https://learn.microsoft.com/windows/win32/properties/props-system-edgegesture-disabletouchwhenfullscreen), and it does not cover swipes with three or four fingers. Turn the gestures off in Windows too, on every touch kiosk.
-
-On Pro, Enterprise, Education and IoT Enterprise, set `Computer Configuration > Administrative Templates > Windows Components > Edge UI > Allow edge swipe` to **Disabled**. Registry mapping:
-
-```powershell
-New-Item 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\EdgeUI' -Force | Out-Null
-New-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\EdgeUI' AllowEdgeSwipe -PropertyType DWord -Value 0 -Force | Out-Null
+Enable-WindowsOptionalFeature -Online -FeatureName Client-KeyboardFilter -All -NoRestart
 Restart-Computer
 ```
 
-On Windows 11, also sign in as `kiosk`, open **Settings > Bluetooth & devices > Touch** and turn off **Three- and four-finger touch gestures** and both switches under **Touch screen edge gestures**. Microsoft does not list Home for the policy, so on Home use these switches. They cover only the left and right edge: on Home only the app blocks the bottom edge, which opens Start. Test that edge on the device (see the chord test below).
-
-Rollback: set the policy to **Not Configured** or remove only `AllowEdgeSwipe`, turn the switches on again, and restart.
-
-### Keyboard Filter
-
-Needed only if the public can reach a keyboard. Keyboard Filter is part of Enterprise, Enterprise LTSC, Education, IoT Enterprise and IoT Enterprise LTSC. Pro and Home do not have it: keep keyboards, and USB ports that take one, out of reach there.
-
-Turn on the feature and restart:
-
-```powershell
-Dism /online /Enable-Feature /FeatureName:Client-KeyboardFilter
-```
-
-After the restart, test the remote-management path first: the last setting below removes the keyboard way to the sign-in screen. Then block the shortcuts:
+The last setting below takes away the keyboard way to the sign-in screen. Try another way in first,
+such as Remote Desktop. Then block the shortcuts:
 
 ```powershell
 $ns = 'root\standardcimv2\embedded'
-$block = 'Windows','Alt+Tab','Alt+F4','Alt+Space','Ctrl+Esc','Shift+Ctrl+Esc','Ctrl+Alt+Del'
+$block = 'Windows', 'Alt+Tab', 'Alt+F4', 'Alt+Space', 'Ctrl+Esc', 'Shift+Ctrl+Esc', 'Ctrl+Alt+Del'
 Get-WmiObject -Namespace $ns -Class WEKF_PredefinedKey |
   Where-Object { $_.Id -in $block -or $_.Id -like '*Win+*' } |
   ForEach-Object { $_.Enabled = 1; $null = $_.Put() }
 
-# Sticky Keys can bypass the filter. By default, pressing the Windows key five times opens the
-# sign-in screen; scan code 0 turns that off.
+# Sticky Keys can bypass the filter. Pressing the Windows key five times opens the sign-in
+# screen; scan code 0 turns that off.
 $settings = @{ ForceOffAccessibility = 'true'; BreakoutKeyScanCode = '0' }
 Get-WmiObject -Namespace $ns -Class WEKF_Settings |
   Where-Object { $settings.ContainsKey($_.Name) } |
@@ -286,272 +146,75 @@ Get-WmiObject -Namespace $ns -Class WEKF_Settings |
 Restart-Computer
 ```
 
-Do not block `Ctrl`, `Alt` or `Shift` on their own: the technician shortcut `Ctrl+Alt+Shift+K` needs them.
+Do not block `Ctrl`, `Alt` or `Shift` alone: the staff shortcut `Ctrl+Alt+Shift+K` needs them. The
+filter is off for administrators and in Safe Mode. Undo:
+`Disable-WindowsOptionalFeature -Online -FeatureName Client-KeyboardFilter`, then restart. More:
+[Keyboard Filter](https://learn.microsoft.com/windows/configuration/keyboard-filter/).
 
-Verify after the restart:
+### 4. Updates with a deadline (not on Home)
+
+`setup.ps1` only keeps restarts out of the day. To make sure that updates are not put off for weeks, open
+`gpedit.msc` and go to **Computer Configuration > Administrative Templates > Windows Components > Windows
+Update > Manage end user experience**. Turn on **Specify deadline for automatic updates and restarts**, for
+example 2 days for quality updates and 7 days for feature updates. After the deadline Windows restarts the
+PC [at any hour](https://learn.microsoft.com/windows/deployment/update/wufb-compliancedeadlines).
+
+### 5. A new Google key
+
+Use one key for each kiosk and replace it from time to time, or at once if a PC is stolen: make a new key
+in Google Cloud, delete `kiosk-credential.json` in the program folder, copy the new file there under the
+same name, run `setup.ps1` (with Shell Launcher add `-NoAutoStart`) and restart the PC. When its logs arrive, delete the old key in Google Cloud.
+
+### 6. Shell Launcher (Enterprise, Education, IoT Enterprise): last
+
+It shows the kiosk instead of the desktop of Windows, so there is no desktop to get out to. It starts the
+kiosk itself, so first run `setup.ps1` with `-NoAutoStart`. Then turn the feature on:
 
 ```powershell
-$ns = 'root\standardcimv2\embedded'
-Get-WmiObject -Namespace $ns -Class WEKF_PredefinedKey | Where-Object Enabled | Select-Object Id
-Get-WmiObject -Namespace $ns -Class WEKF_Settings | Select-Object Name, Value
+Enable-WindowsOptionalFeature -Online -FeatureName Client-EmbeddedShellLauncher -All -NoRestart
+Restart-Computer
 ```
 
-The filter is off for administrators and in Safe Mode, and it cannot block the Sleep key. Rollback: `Dism /online /Disable-Feature /FeatureName:Client-KeyboardFilter`, then restart.
-
-Microsoft references: [Keyboard Filter](https://learn.microsoft.com/windows/configuration/keyboard-filter/), [predefined key combinations](https://learn.microsoft.com/windows/configuration/keyboard-filter/predefined-key-combinations) and [AllowEdgeSwipe](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-lockdown).
-
-### Reserved chord test
-
-`NoWinKeys` does not suppress every OS-reserved chord. Windows provides no supported registry value that removes the Secure Attention Sequence itself. Never claim a GPO closes `Ctrl+Alt+Del`; it only removes actions exposed from that screen. Only Keyboard Filter blocks the keys themselves. Assigned Access/Shell Launcher plus the policies above must make each chord a non-escape path:
-
-| Test as `kiosk` | Pass condition |
-|---|---|
-| `Win+L` | No usable lock-screen escape; **Remove Lock Computer** is enforced. |
-| `Win+G`, `Win+Alt+R` | Game Bar/recording UI does not open. |
-| `Win+K` | No usable Cast/shell surface opens; if the deployed build exposes one, block it with the device's Assigned Access policy/MDM and fail deployment until retested. |
-| `Ctrl+Alt+Del` | SAS may appear, but Task Manager, Lock, password-change, and other escape actions are absent or unusable under the selected covering lockdown. |
-| `Alt+Tab`, `Alt+F4`, `Ctrl+W`, Windows key, five presses of Shift, held Right Shift, held Num Lock | Kiosk remains the only usable application and no accessibility dialog appears. |
-| One-finger swipe in from each screen edge; three- and four-finger swipes | No Windows panel, Start menu or app switcher opens. |
-
-Test physical and on-screen keyboards. Any usable shell, Task Manager, Settings, Cast, recorder, sign-in bypass, or file picker is a deployment failure.
-
-## 4. Screensaver and power
-
-Preferred unattended-display policy is to disable the screen saver for `kiosk`:
-
-- `User Configuration > Administrative Templates > Control Panel > Personalization > Enable screen saver` = **Disabled**.
-- Registry mapping: `HKCU\Software\Policies\Microsoft\Windows\Control Panel\Desktop\ScreenSaveActive` (`REG_SZ`) = `0`.
-
-Unmanaged reference-image command, run as `kiosk`:
+After the restart:
 
 ```powershell
-$desktopPolicy = 'HKCU:\Software\Policies\Microsoft\Windows\Control Panel\Desktop'
-New-Item $desktopPolicy -Force | Out-Null
-New-ItemProperty $desktopPolicy ScreenSaveActive -PropertyType String -Value '0' -Force | Out-Null
-```
-
-If site policy requires a screen saver, enable **Password protect the screen saver**, set a timeout, and prove the kiosk can recover unattended; otherwise a password-protected saver contradicts reboot-into-kiosk availability. Also set the device's AC power plan so display/sleep do not interrupt service:
-
-```powershell
-powercfg /change monitor-timeout-ac 0
-powercfg /change standby-timeout-ac 0
-powercfg /getactivescheme
-```
-
-Treat battery/DC behavior as a site policy for UPS-equipped or mobile hardware. Verify after the longest configured idle period.
-
-## 5. Windows Update and reboot into kiosk
-
-Do not disable Windows Update. Define a site maintenance window outside staffed/display hours. Apply these **Computer Configuration** policies through one GPO/MDM owner; settings below are a concrete reference-ring choice, not universal business policy:
-
-1. `Administrative Templates > Windows Components > Windows Update > Manage end user experience > Configure Automatic Updates` = **Enabled**, option **4 - Auto download and schedule the install**, **Every day**, `03:00`. Older ADMX versions place the same named policy directly under **Windows Update**.
-2. `... > Manage end user experience > Turn off auto-restart for updates during active hours` = **Enabled**, start `07`, end `22`. Change all three reference times together for the site's real quiet window.
-3. Windows 11 22H2+: configure both `... > Manage end user experience > Specify deadline for automatic updates and restarts for quality update` = **Enabled**, deadline `2` days, grace `1` day, **Don't auto-restart until end of grace period** unchecked; and the matching **...for feature update** = **Enabled**, deadline `7` days, grace `2` days, same checkbox unchecked.
-4. Windows 10 22H2/reference images with the combined policy: `... > Manage end user experience > Specify deadlines for automatic updates and restarts` = **Enabled**, quality deadline `2` days, feature deadline `7` days, grace `2` days, **Don't auto-restart until end of grace period** unchecked. Use either split or combined deadline policy as exposed by the deployed ADMX, never both.
-5. `... > Manage end user experience > No auto-restart with logged on users for scheduled automatic updates installations` = **Not Configured**. Enabling it conflicts with the bounded forced-restart gate on an account that stays signed in indefinitely.
-
-Deadline and grace values are the approved deferral window: Windows may restart outside active hours earlier; after the effective deadline it forces restart regardless of active hours. Security/operations owners may choose different bounded values after documenting patch SLA and display impact. See Microsoft's [deadline behavior](https://learn.microsoft.com/windows/deployment/update/wufb-compliancedeadlines) and [restart/active-hours policy](https://learn.microsoft.com/windows/deployment/update/waas-restart).
-
-For unmanaged images only, these documented policy values set active hours (example `07:00` through `22:00`); GPO/MDM remains preferred:
-
-```powershell
-$wu = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
-New-Item $wu -Force | Out-Null
-New-ItemProperty $wu SetActiveHours -PropertyType DWord -Value 1 -Force | Out-Null
-New-ItemProperty $wu ActiveHoursStart -PropertyType DWord -Value 7 -Force | Out-Null
-New-ItemProperty $wu ActiveHoursEnd -PropertyType DWord -Value 22 -Force | Out-Null
-gpupdate /force
-```
-
-Choose site hours; do not copy the example blindly. Verify effective policy and reboot path:
-
-```powershell
-Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' |
-  Select-Object SetActiveHours, ActiveHoursStart, ActiveHoursEnd
-gpresult /h C:\Windows\Temp\kiosk-gpresult.html
-Get-WinEvent -FilterHashtable @{LogName='System'; Id=1074} -MaxEvents 10 |
-  Select-Object TimeCreated, ProviderName, Message
-```
-
-In a maintenance test ring, install an update requiring restart. Pass only when the device restarts outside active hours, autologon succeeds, and this assertion passes:
-
-```powershell
-$launcher = @(Get-Process kiosk-launcher -ErrorAction SilentlyContinue)
-$main = @(Get-Process kiosk-main -ErrorAction SilentlyContinue)
-if ($launcher.Count -ne 1 -or $main.Count -ne 1) {
-  throw "Expected one launcher and one main; found launcher=$($launcher.Count), main=$($main.Count)"
+$ErrorActionPreference = 'Stop'
+$sid = (Get-LocalUser kiosk).SID.Value
+$shell = [wmiclass]'\\localhost\root\standardcimv2\embedded:WESL_UserSetting'
+if (Get-CimInstance -Namespace root\standardcimv2\embedded -ClassName WESL_UserSetting | Where-Object Sid -EQ $sid) {
+  $null = $shell.RemoveCustomShell($sid)
 }
+# When the kiosk ends, start it again (0), but do nothing (3) after the staff exit (code 86).
+$null = $shell.SetCustomShell($sid, '"C:\Program Files\kiosk\kiosk-launcher.exe"', [int[]]@(86), [int[]]@(3), 0)
+$null = $shell.SetDefaultShell('explorer.exe', 0) # everybody else gets the usual desktop
+$null = $shell.SetEnabled($true)
+if (-not $shell.IsEnabled().Enabled) { throw 'Shell Launcher is not on.' }
+Restart-Computer
 ```
 
-Roll back registry-stamped active hours by removing only the three values above; roll back GPO/MDM through its owning system.
-
-## 6. Physical and boot controls (SEC-08)
-
-These are firmware, procurement, and key-management controls; no universal Windows registry key can configure them.
-
-### BitLocker full-volume encryption
-
-Check TPM readiness and encryption:
+After the staff exit the screen stays empty. Restart the PC and hold **Shift** to sign in as
+administrator. Undo:
 
 ```powershell
-Get-Tpm
-Get-BitLockerVolume -MountPoint C: | Select-Object MountPoint, VolumeStatus, EncryptionPercentage, ProtectionStatus
-manage-bde.exe -status C:
+$shell = [wmiclass]'\\localhost\root\standardcimv2\embedded:WESL_UserSetting'
+$null = $shell.RemoveCustomShell((Get-LocalUser kiosk).SID.Value)
+$null = $shell.SetEnabled($false)
 ```
 
-**Warning:** enabling BitLocker without a tested escrowed recovery key can make device data unrecoverable after firmware/TPM changes. Prefer an Intune/AD policy that automatically escrows recovery material. Never print a recovery password, dump the full `KeyProtector` object, redirect it to a file, or put it in this runbook's evidence. Standalone sequence below suppresses secret-bearing output and escrows directly; run the one backup command matching device join state:
+Then run `setup.ps1` again and restart. More:
+[Shell Launcher](https://learn.microsoft.com/windows/configuration/shell-launcher/).
 
-```powershell
-Enable-BitLocker -MountPoint C: -EncryptionMethod XtsAes256 -RecoveryPasswordProtector | Out-Null
-$recovery = @(Get-BitLockerVolume -MountPoint C: | Select-Object -ExpandProperty KeyProtector |
-  Where-Object KeyProtectorType -eq RecoveryPassword)
-if ($recovery.Count -ne 1) { throw "Expected one recovery protector; found $($recovery.Count)" }
+## A PC that a company manages
 
-# Microsoft Entra joined: use this one.
-BackupToAAD-BitLockerKeyProtector -MountPoint C: -KeyProtectorId $recovery[0].KeyProtectorId | Out-Null
-# Active Directory joined alternative: use this instead, not as well.
-# Backup-BitLockerKeyProtector -MountPoint C: -KeyProtectorId $recovery[0].KeyProtectorId | Out-Null
+`setup.ps1` does not run on a PC that is joined to a domain or to Microsoft Entra ID, because the rules of
+the company would work against it. The people who manage the PC can set the values from the tables above
+there, for a kiosk account of their own, and use Shell Launcher.
 
-Add-BitLockerKeyProtector -MountPoint C: -TpmProtector | Out-Null
-Get-BitLockerVolume -MountPoint C: | Select-Object MountPoint, VolumeStatus, ProtectionStatus
-Get-BitLockerVolume -MountPoint C: | Select-Object -ExpandProperty KeyProtector |
-  Select-Object KeyProtectorType, KeyProtectorId
-Remove-Variable recovery
-```
+## Only a black screen
 
-Do not reboot or continue until escrow presence and a recovery drill succeed through the management system. Microsoft distinguishes **Fully Encrypted** from **Used Space Only Encrypted**, even though both can show 100 percent; see the [BitLocker operations guide](https://learn.microsoft.com/windows/security/operating-system-security/data-protection/bitlocker/operations-guide). This gate requires `manage-bde.exe -status C:` to report `Conversion Status: Fully Encrypted` and `Protection Status: Protection On`. `EncryptionPercentage = 100` alone does not pass.
-
-### UEFI and procurement baseline
-
-In vendor firmware setup, protected by a unique or centrally managed supervisor password:
-
-- Enable Secure Boot; use production keys, not Setup Mode.
-- Put Windows Boot Manager first and disable boot from USB/removable media.
-- Disable network/PXE/IPv4/IPv6 boot on every NIC.
-- Lock firmware setup and one-time boot menus with the supervisor password.
-- Procure hardware whose firmware supports all four controls and whose password/recovery workflow is supportable at fleet scale. Record approved model and firmware revision in the asset record.
-
-Verify from Windows, then perform a physical negative test:
-
-```powershell
-Confirm-SecureBootUEFI
-msinfo32.exe
-```
-
-`Confirm-SecureBootUEFI` must return `True`; System Information must show **BIOS Mode: UEFI** and **Secure Boot State: On**. With approved test media and network boot service available, cold boot and invoke the one-time boot menu: USB and PXE must be unavailable or require the supervisor credential. Disk removal must not reveal plaintext because BitLocker is active. Firmware changes require a maintenance ticket and full retest.
-
-## 7. Google key, ACL, and rotation (SEC-03/SEC-09)
-
-The key is optional: without it the logs stay on the device (`%ProgramData%\kiosk\spool`) and
-this section only matters for the folder check below.
-
-Use one service account per device, with `logging.logWriter` only. Never use one key for all
-devices, and give it no access to storage. **Owner waiver, 2026-12-29:** a plain key file is
-accepted instead of protected Windows storage, on condition that the disk is encrypted (§6), the
-app's own check of the file's permissions is on, and each device has its own key.
-
-Copy the key to `C:\Program Files\kiosk\kiosk-credential.json` and run
-[`setup.ps1`](README.md#start-at-sign-in) again, with
-`-NoAutoStart` if you use Shell Launcher. It lets only the kiosk
-account and `SYSTEM` read the file; do it after every copy or restore too, because copying can
-change the permissions. Check the result:
-
-```powershell
-icacls 'C:\Program Files\kiosk\kiosk-credential.json'
-```
-
-Expected: only `NT AUTHORITY\SYSTEM` and the local `kiosk` account. The app checks this at start
-and does not use a key that anyone else can read; the site still shows, and the log has a
-`config.warn` for `kiosk-credential.json`. An administrator cannot open the file either, but can delete
-and replace it.
-
-Also verify the data directory, which holds the logs and the count of wrong PINs:
-
-```powershell
-icacls "$env:ProgramData\kiosk"
-```
-
-Expected: only `SYSTEM`, administrators and the local `kiosk` account; `setup.ps1` sets this too.
-
-Rotation procedure:
-
-1. Make the new key for this device, with `logging.logWriter` only.
-2. Stop/exit the kiosk under an approved maintenance session.
-3. Delete the old key, copy the new one, run `setup.ps1` again (with `-NoAutoStart` if you use Shell Launcher), and start the launcher.
-4. Confirm that new log lines arrive from that device.
-5. Revoke the old service-account key/device credential, then confirm it can no longer authenticate.
-6. Record device ID, new credential identifier, activation time, revocation time, and operator; never record private key material.
-
-If compromise is suspected, revoke first, accept that the single kiosk goes offline, then re-provision.
-
-## 8. Application-layer security evidence
-
-These §8 controls are not firmware/GPO settings. They are covered by the automated tests; check them on the device too:
-
-- **Settings:** `kiosk.ini` is not signed. Whoever can change it decides what the kiosk shows, so the kiosk account must not be able to write in `C:\Program Files\kiosk`. Check it with `icacls "C:\Program Files\kiosk"`. It cannot inject scripts or styles into the site.
-- **Remote-origin boundary:** remote pages have no Tauri IPC/navigation-sentinel bridge; remote `kiosk://` navigation is logged and blocked.
-- **SEC-05 exit secret:** the PIN is readable in `kiosk.ini`, for the kiosk account too, but not for the site; use another PIN on each device; persisted exponential lockout passes restart testing. Use a longer PIN or hardware token where four digits are insufficient.
-- **Native privacy controls:** main-frame navigation allowlist and idle reset remain native and cannot be disabled by page JavaScript.
-- **Secrets:** a release contains no key and no PIN; `.gitignore` blocks key files.
-
-These checks are application/release gates. OS provisioning cannot repair a build missing them; quarantine that build.
-
-## 9. Fresh-install black-screen diagnostic
-
-A fresh device that remains black has no WebView2, or the task or shell did not start the launcher. Wrong settings show the safe page with the error, and a wrong key only turns off the logs to Google.
-
-From the technician account or management channel:
-
-```powershell
-Test-Path 'C:\Program Files\kiosk\kiosk.ini'
-Get-ChildItem 'C:\ProgramData\kiosk\spool' -Recurse
-Get-Content 'C:\ProgramData\kiosk\crash-panic.txt' -ErrorAction SilentlyContinue
-schtasks /Query /TN KioskLauncher /V /FO LIST
-Get-ScheduledTaskInfo -TaskName KioskLauncher
-Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -Name pv
-Get-WinEvent -LogName 'Microsoft-Windows-TaskScheduler/Operational' -MaxEvents 50 |
-  Where-Object Message -Match 'KioskLauncher' |
-  Select-Object TimeCreated, Id, LevelDisplayName, Message
-```
-
-Never copy the key into logs or tickets. If using Shell Launcher, query `WESL_UserSetting` instead of expecting the task to exist.
-
-## 10. Final deployment gate
-
-Run after provisioning, after every base-image/feature-update change, and after firmware replacement:
-
-- [ ] Approved Enterprise/Education/IoT edition and build recorded.
-- [ ] Exactly one covering model configured: Shell Launcher, or Assigned Access plus the no-restart Scheduled Task.
-- [ ] `kiosk` is local, unique-password, unprivileged, denied remote/RDP login, and autologon returns through two reboots.
-- [ ] Task Manager, Run, registry tools, Lock, Windows shell hotkeys, accessibility activation shortcuts, and Xbox capture are blocked for `kiosk`.
-- [ ] Touch gestures are off. If the public can reach a keyboard, Keyboard Filter is on.
-- [ ] Reserved-chord physical test has no usable escape; SAS itself is not falsely claimed disabled.
-- [ ] Screen saver/power policy permits unattended display.
-- [ ] Update active hours, deadlines/deferral, maintenance reboot, autologon, and launcher return are proven.
-- [ ] `manage-bde -status C:` reports **Conversion Status: Fully Encrypted** and **Protection Status: Protection On**; protector type/ID-only evidence, escrow confirmation, and recovery drill passed.
-- [ ] UEFI supervisor password is escrowed; Secure Boot on; USB and PXE boot disabled and physically tested.
-- [ ] The kiosk account cannot write in `C:\Program Files\kiosk`.
-- [ ] With a Google key: it belongs to this device only, may only write logs, and only `kiosk` and `SYSTEM` can read the file.
-- [ ] Fresh-install black-screen diagnostics and recovery administrator path are tested.
-
-### Spec cross-check
-
-| Requirement | Runbook control |
-|---|---|
-| §7.2 covering lockdown; SEC-07/PF-01/OD-5 editions | §1, both explicit models and edition gate |
-| Task Manager, Run, registry tools | §3 policy table and verification |
-| Sticky/Filter/Toggle shortcuts | §3 accessibility subsection |
-| `DisableLockWorkstation`, `NoWinKeys`, Xbox Game Bar | §3 policy table and Game Bar subsection |
-| OS-reserved chords, including Ctrl+Alt+Del limitation | §3 reserved-chord test |
-| Unprivileged local autologon account | §2, LSA-secret preferred and clear-text risk documented |
-| Disable/secure screen saver | §4 |
-| Update active hours, reboot deferral, reboot into kiosk (M8) | §5 |
-| SEC-08 full-disk encryption, UEFI password, Secure Boot, USB/PXE disabled | §6; Windows, firmware, procurement ownership separated |
-| SEC-03 one key per device, rotation | §7 |
-| SEC-09 key file readable by the kiosk only | §7 |
-| SEC-01 settings cannot inject scripts; bounded egress | §8 |
-| Remote-origin IPC/sentinel boundary | §8 |
-| SEC-05 per-device exit secret and persisted lockout | §8 |
-| Native navigation allowlist and idle reset | §8 |
-| No secrets in a release | §8 |
-| Fresh-install black diagnostic | §9 |
+1. Wait two minutes: the first start takes longer.
+2. Sign in as administrator, see [Getting out](README.md#getting-out).
+3. Look for **Microsoft Edge WebView2 Runtime** under **Settings > Apps > Installed apps**. If it is not there,
+   [install it](https://developer.microsoft.com/microsoft-edge/webview2/).
+4. Look in `C:\ProgramData\kiosk`. If there are no logs in `spool`, the kiosk never started: Smart App Control
+   or a virus scanner may block it, see [the guide](README.md#before-you-start). Run `setup.ps1` again.
