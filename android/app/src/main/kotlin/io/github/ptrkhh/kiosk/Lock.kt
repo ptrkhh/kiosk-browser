@@ -86,14 +86,16 @@ object Lock {
         else -> true
     }
 
-    /** May need another try: Android refuses while another page is still in front. */
-    fun on(activity: Activity) {
-        if (isOn(activity)) return
+    /** False if it needs another try: Android refuses while another page is still in front. */
+    fun on(activity: Activity): Boolean {
+        if (isOn(activity)) return true
         try {
             if (mode(activity) == ActivityManager.LOCK_TASK_MODE_PINNED) activity.stopLockTask()
             activity.startLockTask()
+            return true
         } catch (e: IllegalArgumentException) {
             Core.log("warn", "Android did not lock the tablet yet: ${e.message}")
+            return false
         }
     }
 

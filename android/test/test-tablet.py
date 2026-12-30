@@ -177,6 +177,7 @@ class Tablet:
         if "Not Responding" in shell("dumpsys window windows", check=False):
             self.press("Wait", 1)  # the emulator is slow, not the kiosk
         if not self.full and "locked=true" not in self.state():
+            self.press("Got it", 1)  # Android 16 explains the full screen when the keyboard is gone
             for x, y in ((0.592, 0.954), (0.626, 0.872)):  # "Got it" on Android 14 and up, and on 10
                 self.touch(x, y)
         return self.shows_site(name)
