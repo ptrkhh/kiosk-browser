@@ -363,11 +363,14 @@ def use(tablet, args):
            any(hit.startswith("/typed?") for hit in hits[before:]))
     expect("and counts as using it", "/stored" not in hits[before:])
     if full:  # with the weak lock Android's lock screen comes up
+        write(600, 0)  # no screen saver, or it would be there when the tablet wakes up
+        opens(tablet, "without the screen saver", set_up, "12-no-saver")
         before = len(hits)
         shell("input keyevent SLEEP")
         wait("when the tablet sleeps, the site opens again at once", lambda: "/stored" in hits[before:], 10)
         found = next(hit for hit in hits[before:] if hit.startswith("/found"))
         expect(f"without the last visitor's data: {found}", found in clean)
+        time.sleep(75)  # longer than the kiosk waits for a page
         shell("input keyevent WAKEUP")
         wait("and it is there when the tablet wakes up", lambda: tablet.shows_site("12-awake"), 20)
 
