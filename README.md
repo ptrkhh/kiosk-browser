@@ -177,9 +177,10 @@ another PIN on each device.
 **The app alone does not make a safe kiosk.** It cannot block what belongs to the operating system,
 such as Alt+Tab, the Windows key or swipes from the edge of the screen. Set up the device itself too:
 
-- **Windows:** [`packaging/windows/lockdown.md`](packaging/windows/lockdown.md). Use **Windows
-  Enterprise, IoT Enterprise or Education**: only they have Shell Launcher, which starts the kiosk
-  instead of the desktop, and Keyboard Filter. Home and Pro cannot be locked completely.
+- **Windows:** a PC with **Windows 10 or 11**. One command, `setup.ps1`, makes it a kiosk and can undo
+  it ([`packaging/windows/README.md`](packaging/windows/README.md)). If the public can reach a keyboard,
+  use **Windows Enterprise, IoT Enterprise or Education**: only they can block its keys and start the
+  kiosk instead of the desktop ([`packaging/windows/lockdown.md`](packaging/windows/lockdown.md)).
 - **Linux:** a PC with **Ubuntu 24.04 or 26.04 LTS**. One command, `kiosk-setup`, makes it a kiosk: no
   desktop, no log-in screen, no text log-ins, no sleep
   ([`packaging/linux/lockdown.md`](packaging/linux/lockdown.md)).
@@ -203,8 +204,7 @@ the browser engine, so cover them with the setup named here.
 - **Home and Pro:** they have no Shell Launcher or Keyboard Filter, so they cannot be locked
   completely. Use them only where the public cannot reach a keyboard or a USB port.
 - **Touch gestures:** the app can only ask Windows to ignore edge swipes, and not swipes with
-  three or four fingers. Turn both off in Windows. On Home there is no switch for the bottom
-  edge, so there only the app's request covers it.
+  three or four fingers. `setup.ps1` turns both off in Windows; on Home check the switches yourself.
 - **Printing:** WebView2 has no switch to turn it off. The app blocks `window.print()` and
   Ctrl+P.
 - **WebSocket connections:** WebView2 does not show them to the app. They can reach servers that are

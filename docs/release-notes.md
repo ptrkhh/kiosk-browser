@@ -53,5 +53,6 @@ before you put it in front of the public.
 **Good to know**
 
 - The Windows programs are not signed, so Windows warns at the first start.
-- The app alone does not make a safe kiosk: lock the device down with the guide.
+- The app alone does not make a safe kiosk: lock the device down with the guide. **On Windows one command
+  does most of it now**, `setup.ps1`, and the same command with `-Remove` undoes it.
 - [Known limitations](https://github.com/ptrkhh/kiosk-browser#known-limitations)

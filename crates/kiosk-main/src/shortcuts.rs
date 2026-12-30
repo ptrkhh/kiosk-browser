@@ -5,7 +5,7 @@
 //! **Not a security boundary.** Alt+Tab, the Windows key and other global shortcuts never
 //! reach WebView2. A low-level keyboard hook did not stop them either: in the P0 test the
 //! Start menu still opened and Alt+F4 still closed the window (README, "input-capture
-//! gate"). Only Windows itself can block them, see `packaging/windows/lockdown.md` §3.
+//! gate"). Only Windows itself can block them, see `packaging/windows/lockdown.md`.
 
 /// Modifier-key state at the moment a candidate key was pressed. A small local
 /// struct (not a bitflags crate): four bools, no combinators needed beyond

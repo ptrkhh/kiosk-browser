@@ -22,14 +22,17 @@ Write down the device, its system version and what went wrong. Send the logs alo
 
 ## Windows
 
-Set the PC up with [`lockdown.md`](../../packaging/windows/lockdown.md) first, and run `setup.ps1` for
-the kiosk account.
+Set the PC up with `setup.ps1` first, as in the [guide](../../packaging/windows/README.md).
 
 | Do this | This should happen |
 |---|---|
-| Sign in as the kiosk account | The kiosk starts. With a Google key the log has no `token.error` |
+| Run `setup.ps1` on your edition of Windows and restart twice | No question is unclear. Windows signs in and the kiosk fills the screen; only the first time the Start menu is over it. With a Google key the log has no `token.error` |
+| Swipe in from every edge with one finger, then with three and four fingers | Nothing of Windows opens |
+| Get out as staff, sign in as administrator, restart | It works as the [guide](../../packaging/windows/README.md#getting-out) says, and the kiosk comes back |
+| Leave the PC on until Windows has installed an update that needs a restart | It restarts at night and the kiosk comes back, with no question and no locked screen |
+| Run `setup.ps1 -Remove` and restart | Windows asks who signs in, and swipes work again |
 | Click into a field with a mouse, then touch it | Only the touch opens the keyboard, and only one keyboard |
-| With a keyboard: Windows key, Alt+Tab, Alt+F4, Ctrl+Alt+Del | What [`lockdown.md`](../../packaging/windows/lockdown.md) section 3 says for your edition |
+| With a keyboard: Windows key, Alt+Tab, Alt+F4, Ctrl+Alt+Del | What [`lockdown.md`](../../packaging/windows/lockdown.md#test-it-at-the-device) says for your edition |
 
 ## Ubuntu PC
 

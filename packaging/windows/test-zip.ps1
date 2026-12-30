@@ -14,10 +14,6 @@ function Wait-For([int]$Seconds, [scriptblock]$Test) {
     foreach ($i in 1..($Seconds * 2)) { if (& $Test) { return $true }; Start-Sleep -Milliseconds 500 }
     return $false
 }
-function Invoke-Setup([string]$Path) {
-    powershell -NoProfile -ExecutionPolicy Bypass -File "$Path\setup.ps1" -Account kiosktest @args 2>&1 | Out-Host
-    return $LASTEXITCODE -eq 0
-}
 function Get-Readers([string]$Path) {
     (Get-Acl -LiteralPath $Path).Access |
         ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } |
@@ -51,36 +47,6 @@ foreach ($exe in 'kiosk-main.exe', 'kiosk-launcher.exe') {
     $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$folder\$exe"))
     Check "$exe runs without the Visual C++ runtime" (-not $text.Contains('VCRUNTIME140'))
 }
-
-# --- setup.ps1 ---
-$sid = powershell -NoProfile -Command '(New-LocalUser -Name kiosktest -NoPassword).SID.Value'
-$system = 'S-1-5-18'; $administrators = 'S-1-5-32-544'
-Copy-Item "$folder\setup.ps1" $env:TEMP
-Check 'setup refuses a folder that every account can change' (-not (Invoke-Setup $env:TEMP))
-Set-Content "$folder\kiosk-credential.json" '{}'
-$settings = Get-FileHash "$folder\kiosk.ini"
-Check 'a moved folder keeps the old permissions' ((Get-Writers $folder) -contains 'S-1-5-11')
-foreach ($run in 'first', 'second') {
-    Check "$run setup run" (Invoke-Setup $folder)
-    Check "$run run: only administrators and Windows can change the programs and settings" `
-        (-not (Compare-Object (Get-Writers "$folder\kiosk.ini") @($system, $administrators)) -and
-            (Get-Writers $folder) -notcontains 'S-1-5-11')
-    $task = Get-ScheduledTask -TaskName KioskLauncher
-    Check "$run run: the task starts the launcher" ($task.Actions[0].Execute -eq "$folder\kiosk-launcher.exe")
-    Check "$run run: at sign-in of the account" ($task.Triggers[0].UserId -match 'kiosktest|' + [regex]::Escape($sid))
-    Check "$run run: only the account and SYSTEM can read the key" `
-        (-not (Compare-Object (Get-Readers "$folder\kiosk-credential.json") @($system, $sid)))
-    Check "$run run: only they and administrators can open the data folder" `
-        (-not (Compare-Object (Get-Readers $data) @($system, $sid, $administrators)))
-}
-Check 'setup leaves kiosk.ini alone' ((Get-FileHash "$folder\kiosk.ini").Hash -eq $settings.Hash)
-Invoke-Setup $folder -NoAutoStart | Out-Null
-Check 'setup -NoAutoStart deletes the task' (-not (Get-ScheduledTask -TaskName KioskLauncher -ErrorAction SilentlyContinue))
-Invoke-Setup $folder | Out-Null
-Invoke-Setup $folder -Remove | Out-Null
-Check 'setup -Remove deletes the task' (-not (Get-ScheduledTask -TaskName KioskLauncher -ErrorAction SilentlyContinue))
-Remove-Item "$folder\kiosk-credential.json"
-Check 'an administrator can delete the key' (-not (Test-Path "$folder\kiosk-credential.json"))
 
 # --- the kiosk itself ---
 $site = New-Item -ItemType Directory "$env:TEMP\kiosk-site"
@@ -251,5 +217,7 @@ Save-Screen 'broken-settings'
 Check 'and the site is not opened' ((Get-PageLoads) -eq $loads)
 Stop-Process -Id $launcher.Id -Force
 Stop-Process -Id $server.Id -Force
+
+. "$PSScriptRoot\test-setup.ps1"
 
 if ($failed) { Get-Log | Select-Object -Last 40; exit 1 }
