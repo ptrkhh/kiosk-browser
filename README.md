@@ -126,6 +126,19 @@ idle_reset_seconds = 60
 screen saver and opens the start page. With `clear_data_on_reset`, the last visitor's data is deleted
 before it starts.
 
+<a id="missing"></a>**Pictures, the layout or a log-in are missing:** most sites load parts of their pages from other
+servers, and the kiosk blocks those until they are in `allowlist`. To find them, open the site in Chrome
+or Edge on another computer, press F12, choose "Network", right-click the title row of the list, switch
+on "Domain" and load the page again. Add the servers that belong to the site, each as
+`https://server/*`, with a space between them. `https://*.example.com/*` stands for every server whose
+name ends in `.example.com`. Leave out advertising and statistics. Visitors can then also open pages on
+these servers, if the site has links to them. On Windows and Android the log names what was blocked
+(`nav.blocked`). For Wikipedia the line is:
+
+```ini
+allowlist = https://en.wikipedia.org/* https://*.wikimedia.org/*
+```
+
 **Typing on a touch screen:** the kiosk has its own on-screen keyboard (English layout). On
 Windows it opens when a field is touched, never by a mouse click, so turn off
 [Windows' own keyboard](packaging/windows/README.md#touch-keyboard). On Linux it opens for every
