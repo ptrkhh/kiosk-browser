@@ -28,6 +28,7 @@ PAGE = """<!doctype html><meta name=viewport content="width=device-width">
 <input type=file style="position:fixed;left:440px;top:300px;width:400px;height:60px;font-size:30px">
 <script>
 fetch('/loaded');
+fetch('/at' + location.pathname);
 fetch('/found?' + [document.cookie, localStorage.k].filter(Boolean));
 field.oninput = () => fetch('/typed?' + encodeURIComponent(field.value));
 let told = false;
@@ -273,12 +274,21 @@ def install(pc, deb):
     # The log-in screen of Ubuntu Desktop.
     pc.run("DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends gdm3")
 
-    print(pc.run(f"printf 'http://10.0.2.2:{SITE_PORT}/?a=1&b=2\\nab12\\n1234\\n' | kiosk-setup"))
+    # Ubuntu is just installing its own updates.
+    said = pc.run(f"""
+        python3 -c 'import fcntl, time; f = open("/var/lib/dpkg/lock", "w"); fcntl.lockf(f, 2); time.sleep(600)' &
+        sleep 2
+        printf 'http://10.0.2.2:{SITE_PORT}/?a=1&b=2\\nab12\\n1234\\n' | kiosk-setup 2>&1 || true
+        kill %1
+        systemctl is-enabled sleep.target || true""")
+    assert "NOT finished" in said and "Done." not in said and said.endswith("masked"), said
     settings = pc.run("cat /etc/kiosk/kiosk.ini")
     assert f"\nurl = http://10.0.2.2:{SITE_PORT}/?a=1&b=2\n" in settings and "\npin = 1234\n" in settings, settings
     # As saved on Windows, and with a line from 0.2.0.
-    pc.run("sed -i 's/$/\\r/' /etc/kiosk/kiosk.ini; echo 'pin_hash = x' >>/etc/kiosk/kiosk.ini; kiosk-setup </dev/null")
+    pc.run(r"sed -i '1s/^/\xef\xbb\xbf/; s/$/\r/' /etc/kiosk/kiosk.ini; echo 'pin_hash = x' >>/etc/kiosk/kiosk.ini;"
+           " kiosk-setup </dev/null; apt-mark showhold | grep webkit")
     assert pc.run("cat /etc/kiosk/kiosk.ini") == settings, "a second set-up changed the settings"
+    pc.run(r"cd /etc/kiosk; cp -p kiosk.ini old; sed -i 's/^url = /URL\t= /' kiosk.ini; kiosk-setup </dev/null; mv old kiosk.ini")
     print("ok: kiosk-setup", flush=True)
 
 
@@ -332,16 +342,16 @@ def visitors(pc):
     pc.keys("b")
     pc.keys("ctrl", "a")
     pc.keys("ctrl", "c")
-    opens(pc, "a page behind a log-in", lambda: orders.append("location = '/private'"), "3-login")
-    assert is_site(pc, "3-login"), "a box for the log-in opened"
-    opens(pc, "a form", lambda: orders.append(
-        "document.cookie = 'k=alice'; localStorage.k = 'alice'; location = '/form?name=alice'"), "3-form")
+    orders.append("location = '/private'")
+    wait("a page behind a log-in asks for nothing", lambda: "/at/private" in hits, 10)
+    orders.append("document.cookie = 'k=alice'; localStorage.k = 'alice'; location = '/form?name=alice'")
+    wait("a form was sent", lambda: "/at/form" in hits, 10)
     assert "/found?k=alice,alice" in hits, hits
     opens(pc, "when nobody touches the screen", lambda: None, "3-reset")
     assert "/found?" in hits, f"data of the last visitor: {hits}"
     orders.append("history.go(-3)")
     time.sleep(3)
-    assert not [h for h in hits if h.startswith(("/form", "/private"))], "the last visitor's page came back"
+    assert not [h for h in hits if h.startswith("/at/") and h != "/at/"], "the last visitor's page came back"
     opens(pc, "going back from the start page", lambda: orders.append("history.back()"), "3-went-back")
     pc.touch(640, 230)
     pc.keys("ctrl", "v")

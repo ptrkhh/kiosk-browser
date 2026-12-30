@@ -153,7 +153,7 @@ foreach ($i in 1..6) {
     Check "$($steps[$i - 1]) opens no window" ((Get-Dialogs) -eq $dialogs)
     if ((Get-Dialogs) -ne $dialogs) { [Windows.Forms.SendKeys]::SendWait('{ESC}'); Start-Sleep 1 }
 }
-Check 'the PC''s files were blocked' ((Get-Log) -match 'scheme_not_allowed')
+Check 'the PC''s files were blocked' ([bool]((Get-Log) -match 'scheme_not_allowed'))
 Check 'nothing came from the unreadable address' ((Get-Hits 'escaped.html') + (Get-Hits 'picture.png') -eq 0)
 Set-Clipboard 'alice'
 Click-Screen
