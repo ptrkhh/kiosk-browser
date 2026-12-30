@@ -165,6 +165,20 @@
     touchOnly = false;
     tap($('top'), 'mouse');
     check('always: a mouse click opens it', panel());
-    $('result').textContent = failures.length ? 'FAIL\n' + failures.join('\n') : 'PASS';
+    // A list of suggestions, for example.
+    $('popover').showPopover();
+    setTimeout(function () {
+      var button = panel().querySelector('[aria-label="q"]').getBoundingClientRect();
+      var hit = document.elementFromPoint(button.left + 5, button.top + 5);
+      check('a popover that opens later does not cover the keys', hit && hit.getAttribute('aria-label') === 'q');
+      // On a small screen some keys can be outside of it.
+      var raised = 0;
+      panel().addEventListener('beforetoggle', function () { raised += 1; });
+      panel().style.transform = 'translateX(-50%)';
+      setTimeout(function () {
+        check('keys outside the screen do not make it flicker: ' + raised, !raised);
+        $('result').textContent = failures.length ? 'FAIL\n' + failures.join('\n') : 'PASS';
+      }, 700);
+    }, 1000);
   });
 </script>

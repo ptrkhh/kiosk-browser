@@ -204,6 +204,13 @@
     return document.body;
   }
 
+  // The keyboard is a popover itself. The last one that opened is above all others.
+  function raise() {
+    if (!panel.showPopover) return;
+    if (panel.matches(':popover-open')) panel.hidePopover();
+    panel.showPopover();
+  }
+
   // The field with the focus, also inside web components.
   function focused() {
     var el = document.activeElement;
@@ -221,17 +228,29 @@
       symbols = el.type === 'number' || el.type === 'tel';
       panel = document.createElement('div');
       panel.id = 'kiosk-osk';
+      panel.popover = 'manual';
       panel.setAttribute('role', 'group');
       panel.setAttribute('aria-label', 'On-screen keyboard');
-      panel.style.cssText = 'position:fixed;z-index:2147483647;left:0;right:0;padding:4px;background:rgba(0,0,0,.92);color:#fff;user-select:none;-webkit-user-select:none;';
+      panel.style.cssText = 'all:initial;display:block;position:fixed;z-index:2147483647;left:0;right:0;padding:4px;background:rgba(0,0,0,.92);color:#fff;user-select:none;-webkit-user-select:none;';
       // On the other half of the screen, so it never covers the field.
       var box = el.getBoundingClientRect();
       panel.style[box.top + box.height / 2 > innerHeight / 2 ? 'top' : 'bottom'] = '0';
       place(el).appendChild(panel);
+      raise();
     }
     rebuild();
   }
 
+  // The page may open a popover later, such as a list of suggestions.
+  setInterval(function () {
+    if (!panel) return;
+    var covered = Array.prototype.some.call(panel.querySelectorAll('button'), function (button) {
+      var box = button.getBoundingClientRect();
+      var hit = panel.getRootNode().elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return hit && hit !== button; // nothing: the key is outside the screen
+    });
+    if (covered) raise();
+  }, 300);
   // The page must not see presses on the keyboard: many search boxes close at a press outside of
   // them. This is the first listener on the window.
   ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click'].forEach(function (name) {

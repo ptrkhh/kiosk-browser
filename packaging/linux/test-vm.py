@@ -393,7 +393,7 @@ def use(pc, deb):
 
     wait("the site makes a sound", lambda: plays_the_tone(pc), 30)
     # The virtual sound card also plays what is muted; a real one does not.
-    assert "[on]" in pc.run("amixer sget Master"), "the sound is muted"
+    assert "[on]" in pc.run("amixer -c0 sget Master"), "the sound is muted"
 
     pc.touch(640, 230)
     x, y = wait("touching a field opens the keyboard",

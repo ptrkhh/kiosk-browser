@@ -35,7 +35,7 @@ They are in `/etc/kiosk/kiosk.ini`; the [README](../../README.md#settings) expla
 [videos](../../README.md#videos) go in the same folder. After a change: `systemctl restart kiosk`.
 For another PIN change `pin = ` there.
 
-**Sound** comes out of the first sound card. `alsamixer` changes how loud it is and `alsactl store` keeps
+**Sound** comes out of the first sound card. `alsamixer -c0` changes how loud it is and `alsactl store` keeps
 that. For another output, such as the speakers of a screen with HDMI, look up its card and device with
 `aplay -l`. For card 0, device 3 write this line in `/etc/asound.conf` and restart the kiosk:
 
