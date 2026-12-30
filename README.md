@@ -106,7 +106,7 @@ idle_reset_seconds = 60
 | `pin` | — | the PIN of the staff exit, only digits; without it the kiosk has no exit |
 | `exit_taps`, `exit_corner` | `7`, `top-left` | how many taps open the PIN pad, and where: `top-left`, `top-right`, `bottom-left`, `bottom-right` or `center` |
 | `monitor`, `cursor_autohide_seconds`, `keep_awake` | `0`, `5`, `true` | which screen, hide the mouse pointer, keep the screen on |
-| `nightly_reload` | off | reload the site every day, for example at `03:00` |
+| `nightly_reload` | off | reload the site every day at this local time, for example `03:00` |
 | `max_webview_mem_mb` | `1500` | restart when the page uses more memory than this; `0`: never |
 | `connectivity_check_url` | Google's | the address used to check the connection |
 | `device_id`, `site` | the computer's own ID, `kiosk` | the names of the device and of its place in the logs |
@@ -143,8 +143,8 @@ now `zoom`), except `log_level`, `log_url_detail`,
 `log_max_mb`, `exit_taps` and `exit_corner`. A Google key must be called `kiosk-credential.json`.
 
 **From 0.2.0:** write `pin = 4291` instead of `pin_hash`, and `nightly_reload` instead of
-`restart_app`; until then the kiosk shows a page that says so. The settings for the time zone and for
-the timing of internal checks are gone.
+`restart_app`, and delete `timezone`. Do that **before** you update: until then the kiosk shows a page
+that says so, and that page has no staff exit. The settings for the timing of internal checks are gone.
 
 ## Staff exit
 

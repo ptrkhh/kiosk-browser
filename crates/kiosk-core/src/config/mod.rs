@@ -33,6 +33,10 @@ const RENAMED: &[(&str, &str)] = &[
         "restart_app",
         "is gone: nightly_reload opens the site again every day",
     ),
+    (
+        "timezone",
+        "is gone: nightly_reload uses the time zone of the device itself",
+    ),
 ];
 
 /// One `name = value` per line. `;` and `#` start a comment, and a `[heading]` has no meaning: it
@@ -336,11 +340,13 @@ mod tests {
             "screensaver_seconds = 300pin = 8305",
             "exit_corner = top-leftPin=8305",
             "log_level = infopin = 8305",
+            "allowlist = https://a.test/*Pin = 8305",
             "pin_hash = 8305",
         ] {
             let errors = parse(text).errors;
-            assert_eq!(errors.len(), 1, "{text}");
-            assert!(!errors[0].to_string().contains("8305"), "{errors:?}");
+            assert!(!errors.is_empty(), "{text}");
+            let shown: String = errors.iter().map(FieldError::to_string).collect();
+            assert!(!shown.contains("8305"), "{shown}");
         }
     }
 
@@ -366,14 +372,15 @@ mod tests {
         let parsed = parse(
             "[kiosk]\nconfig_url = https://x.test/c.json\ncredential = my-key.json\n[bootstrap]\n\
              url = https://a.test/\n[exit_gesture]\npin_hash = $x\ntaps = 5\nregion = center\n\
-             [maintenance]\nrestart_app = 03:00\n",
+             [maintenance]\nrestart_app = 03:00\ntimezone = Asia/Jakarta\n",
         );
         let errors: Vec<_> = parsed.errors.iter().map(FieldError::to_string).collect();
-        assert_eq!(errors.len(), 4, "{errors:?}");
+        assert_eq!(errors.len(), 5, "{errors:?}");
         assert!(errors[0].contains("kiosk-credential.json"), "{errors:?}");
         assert!(errors[1].contains("pin = 4291"), "{errors:?}");
         assert!(errors[2].contains("exit_taps") && errors[2].contains("exit_corner"));
         assert!(errors[3].contains("nightly_reload"), "{errors:?}");
+        assert!(errors[4].contains("of the device"), "{errors:?}");
         assert_eq!(parsed.settings.device.url, "https://a.test/");
         assert!(parsed.warnings.join("\n").contains("config_url"));
     }

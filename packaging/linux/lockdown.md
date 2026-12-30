@@ -48,7 +48,8 @@ apt-mark hold libwebkit2gtk-4.1-0
 reboot
 ```
 
-Your settings stay as they are. If the screen freezes and does not recover within a minute, turn the
+Your settings stay as they are. **From 0.2.0** run `kiosk-setup` before the restart: it asks for the PIN
+again, because it is stored in another way now. If the screen freezes and does not recover within a minute, turn the
 PC off and on.
 
 ## Check

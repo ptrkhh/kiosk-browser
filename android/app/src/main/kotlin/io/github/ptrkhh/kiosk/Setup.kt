@@ -67,7 +67,9 @@ class ProvisioningActivity : Activity() {
 class UpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Lock.setExited(context, false)
-        if (Settings.exist(context)) MainActivity.open(context)
+        if (!Settings.exist(context)) return
+        Lock.prepare(context)
+        MainActivity.open(context)
     }
 }
 
@@ -77,7 +79,7 @@ class UpdateReceiver : BroadcastReceiver() {
  *     content write --uri content://io.github.ptrkhh.kiosk.setup/kiosk.ini < kiosk.ini
  *     content delete --uri content://io.github.ptrkhh.kiosk.setup/kiosk-credential.json
  *     content read --uri content://io.github.ptrkhh.kiosk.setup/logs
- *     content call --uri content://io.github.ptrkhh.kiosk.setup --method stop    (or: release, state)
+ *     content call --uri content://io.github.ptrkhh.kiosk.setup --method stop    (or: home, release, state)
  */
 class SetupProvider : ContentProvider() {
     override fun onCreate() = true
@@ -118,6 +120,7 @@ class SetupProvider : ContentProvider() {
                 Settings.forgetStarts(context)
                 Handler(Looper.getMainLooper()).postDelayed({ Process.killProcess(Process.myPid()) }, 300)
             }
+            "home" -> Lock.offerHome(context)
             "release" -> Lock.release(context)
         }
         return Bundle().apply {

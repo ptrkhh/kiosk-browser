@@ -68,6 +68,7 @@ while ! has url || grep -q '^ *url *= *https://example.com/ *$' "$ini"; do
     *) echo "That is not an address." ;;
   esac
 done
+sed -i '/^ *pin_hash *=/d' "$ini" # from 0.2.0; the PIN itself is not in it
 while ! has pin; do
   ask "PIN for the staff exit, only digits (empty: the kiosk has no exit):"
   [ -n "$answer" ] || break

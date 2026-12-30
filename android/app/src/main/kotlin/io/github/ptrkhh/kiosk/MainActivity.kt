@@ -57,16 +57,18 @@ class MainActivity : Activity(), SiteEvents {
         fullScreen()
         ignoreBack()
         if (!Settings.exist(this)) {
-            cover(FirstSettings(this) {
-                cover(null)
-                begin()
-            })
+            // Set up with USB or a QR code, the kiosk must not ask visitors for new settings, even if
+            // they got out of the weak lock and deleted the old ones.
+            val own = !Lock.isOwner(this) && !Lock.isHome(this)
+            cover(if (own) FirstSettings(this, ::begin) else Message(this,
+                "This tablet is not set up yet.\n\ngithub.com/ptrkhh/kiosk-browser/tree/main/android"))
             return
         }
         begin()
     }
 
     private fun begin() {
+        cover(null)
         Lock.prepare(this)
         if (Lock.isFirstStart(this)) {
             Settings.forgetStarts(this)

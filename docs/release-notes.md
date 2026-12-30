@@ -11,8 +11,9 @@ before you put it in front of the public.
 
 **New in 0.2.1**
 
-- **The staff PIN is written as it is**, `pin = 4291`, instead of a hash. Coming from 0.2.0, change
-  `pin_hash` in your `kiosk.ini`; the kiosk shows an error until then. `kioskctl` is gone.
+- **The staff PIN is written as it is**, `pin = 4291`, instead of a hash. Coming from 0.2.0,
+  change `pin_hash` in your `kiosk.ini` **before you update**: until then the kiosk shows an error page
+  that has no staff exit. `kioskctl` is gone.
 - **Android without a computer:** open the APK on the tablet, type the address, touch **Start**.
 - Fewer settings: `nightly_reload` replaces `restart_app`, and the ones for the time zone and for
   internal timings are gone.

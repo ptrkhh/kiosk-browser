@@ -1,7 +1,7 @@
 //! Which values make sense (spec §5.2 cfg-07).
 
 use crate::config::schema::Settings;
-use crate::error::FieldError;
+use crate::error::{may_have_pin, FieldError};
 use crate::maintenance::next_fire;
 use crate::nav::allowlist::Allowlist;
 use chrono::Utc;
@@ -33,11 +33,12 @@ pub fn validate(cfg: &Settings) -> Vec<FieldError> {
             cfg.content.zoom.to_string(),
         ));
     }
+    let hide = cfg.content.allowlist.iter().any(|item| may_have_pin(item));
     for pattern in Allowlist::new(&cfg.content.allowlist, "").invalid_patterns() {
         errors.push(FieldError::new(
             "allowlist",
             "must be web addresses, such as https://example.com/*",
-            pattern,
+            if hide { "" } else { pattern },
         ));
     }
     if !VALID_LOG_LEVELS

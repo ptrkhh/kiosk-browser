@@ -52,12 +52,12 @@ keyboard when not in tablet mode and there's no keyboard attached**.
 
 ## Update
 
+**From 0.2.0:** first change `pin_hash` in `kiosk.ini` to the PIN itself, such as `pin = 4291`.
+Otherwise the kiosk shows an error page that has no staff exit. Delete `kioskctl.exe`.
+
 End the kiosk with the staff exit, copy `kiosk-main.exe` and `kiosk-launcher.exe` from the new zip
 over the old ones, and restart the PC. Do not unpack the whole zip over the folder: that would
 replace your settings.
-
-From 0.2.0: change `pin_hash` in `kiosk.ini` to the PIN itself, such as `pin = 4291`, and delete
-`kioskctl.exe`.
 
 From a version before 0.2: also copy the two videos, `kiosk-offline.mp4` and
 `kiosk-screensaver.mp4`, and take the new `kiosk.ini` as well. There is only

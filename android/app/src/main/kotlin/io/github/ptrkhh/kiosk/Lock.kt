@@ -22,6 +22,13 @@ object Lock {
     private fun policies(context: Context) = context.getSystemService(DevicePolicyManager::class.java)
     private fun admin(context: Context) = ComponentName(context, AdminReceiver::class.java)
 
+    private fun home(context: Context) = ComponentName(context, "${context.packageName}.Home")
+
+    /** From now on the app can be the home screen. */
+    fun offerHome(context: Context) = context.packageManager.setComponentEnabledSetting(
+        home(context), PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP,
+    )
+
     fun isOwner(context: Context) = policies(context).isDeviceOwnerApp(context.packageName)
 
     /** The rules of the full lock; nothing without device owner. Again at every start: they are cheap. */
@@ -31,11 +38,12 @@ object Lock {
         val admin = admin(context)
         policies.setLockTaskPackages(admin, arrayOf(context.packageName))
         policies.setLockTaskFeatures(admin, DevicePolicyManager.LOCK_TASK_FEATURE_NONE)
+        offerHome(context)
         val home = IntentFilter(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_HOME)
             addCategory(Intent.CATEGORY_DEFAULT)
         }
-        policies.addPersistentPreferredActivity(admin, home, ComponentName(context, MainActivity::class.java))
+        policies.addPersistentPreferredActivity(admin, home, home(context))
         policies.setKeyguardDisabled(admin, true)
         // The notifications lead to the settings, and after a restart the lock needs a moment.
         policies.setStatusBarDisabled(admin, true)

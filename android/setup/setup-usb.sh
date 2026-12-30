@@ -57,7 +57,8 @@ if is_owner; then
   lock=full
 else
   lock=weak
-  adb shell cmd package set-home-activity "$app/.MainActivity" >/dev/null
+  tell "call --uri $door --method home" >/dev/null
+  adb shell cmd package set-home-activity "$app/.Home" >/dev/null
   # The kiosk still gives the site only what kiosk.ini allows.
   for permission in CAMERA RECORD_AUDIO ACCESS_COARSE_LOCATION ACCESS_FINE_LOCATION ACCESS_LOCAL_NETWORK; do
     adb shell pm grant "$app" "android.permission.$permission" >/dev/null 2>&1 || true

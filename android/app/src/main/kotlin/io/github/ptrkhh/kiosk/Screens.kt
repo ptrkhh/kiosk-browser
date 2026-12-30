@@ -114,7 +114,7 @@ class FirstSettings(context: Context, private val saved: () -> Unit) : LinearLay
     }
 }
 
-/** Text on black: what is wrong with the settings. */
+/** Text on black: not set up yet, or what is wrong with the settings. */
 @SuppressLint("ViewConstructor")
 class Message(context: Context, text: String) : TextView(context) {
     init {

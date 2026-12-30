@@ -17,7 +17,7 @@ This is safe on a tablet you also use yourself: nothing is erased, and your home
 1. Open the [download page](https://github.com/ptrkhh/kiosk-browser/releases) in the tablet's browser,
    download `kiosk-android.apk` and open it. Android asks whether the browser may install apps.
 2. Open **Kiosk**. It shows its settings. Type the address of your site over the example, and remove
-   the `;` in front of `pin = 4291` to have a staff exit. All settings are on the
+   the `;` in front of `pin = 4291` and choose your own digits to have a staff exit. All settings are on the
    [project page](https://github.com/ptrkhh/kiosk-browser#settings).
 3. Touch **Start**, and **Got it** when Android asks to pin the screen.
 
@@ -66,8 +66,8 @@ Good for many tablets, without a cable. The Google key does not fit in the code,
 keep their logs to themselves unless you add the key with USB later.
 
 1. Open `make-qr.html` in a browser on your computer; `qrcode.js` must stay next to it. Paste your
-   `kiosk.ini`, type the Wi-Fi, and make the code. **The code contains the Wi-Fi password.** Do not
-   leave it lying around.
+   `kiosk.ini`, type the Wi-Fi, and make the code. **The code contains the Wi-Fi password and
+   the PIN.** Do not leave it lying around.
 2. Reset the tablet to factory settings. On the first screen touch the same empty spot six times.
    The camera opens.
 3. Scan the code. The tablet downloads the app from this project's release page and locks itself.
@@ -90,10 +90,15 @@ Run the USB script with the new `kiosk-android.apk`. The settings stay the ones 
 Without a cable: staff exit, download the new file with the tablet's browser and open it. The kiosk
 comes back by itself with the full lock; otherwise open **Kiosk**.
 
+**From 0.2.0 use the USB script,** and first change `pin_hash` in your `kiosk.ini` to the PIN itself,
+such as `pin = 4291`. Without a cable the tablet would show an error page that has no staff exit, and
+with the full lock only a factory reset ends that.
+
 ## Staff exit
 
 Touch the corner from `kiosk.ini` as often as it says and type the PIN. The normal home screen opens.
-The kiosk comes back when you open **Kiosk** or restart the tablet.
+The kiosk comes back when you open **Kiosk**, and after a restart of the tablet unless you only
+installed the app.
 
 ## Logs
 
