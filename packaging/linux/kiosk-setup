@@ -12,16 +12,25 @@ if [ "$(id -u)" != 0 ]; then
   exit 1
 fi
 
+mark() { # hold or unhold: fails while Ubuntu installs its own updates, often just after a start
+  for _ in $(seq 60); do
+    apt-mark "$1" libwebkit2gtk-4.1-0 && return
+    echo "Ubuntu may be installing updates. Trying again in 10 seconds."
+    sleep 10
+  done
+  return 1
+}
+
 case "${1:-}" in
   "") ;;
   # In braces, because this file goes away with the package.
   --remove) {
-    apt-mark unhold libwebkit2gtk-4.1-0
+    mark unhold
     # shellcheck disable=SC2086
     systemctl unmask $sleeps $logins
     rm -f /etc/systemd/logind.conf.d/kiosk.conf
     systemctl set-default graphical.target
-    apt-get purge -y kiosk
+    apt-get -o DPkg::Lock::Timeout=600 purge -y kiosk
     echo "Done. Restart the PC now: reboot"
     exit
   } ;;
@@ -94,6 +103,5 @@ mkdir -p /etc/systemd/logind.conf.d
 printf '[Login]\nNAutoVTs=0\nReserveVT=0\nIdleAction=ignore\n' >/etc/systemd/logind.conf.d/kiosk.conf
 # shellcheck disable=SC2086
 systemctl mask $sleeps $logins
-# Last, because it fails while Ubuntu installs its own updates, often just after a start.
-apt-mark hold libwebkit2gtk-4.1-0
+mark hold # last, because it can take a while
 echo "Done. Restart the PC now: reboot"

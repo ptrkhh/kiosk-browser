@@ -17,8 +17,8 @@ kiosk-setup
 reboot
 ```
 
-If `kiosk-setup` says that it is not finished, Ubuntu is probably installing its own updates. Wait a
-few minutes and run it again.
+While Ubuntu installs its own updates, `kiosk-setup` waits for it. If it says that it is not finished,
+run it again.
 
 `kiosk-setup` asks for the address of the site and the PIN of the staff exit: seven taps in the top
 left corner, then the PIN. **After the restart nobody can log in at the PC itself**, so try SSH from

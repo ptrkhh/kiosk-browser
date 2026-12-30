@@ -285,6 +285,15 @@ def main():
     print("PASSED")
 
 
+# Ubuntu is just installing its own updates.
+UPDATES = """python3 -c '
+import fcntl, time
+locks = [open(f"/var/lib/dpkg/{name}", "w") for name in ("lock-frontend", "lock")]
+for lock in locks: fcntl.lockf(lock, 2)
+time.sleep(25)' >/dev/null 2>&1 &
+        sleep 2"""
+
+
 def install(pc, deb):
     wait("Ubuntu started", lambda: pc.run("cloud-init status --wait || true", check=False), 300)
     print(pc.run(". /etc/os-release; echo $PRETTY_NAME; uname -r"), flush=True)
@@ -301,14 +310,11 @@ def install(pc, deb):
     pc.run("export DEBIAN_FRONTEND=noninteractive; apt-get install -yq --no-install-recommends gdm3 pipewire-alsa;"
            " modinfo snd_hda_intel >/dev/null || apt-get install -yq linux-modules-extra-$(uname -r)")
 
-    # Ubuntu is just installing its own updates.
     said = pc.run(f"""
-        python3 -c 'import fcntl, time; f = open("/var/lib/dpkg/lock", "w"); fcntl.lockf(f, 2); time.sleep(600)' &
-        sleep 2
-        printf 'http://10.0.2.2:{SITE_PORT}/?a=1&b=2\\nab12\\n1234\\n' | kiosk-setup 2>&1 || true
-        kill %1
+        {UPDATES}
+        printf 'http://10.0.2.2:{SITE_PORT}/?a=1&b=2\\nab12\\n1234\\n' | kiosk-setup 2>&1
         systemctl is-enabled sleep.target || true""")
-    assert "NOT finished" in said and "Done." not in said and said.endswith("masked"), said
+    assert "installing updates" in said and "Done." in said and said.endswith("masked"), said
     settings = pc.run("cat /etc/kiosk/kiosk.ini")
     assert f"\nurl = http://10.0.2.2:{SITE_PORT}/?a=1&b=2\n" in settings and "\npin = 1234\n" in settings, settings
     # As saved on Windows, and with a line from 0.2.0.
@@ -521,7 +527,7 @@ def use(pc, deb):
     assert pc.run("ps -o user:20= -C kiosk-main | sort -u") == "kiosk-browser", "it runs with too many rights"
     pc.run("runuser -u kiosk-browser -- sh -c '! [ -w /etc/kiosk ] && ! [ -w /etc/kiosk/kiosk.ini ]'")
 
-    pc.run("DEBIAN_FRONTEND=noninteractive kiosk-setup --remove")
+    pc.run(f"{UPDATES}\nDEBIAN_FRONTEND=noninteractive kiosk-setup --remove")
     assert pc.run("ls -d /etc/kiosk /var/lib/kiosk || true") == "", "files of the kiosk are left"
     assert not pc.run("systemctl cat kiosk", check=False), "the service is still there"
     pc.restart()

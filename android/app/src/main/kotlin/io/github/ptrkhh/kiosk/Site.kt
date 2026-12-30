@@ -289,8 +289,8 @@ class Site(
         /** Before the first web view. Again in the same process it only sets the same rules. */
         fun start(context: Context, clearData: Boolean) {
             // Killed within half a minute of a visitor's first step, an old web view does not know
-            // any more what it has to delete.
-            if (clearData && !started) File(context.dataDir, "app_webview").deleteRecursively()
+            // any more what it has to delete. The folder itself must stay: Android has just made it.
+            if (clearData && !started) File(context.dataDir, "app_webview").listFiles()?.forEach { it.deleteRecursively() }
             started = true
             // Requests of service workers do not go through a web view.
             val none = clearData && !CLEARS_ALL

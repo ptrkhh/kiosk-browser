@@ -30,6 +30,7 @@ before you put it in front of the public.
   offline video.
 - **The on-screen keyboard** works with more sites, such as search boxes that show suggestions.
 - **Ubuntu:** the site has sound, and the calendar of a date field closes when you touch elsewhere.
+  `kiosk-setup` waits while Ubuntu installs its own updates.
 - **Android:** use USB to lock a tablet. Google may refuse the way with a QR code, because it only
   allows apps it has approved.
 - **`kiosk.ini`:** a value can have a `#` in it, such as `Lobby #2`; for a comment put a space on both
