@@ -1,4 +1,4 @@
-# The part of test-zip.ps1 that makes this PC a kiosk with setup.ps1, signs in as the kiosk account
+# The last part of test-zip.ps1: makes this PC a kiosk with setup.ps1, signs in as the kiosk account
 # and puts everything back. It uses the functions and the site of test-zip.ps1.
 $system = 'S-1-5-18'; $administrators = 'S-1-5-32-544'
 $notes = "$env:ProgramData\kiosk-setup"
@@ -95,9 +95,12 @@ powercfg /change monitor-timeout-ac 15
 $newAccount = "$env:SystemDrive\Users\Default\NTUSER.DAT"
 $linesBefore = Get-Lines $newAccount
 $policiesBefore = Get-Policies; $ownBefore = Get-OwnSettings; $timersBefore = Get-Timers
-$iniOriginal = Get-Content -Raw "$folder\kiosk.ini"
-$iniBefore = $iniOriginal -replace 'screensaver_seconds = 300', 'screensaver_seconds = 0' # or it can hide the site
+$iniBefore = (Get-Content -Raw "$PSScriptRoot\..\..\dist-template\kiosk.ini") -replace 'screensaver_seconds = 300', 'screensaver_seconds = 0' # or it can hide the site
 [IO.File]::WriteAllText("$folder\kiosk.ini", $iniBefore)
+Remove-Item -Recurse $data # the logs until now
+$serverLog = "$env:TEMP\kiosk-setup.log"
+$server = Start-Process python -PassThru -WindowStyle Hidden -RedirectStandardError $serverLog `
+    -ArgumentList "-u -m http.server 8099 --bind 127.0.0.1 --directory `"$site`""
 
 # --- it refuses ---
 Copy-Item "$folder\setup.ps1" $env:TEMP
@@ -131,7 +134,6 @@ Check 'and the new password is not in them' (-not (Select-String -SimpleMatch $s
 Remove-Item "$folder\kiosk-credential.json"
 
 # --- the kiosk account signs in, on a screen of its own ---
-$loads = Get-PageLoads
 Add-LocalGroupMember -SID S-1-5-32-555 -Member kiosk # may use Remote Desktop
 $remote = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
 Set-ItemProperty $remote fDenyTSConnections 0
@@ -139,7 +141,7 @@ Set-ItemProperty "$remote\WinStations\RDP-Tcp" UserAuthentication 0
 reg add 'HKCU\Software\Microsoft\Terminal Server Client' /v AuthenticationLevelOverride /t REG_DWORD /d 0 /f | Out-Null
 cmdkey /generic:TERMSRV/127.0.0.2 "/user:$env:COMPUTERNAME\kiosk" "/pass:$secret" | Out-Null
 $screen = Start-Process mstsc '/v:127.0.0.2 /w:1000 /h:700' -PassThru
-Check 'the kiosk starts when the account signs in' (Wait-For 120 { (Get-PageLoads) -gt $loads })
+Check 'the kiosk starts when the account signs in' (Wait-For 120 { (Get-PageLoads) -ge 1 })
 Check 'as this account' ((Get-Process kiosk-main -IncludeUserName -ErrorAction SilentlyContinue).UserName -eq "$env:COMPUTERNAME\kiosk")
 Check 'with the normal priority' ((Get-Process kiosk-launcher, kiosk-main).PriorityClass -join ' ' -eq 'Normal Normal')
 Start-Sleep 5
@@ -190,7 +192,6 @@ Check 'setup takes an account that is there' ((Invoke-Setup -Account kiosktest -
     [KioskSetup]::CanSignIn('kiosktest', [KioskSetup]::GetSecret($password)))
 Check 'and never deletes it' ((Invoke-Setup -RemoveAccount) -and (Get-LocalUser kiosktest))
 [KioskSetup]::SetSecret($password, $null)
-Remove-Item -Recurse $data # its logs are not from the next part of the test
 Remove-Item "$folder\kiosk-credential.json"
 Check 'an administrator can delete the key' (-not (Test-Path "$folder\kiosk-credential.json"))
-[IO.File]::WriteAllText("$folder\kiosk.ini", $iniOriginal)
+Stop-Process -Id $server.Id -Force

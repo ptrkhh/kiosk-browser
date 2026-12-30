@@ -48,33 +48,27 @@ foreach ($exe in 'kiosk-main.exe', 'kiosk-launcher.exe') {
     Check "$exe runs without the Visual C++ runtime" (-not $text.Contains('VCRUNTIME140'))
 }
 
+# --- the kiosk itself ---
 $site = New-Item -ItemType Directory "$env:TEMP\kiosk-site"
 Set-Content "$site\home.html" '<!doctype html><title>home</title><h1>kiosk test page</h1><input autofocus>'
 $serverLog = "$env:TEMP\kiosk-site.log"
 $server = Start-Process python -PassThru -WindowStyle Hidden -RedirectStandardError $serverLog `
     -ArgumentList "-u -m http.server 8099 --bind 127.0.0.1 --directory `"$site`""
-
-. "$PSScriptRoot\test-setup.ps1"
-
-# --- the kiosk itself ---
-(Get-Item "$site\home.html").LastWriteTime = Get-Date # the browser keeps an older page and does not ask for it
 $ini = (Get-Content -Raw "$folder\kiosk.ini") -replace '(?m)^url = .*', 'url = http://127.0.0.1:8099/home.html'
 # Nobody has touched this machine since it started, so the screen saver would start at once.
 $ini -replace 'screensaver_seconds = 300', 'screensaver_seconds = 0' | Set-Content "$folder\kiosk.ini"
 
-$loads = Get-PageLoads
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
-Check 'the kiosk opens the site' (Wait-For 90 { (Get-PageLoads) -gt $loads })
+Check 'the kiosk opens the site' (Wait-For 90 { (Get-PageLoads) -ge 1 })
 Check 'the log has config.applied' (Wait-For 20 { (Get-Log) -match '"event":"config.applied"' })
 Start-Sleep 3
 Save-Screen 'site'
-$loads = Get-PageLoads
 Stop-Process -Name kiosk-main -Force
-Check 'the launcher starts the kiosk again' (Wait-For 60 { (Get-PageLoads) -gt $loads })
+Check 'the launcher starts the kiosk again' (Wait-For 60 { (Get-PageLoads) -ge 2 })
 Stop-Process -Id $launcher.Id -Force
 Check 'without the launcher the kiosk ends too' (Wait-For 10 { -not (Get-Process kiosk-main -ErrorAction SilentlyContinue) })
 
-$ini -replace 'screensaver_seconds = 300', 'screensaver_seconds = 10' | Set-Content "$folder\kiosk.ini"
+$ini | Set-Content "$folder\kiosk.ini"
 $launcher = Start-Process "$folder\kiosk-launcher.exe" -PassThru
 Start-Sleep 20 # no check of the site here: it can come from the cache, or the screen saver can be faster
 Save-Screen 'screensaver'
@@ -104,5 +98,7 @@ Save-Screen 'broken-settings'
 Check 'and the site is not opened' ((Get-PageLoads) -eq $loads)
 Stop-Process -Id $launcher.Id -Force
 Stop-Process -Id $server.Id -Force
+
+. "$PSScriptRoot\test-setup.ps1"
 
 if ($failed) { Get-Log | Select-Object -Last 40; exit 1 }
