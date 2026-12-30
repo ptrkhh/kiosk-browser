@@ -40,7 +40,8 @@ const db = () => new Promise((ok) => { const r = indexedDB.open('d'); r.onupgrad
   await tell('/found?' + found.filter(Boolean).join(','));
   document.cookie = 'k=1;max-age=99999'; localStorage.k = 1;
   d.transaction('s', 'readwrite').objectStore('s').put(1, 'k');
-  if (window.caches) await (await caches.open('c')).put('/x', new Response('x'));
+  // Killed while it wrote, the old web view of Android 10 cannot write this entry again.
+  if (window.caches) await (await caches.open('c')).put('/x', new Response('x')).catch(() => {});
   if (navigator.serviceWorker) await navigator.serviceWorker.register('/worker.js').catch(() => tell('/no-worker'));
   await tell('/cached.js');
   await tell('/stored');
@@ -172,15 +173,25 @@ class Tablet:
     def state(self):
         return shell(f"content call --uri {DOOR} --method state")
 
-    def ready(self, name):
-        """The site is on the screen. With the weak lock Android asks first."""
-        if "Not Responding" in shell("dumpsys window windows", check=False):
-            self.press("Wait", 1)  # the emulator is slow, not the kiosk
-        if not self.full and "locked=true" not in self.state():
-            self.press("Got it", 1)  # Android 16 explains the full screen when the keyboard is gone
+    def locked(self):
+        """With the weak lock Android asks first, on a slow tablet a minute late."""
+        if "locked=true" in self.state():
+            return True
+        if not self.full:
             for x, y in ((0.592, 0.954), (0.626, 0.872)):  # "Got it" on Android 14 and up, and on 10
                 self.touch(x, y)
-        return self.shows_site(name)
+        return False
+
+    def ready(self, name):
+        """The site is on the screen."""
+        if "Not Responding" in shell("dumpsys window windows", check=False):
+            self.press("Wait", 1)  # the emulator is slow, not the kiosk
+        self.locked()
+        if self.shows_site(name):
+            return True
+        if not self.full:
+            self.press("Got it", 1)  # Android explains the full screen, once
+        return False
 
     def type(self):
         """The "g" on the tablet's own keyboard."""
@@ -238,9 +249,9 @@ def only_the_apk(tablet, args):
         shell(f"input text {line}; input keyevent ENTER")
     tablet.pixel(0.1, 0.35, "3-typed")
     opens(tablet, "after Start", lambda: expect("Start", tablet.press("Start")), "4-start")
-    wait("the screen is pinned", lambda: "locked=true" in tablet.state(), 60)
+    wait("the screen is pinned", tablet.locked, 120)
     opens(tablet, "after the app is killed", lambda: shell(f"kill -9 $(pidof {APP})"), "5-killed")
-    wait("the screen is pinned again", lambda: "locked=true" in tablet.state(), 60)
+    wait("the screen is pinned again", tablet.locked, 120)
     tablet.ask_for_pin()
     tablet.enter_pin()
     shell("input keyevent HOME")
@@ -266,7 +277,7 @@ def use(tablet, args):
     found = opens(tablet, "after the USB set-up", set_up, "1-start")
     expect("a new kiosk has no data", found == "/found?")
     expect(f"the lock is {args.lock}", f"lock={args.lock}" in tablet.state())
-    wait("the tablet is locked", lambda: "locked=true" in tablet.state(), 60)
+    wait("the tablet is locked", tablet.locked, 120)
 
     for key in ("HOME", "APP_SWITCH", "BACK"):
         shell(f"input keyevent {key}")
@@ -301,7 +312,7 @@ def use(tablet, args):
     expect(f"for the same visitor the data stays: {found}", "local,database" in found)  # Android saves cookies only every 30 s
     found = opens(tablet, "after the app is killed", lambda: shell(f"kill -9 $(pidof {APP})"), "6-killed")
     expect(f"a new start deletes the data: {found}", found in clean)
-    wait("it is locked again", lambda: "locked=true" in tablet.state(), 60)
+    wait("it is locked again", tablet.locked, 120)
 
     def hang():
         time.sleep(60)  # after two crashes in a minute the offline video plays for a while
@@ -376,7 +387,7 @@ def use(tablet, args):
         started()
         connect()
     opens(tablet, "after a restart of the tablet", restart, "16-restart", 200)
-    wait("it is locked again", lambda: "locked=true" in tablet.state(), 90)
+    wait("it is locked again", tablet.locked, 120)
 
     tablet.ask_for_pin()
     expect("three taps in the corner ask for the PIN", all(tablet.press(key) for key in ("4", "3", "2", "1")))
