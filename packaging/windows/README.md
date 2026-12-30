@@ -48,8 +48,8 @@ you rename the PC.** It only asks for what is missing.
 
 | Add this | What it does |
 |---|---|
-| `-Account NAME` | uses another name than `kiosk`, or an account that is there already. That account gets a new password |
-| `-NoAutoStart` | does not start the kiosk at sign-in, for [Shell Launcher](lockdown.md#6-shell-launcher-enterprise-education-iot-enterprise-last), which does that itself |
+| `-Account NAME` | uses another name than `kiosk`, or an account that is there already. That account gets a new password, unless Windows signs in with it by itself already |
+| `-NoAutoStart` | does not start the kiosk at sign-in, for [Shell Launcher](lockdown.md#6-shell-launcher-enterprise-education-iot-enterprise-last), which does that itself. Add it every time then |
 | `-Yes` | does not ask before the start |
 | `-Remove` | makes the PC a normal one again: puts all settings of Windows back as they were. The account and its files stay |
 | `-RemoveAccount` | the same, and deletes the account and its files if `setup.ps1` made it |

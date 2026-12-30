@@ -110,6 +110,10 @@ Check 'without a "y" setup changes nothing' (-not (Invoke-Setup -Answers 'n') -a
     -not (Get-LocalUser kiosk -ErrorAction SilentlyContinue) -and -not (Test-Path $notes))
 
 # --- it makes this PC a kiosk ---
+# Every account can make this folder before the first run, with a file in it that it can change later.
+New-Item -ItemType Directory $notes | Out-Null
+Set-Content "$notes\before.json.new" ''
+icacls "$notes\before.json.new" /grant '*S-1-5-32-545:M' /Q | Out-Null
 Set-Content "$folder\kiosk-credential.json" '{}'
 Check 'a moved folder keeps the old permissions' ((Get-Writers $folder) -contains 'S-1-5-11')
 Check 'setup asks for the address and the PIN' (Invoke-Setup -Answers 'y', 'example', 'http://127.0.0.1:8099/home.html', '12a4', '4291')
@@ -175,8 +179,40 @@ Check-Same 'after the sign-in the settings are still right' $expected (Get-Lines
 Check 'setup -NoAutoStart deletes the task' ((Invoke-Setup -NoAutoStart -Yes) -and
     -not (Get-ScheduledTask -TaskName KioskLauncher -ErrorAction SilentlyContinue))
 
+# --- what can go wrong ---
+$elsewhere = New-Item -ItemType Directory "$env:TEMP\elsewhere"
+$readers = Get-Readers $elsewhere
+Rename-Item $data kiosk-real
+New-Item -ItemType Junction -Path $data -Target $elsewhere | Out-Null
+Check 'setup stops if the data folder is a link' (-not (Invoke-Setup -Yes))
+Check-Same 'and does not open the folder behind it' $readers (Get-Readers $elsewhere)
+cmd /c rmdir $data
+Rename-Item "$env:ProgramData\kiosk-real" kiosk
+
+Disable-LocalUser kiosk
+Check 'setup stops if the account is switched off' (-not (Invoke-Setup -Yes))
+Enable-LocalUser kiosk
+Check 'and leaves its password alone' ([KioskSetup]::CanSignIn('kiosk', $secret))
+net accounts /lockoutthreshold:3 | Out-Null
+foreach ($i in 1..4) { try { [KioskSetup]::CanSignIn('kiosk', 'wrong') | Out-Null } catch { "$_" } }
+Check 'setup stops if the account is locked' (-not (Invoke-Setup -Yes))
+$locked = [ADSI]"WinNT://$env:COMPUTERNAME/kiosk,user"
+$locked.IsAccountLocked = $false; $locked.SetInfo()
+net accounts /lockoutthreshold:0 | Out-Null
+Check 'and leaves its password alone then too' ([KioskSetup]::CanSignIn('kiosk', $secret))
+
+# Another program, such as a virus scanner, has the registry of the account open for three seconds.
+$scanner = Start-Process powershell -PassThru -WindowStyle Hidden '-NoProfile', '-Command',
+    'while (-not ($key = [Microsoft.Win32.Registry]::Users.OpenSubKey(''kiosk-setup\Software''))) { Start-Sleep -Milliseconds 5 }; Start-Sleep 3; $key.Close()'
+Check 'setup waits until the registry of the account is free' (Invoke-Setup -Yes)
+Stop-Process -Id $scanner.Id -Force -ErrorAction SilentlyContinue
+reg unload HKU\kiosk-setup 2>&1 | Out-Null # is still there if it did not wait
+
 # --- undo ---
-Check 'setup -Remove' ((Invoke-Setup -Yes) -and (Invoke-Setup -Remove))
+$open = [IO.File]::Open("$notes\before.json", 'Open', 'Read', 'Read')
+Check 'setup -Remove stops if it cannot delete its notes' (-not (Invoke-Setup -Remove))
+$open.Close()
+Check 'setup -Remove' (Invoke-Setup -Remove)
 Check 'deletes the task' (-not (Get-ScheduledTask -TaskName KioskLauncher -ErrorAction SilentlyContinue))
 Check-Same 'puts back what it changed' $linesBefore (Get-Lines $hive)
 Check-Same 'and nothing else is different' $policiesBefore (Get-Policies)
@@ -188,6 +224,11 @@ Check 'setup -RemoveAccount deletes the account and its files' ((Invoke-Setup -R
 
 # An account that was there before.
 powershell -NoProfile -Command 'New-LocalUser -Name kiosktest -NoPassword' | Out-Null
+net user kiosktest By-hand-1 | Out-Null
+[KioskSetup]::SetSecret($password, 'By-hand-1')
+Check 'setup promises no new password if Windows signs in with the account already' `
+    (-not (Invoke-Setup -Account kiosktest -Answers 'n') -and $said -match 'makes the PC a kiosk' -and $said -notmatch 'new password')
+[KioskSetup]::SetSecret($password, 'the old secret')
 Check 'setup takes an account that is there' ((Invoke-Setup -Account kiosktest -Yes) -and
     [KioskSetup]::CanSignIn('kiosktest', [KioskSetup]::GetSecret($password)))
 Check 'and never deletes it' ((Invoke-Setup -RemoveAccount) -and (Get-LocalUser kiosktest))

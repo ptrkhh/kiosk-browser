@@ -137,10 +137,14 @@ public static class KioskSetup {
             } finally { LsaFreeMemory(value); }
         } finally { LsaClose(policy); }
     }
-    // The same kind of sign-in as at the screen.
+    // The same kind of sign-in as at the screen. An account that is locked says nothing about the password.
     public static bool CanSignIn(string user, string password) {
         IntPtr token;
-        if (!LogonUser(user, ".", password, 2, 0, out token)) return false;
+        if (!LogonUser(user, ".", password, 2, 0, out token)) {
+            int error = Marshal.GetLastWin32Error();
+            if (error == 1326) return false; // wrong password
+            throw new Exception("Windows does not let " + user + " sign in. " + new Win32Exception(error).Message);
+        }
         CloseHandle(token);
         return true;
     }
@@ -188,7 +192,7 @@ function Use-Registry([string]$Sid, [scriptblock]$Do) {
         if ($profileFolder -and -not $signedIn) {
             # A virus scanner can have it open for a moment.
             foreach ($i in 1..20) {
-                reg unload "HKU\$name" 2>&1 | Out-Null
+                cmd /c "reg unload HKU\$name >nul 2>&1" # in PowerShell its message would end the script
                 if (-not $LASTEXITCODE) { break }
                 Start-Sleep -Milliseconds 500
             }
@@ -248,9 +252,9 @@ if ($Remove -or $RemoveAccount) {
         }
         powercfg /setactive SCHEME_CURRENT
         [KioskSetup]::SetSecret('DefaultPassword', [KioskSetup]::GetSecret('L$KioskSetupBefore'))
-        [KioskSetup]::SetSecret('L$KioskSetupBefore', $null)
         if ($user) { $user | Set-LocalUser -PasswordNeverExpires $before.PasswordNeverExpires }
         Remove-Item -Recurse -LiteralPath $notes
+        [KioskSetup]::SetSecret('L$KioskSetupBefore', $null) # last: while the notes are there, this can run again
     }
     Write-Host 'The kiosk no longer starts, and the settings of Windows are as they were before.'
     if ($RemoveAccount -and $user -and $user.Description -eq $madeHere) {
@@ -287,6 +291,10 @@ if ($user) {
 if ($before -and $before.Sid -ne "$($user.SID)") {
     throw "This PC is set up for the account $($before.Account) already. Use that one, or run this with -Remove first."
 }
+if ($user -and -not $user.Enabled) { throw "The account $Account is switched off. Switch it on, or choose another name with -Account." }
+$password = [KioskSetup]::GetSecret('DefaultPassword')
+# A password that works stays: a new one costs the kiosk the logins that it has saved.
+$keepPassword = $user -and $password -and [KioskSetup]::CanSignIn($Account, $password)
 if (Test-Path -LiteralPath "$PSScriptRoot\kiosk-config.json") {
     throw 'kiosk-config.json is not used any more. Move its settings to kiosk.ini and delete it.'
 }
@@ -295,7 +303,7 @@ if (-not $Yes) {
     Write-Host 'This makes the PC a kiosk:'
     if (-not $user) {
         Write-Host "- It makes the Windows account $Account, with a password that nobody needs to know."
-    } elseif (-not $before) {
+    } elseif (-not $keepPassword) {
         Write-Host "- The Windows account $Account gets a new password that nobody needs to know."
     }
     Write-Host "- Windows signs in as $Account by itself$(if (-not $NoAutoStart) { ' and opens the kiosk' })."
@@ -336,10 +344,8 @@ if ($settings -cne [IO.File]::ReadAllText($ini)) { [IO.File]::WriteAllText($ini,
 
 # --- the account ---
 $newPassword = $null
-$password = [KioskSetup]::GetSecret('DefaultPassword')
 $neverExpired = -not $user -or -not $user.PasswordExpires
-# A password that works stays: a new one costs the kiosk the logins that it has saved.
-if (-not $user -or -not $password -or -not [KioskSetup]::CanSignIn($Account, $password)) {
+if (-not $keepPassword) {
     $random = New-Object byte[] 24
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($random)
     $newPassword = [Convert]::ToBase64String($random) + 'aA1!'
@@ -351,7 +357,7 @@ if (-not $user -or -not $password -or -not [KioskSetup]::CanSignIn($Account, $pa
         Add-LocalGroupMember -SID $users -Member $user
     }
     if (-not [KioskSetup]::CanSignIn($Account, $newPassword)) {
-        throw "Windows does not let the account $Account sign in. Is it switched off?"
+        throw "Windows does not take the new password of $Account."
     }
 }
 $user | Set-LocalUser -PasswordNeverExpires $true
@@ -369,7 +375,10 @@ $files | ForEach-Object { Reset-Access $_.FullName }
 $files | Unblock-File
 
 $data = "$env:ProgramData\kiosk"
-New-Item -ItemType Directory -Force $data | Out-Null
+# The kiosk account can put a link to another folder here. Nothing behind it may change.
+if ((New-Item -ItemType Directory -Force $data).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw "$data is a link to another folder. Delete it, then run this again."
+}
 Set-Access $data "*${sid}:(OI)(CI)M", "*${system}:(OI)(CI)F", "*${administrators}:(OI)(CI)F"
 
 $key = "$PSScriptRoot\kiosk-credential.json"
@@ -380,7 +389,9 @@ if (Test-Path -LiteralPath $key) {
 
 # --- Windows: first write down how it is, then change it ---
 if (-not $before) {
-    New-Item -ItemType Directory -Force $notes | Out-Null
+    # Every account can make this folder. rd does not follow links.
+    if (Test-Path -LiteralPath $notes) { cmd /c "rd /s /q `"$notes`"" }
+    New-Item -ItemType Directory $notes | Out-Null
     Set-Access $notes "*${system}:(OI)(CI)F", "*${administrators}:(OI)(CI)F"
     # The password of an automatic sign-in that was there before stays a secret of Windows.
     [KioskSetup]::SetSecret('L$KioskSetupBefore', $password)
