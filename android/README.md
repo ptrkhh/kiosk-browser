@@ -64,7 +64,7 @@ In `my-settings/kiosk.ini` switch `pin` on: without a PIN only a factory reset o
    powershell -ExecutionPolicy Bypass -File setup-usb.ps1 kiosk-android.apk my-settings       # Windows
    ```
 
-5. The last line says which lock the tablet has. Then **turn USB debugging off again** (staff exit,
+5. At the end it says which lock the tablet has. Then **turn USB debugging off again** (staff exit,
    settings): whoever can use it can remove the kiosk.
 
 ## Full lock with a QR code

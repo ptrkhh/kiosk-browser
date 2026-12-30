@@ -79,7 +79,7 @@
             android:taskAffinity=".curtain"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
-        <!-- Set-up with a QR code on Android 12 and newer. -->
+        <!-- Set-up with a QR code. -->
         <activity
             android:name=".ProvisioningActivity"
             android:exported="true"
