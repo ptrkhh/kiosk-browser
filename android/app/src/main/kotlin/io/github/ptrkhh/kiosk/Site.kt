@@ -184,9 +184,6 @@ class Site(
             if (url.startsWith("http") && !Core.allowed(url, true)) events.strayed()
         }
 
-        /** The page has arrived. Unlike the next one this also comes while the screen is off. */
-        override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = Core.event("shown")
-
         override fun onPageCommitVisible(view: WebView, url: String) {
             visible = true
             // As in every browser. Black until now, so that nothing flashes between two pages.
