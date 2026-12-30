@@ -200,8 +200,11 @@ mod linux_impl {
         let telem_outer = telem.clone();
         let result = window.with_webview(move |platform_webview| {
             let webview = platform_webview.inner();
-            for clipboard in [gdk::SELECTION_CLIPBOARD, gdk::SELECTION_PRIMARY] {
-                gtk::Clipboard::get(&clipboard).set_text("");
+            // Without a keyboard, mouse or touch screen nobody copied anything, and GTK would crash.
+            if gdk::Display::default().is_some_and(|d| d.default_seat().is_some()) {
+                for clipboard in [gdk::SELECTION_CLIPBOARD, gdk::SELECTION_PRIMARY] {
+                    gtk::Clipboard::get(&clipboard).set_text("");
+                }
             }
             NO_HISTORY.with(|state| _ = state.get_or_init(|| webview.session_state()));
             let Some(manager) = webview.context().and_then(|c| c.website_data_manager()) else {
