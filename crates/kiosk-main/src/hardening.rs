@@ -315,8 +315,8 @@ mod windows_impl {
     }
 
     /// Asks Windows to ignore touch swipes from the screen edges while this window is full
-    /// screen and in front. Microsoft documents it up to Windows 10 only, so lockdown.md §3
-    /// still has to switch them off in Windows too.
+    /// screen and in front. Microsoft documents it up to Windows 10 only, so setup.ps1
+    /// switches them off in Windows too.
     fn block_edge_swipes(hwnd: HWND) -> windows::core::Result<()> {
         // Safety: plain COM calls; Windows checks the window handle itself.
         unsafe {
