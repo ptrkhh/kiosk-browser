@@ -8,11 +8,15 @@ FOLDER has kiosk.ini and, if you use them, kiosk-credential.json (the Google key
 and kiosk-screensaver.mp4. Needs adb and a tablet with USB debugging on.
 #>
 param([Parameter(Mandatory)][string]$Apk, [Parameter(Mandatory)][string]$Folder)
-if (-not (Test-Path -LiteralPath $Apk) -or -not (Test-Path -LiteralPath "$Folder\kiosk.ini")) {
+if (-not (Test-Path -LiteralPath $Apk) -or -not (Test-Path -LiteralPath "$Folder/kiosk.ini")) {
     throw 'Usage: setup-usb.ps1 kiosk-android.apk FOLDER   (a folder with kiosk.ini)'
 }
-if (Test-Path -LiteralPath "$Folder\kiosk-config.json") {
+if (Test-Path -LiteralPath "$Folder/kiosk-config.json") {
     throw 'kiosk-config.json is not used any more. Move its settings to kiosk.ini and delete it.'
+}
+# Without this every command would fail and the last line would still say "Done".
+if (-not (Get-Command adb -ErrorAction SilentlyContinue)) {
+    throw 'adb is missing. Get it from https://developer.android.com/tools/releases/platform-tools and add its folder to PATH.'
 }
 $app = 'io.github.ptrkhh.kiosk'
 $door = "content://$app.setup"
@@ -38,8 +42,8 @@ if (-not (Test-Owner)) { $answer = adb shell "dpm set-device-owner $app/.AdminRe
 Invoke-Adb shell "rm -rf $temporary && mkdir -m 700 $temporary"
 try {
     foreach ($name in 'kiosk.ini', 'kiosk-credential.json', 'kiosk-offline.mp4', 'kiosk-screensaver.mp4') {
-        if (Test-Path -LiteralPath "$Folder\$name") {
-            Invoke-Adb push "$Folder\$name" "$temporary/$name"
+        if (Test-Path -LiteralPath "$Folder/$name") {
+            Invoke-Adb push "$Folder/$name" "$temporary/$name"
             $null = Invoke-Content "write --uri $door/$name < $temporary/$name"
         } else {
             $null = Invoke-Content "delete --uri $door/$name"

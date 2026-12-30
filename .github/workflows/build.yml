@@ -151,6 +151,9 @@ jobs:
       # The only place the Windows-only tests run.
       - name: Test on Windows
         run: cargo test --workspace --no-fail-fast
+      - name: Test the USB set-up script for tablets
+        shell: powershell # 5.1, which every Windows has
+        run: android/test/test-setup-usb.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: kiosk-windows-${{ github.sha }}
