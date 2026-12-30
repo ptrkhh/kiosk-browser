@@ -57,6 +57,11 @@ pub struct Kiosk {
     _runtime: tokio::runtime::Runtime,
 }
 
+/// What is wrong with these settings, before the app takes them.
+pub fn problem(ini: &Path) -> Option<String> {
+    boot::load(ini, Some("tablet")).1
+}
+
 impl Kiosk {
     /// `settings`: the folder with `kiosk.ini`. `data`: for the logs and
     /// the PIN's lockout. `device_id` is used when `kiosk.ini` has none.
@@ -99,7 +104,7 @@ impl Kiosk {
             None => config.content.clone(),
         };
         let gesture = effective_gesture(&config.input);
-        let pin_hash = gesture.as_ref().map(|g| g.pin_hash.clone());
+        let pin = gesture.as_ref().map(|g| g.pin.clone());
         let (tx, rx) = mpsc::channel(64);
         let _ = tx.try_send(booted.first_event);
 
@@ -117,7 +122,6 @@ impl Kiosk {
             Disks::new_with_refreshed_list(),
             data.to_path_buf(),
             started,
-            config.logging.health_sample_s,
             Arc::new(move || dropped_expired.load(std::sync::atomic::Ordering::Relaxed)),
             telem.clone(),
             cancel.clone(),
@@ -148,30 +152,14 @@ impl Kiosk {
                 tx.clone(),
                 cancel.clone(),
             ));
-            let daily = |time: Option<String>, field: &'static str, act: Box<dyn Fn() + Send>| {
-                let telem = telem.clone();
-                tokio::spawn(maintenance::run(
-                    time,
-                    config.maintenance.timezone.clone(),
-                    act,
-                    move || telem.config_warn(field, "unknown time or timezone; turned off"),
-                    cancel.clone(),
-                ));
-            };
             let reload = tx.clone();
-            daily(
+            tokio::spawn(maintenance::run(
                 config.maintenance.nightly_reload.clone(),
-                "nightly_reload",
-                Box::new(move || {
+                move || {
                     let _ = reload.try_send(AppEvent::IdleExpired);
-                }),
-            );
-            let restart = screen.clone();
-            daily(
-                config.maintenance.restart_app.clone(),
-                "restart_app",
-                Box::new(move || restart("restart", "")),
-            );
+                },
+                cancel.clone(),
+            ));
             let machine = Machine::new(booted.machine_cfg);
             tokio::spawn(driver::run(
                 rx,
@@ -192,7 +180,7 @@ impl Kiosk {
         let kiosk = Kiosk {
             policy: NavPolicy::from_config(&content, &home),
             telem,
-            pin: PinPadState::new(pin_hash, data.to_path_buf()),
+            pin: PinPadState::new(pin, data.to_path_buf()),
             taps: Mutex::new(gesture.map(|g| (TapCounter::new(g.taps, TAP_WINDOW_MS), g))),
             idle_reset: config.content.idle_reset_seconds > 0,
             tx,

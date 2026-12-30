@@ -539,11 +539,7 @@ async fn main() {
     // The settings are read once, here: a change takes effect at the next start.
     let settings = booted.settings;
     let ready = selfwatch::Ready::default();
-    selfwatch::spawn(
-        ready.clone(),
-        Duration::from_secs(settings.device.startup_grace_s),
-        args.safe,
-    );
+    selfwatch::spawn(ready.clone(), args.safe);
     let device_id = booted.device_id;
     // Build once, before `device_id` moves into telemetry. Recovery uses this same
     // diagnostic URL, never the configured remote home, while safe mode is active.
@@ -569,13 +565,10 @@ async fn main() {
     let idle_reset_seconds = settings.content.idle_reset_seconds;
     let allow_text_selection = settings.input.allow_text_selection;
     let nightly_reload = settings.maintenance.nightly_reload.clone();
-    let restart_app = settings.maintenance.restart_app.clone();
-    let maintenance_timezone = settings.maintenance.timezone.clone();
-    let health_sample_s = settings.logging.health_sample_s;
     let max_webview_mem_mb = settings.maintenance.max_webview_mem_mb;
     // For both ways to the PIN pad: `shortcuts::install`'s keys and `gesture::install`'s taps.
     let exit_gesture = gesture::effective_gesture(&settings.input);
-    let exit_pin = exit_gesture.as_ref().map(|g| g.pin_hash.clone());
+    let exit_pin = exit_gesture.as_ref().map(|g| g.pin.clone());
     let account = ServiceAccount::load(
         settings.device.project_id.as_deref(),
         &config_dir,
@@ -676,7 +669,6 @@ async fn main() {
         Disks::new_with_refreshed_list(),
         resolve_data_dir(),
         process_started,
-        health_sample_s,
         Arc::new(move || dropped_expired.load(std::sync::atomic::Ordering::Relaxed)),
         telem.clone(),
         cancel.clone(),
@@ -991,32 +983,10 @@ async fn main() {
                 // load, nor paint home over an in-progress clear. `--safe` never spawns this (same
                 // `if safe {} else {}` split as the FSM driver above).
                 let tx_reload = tx_setup.clone();
-                let maint_telem = telem_setup.clone();
                 tokio::spawn(maintenance::run(
                     nightly_reload,
-                    maintenance_timezone.clone(),
                     move || {
                         let _ = tx_reload.try_send(AppEvent::IdleExpired);
-                    },
-                    move || {
-                        maint_telem.config_warn(
-                            "nightly_reload",
-                            "unparseable HH:MM or unknown timezone; nightly reload disabled",
-                        )
-                    },
-                    cancel_setup.clone(),
-                ));
-
-                let restart_telem = telem_setup.clone();
-                tokio::spawn(maintenance::run(
-                    restart_app,
-                    maintenance_timezone,
-                    || selfwatch::end_process(0),
-                    move || {
-                        restart_telem.config_warn(
-                            "restart_app",
-                            "unparseable HH:MM or unknown timezone; scheduled restart disabled",
-                        )
                     },
                     cancel_setup.clone(),
                 ));

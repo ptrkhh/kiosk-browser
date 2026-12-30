@@ -8,7 +8,7 @@
 use kiosk_launcher::{job, supervisor};
 
 use kiosk_core::config::schema::Settings;
-use kiosk_core::watchdog::Watchdog;
+use kiosk_core::watchdog::{Watchdog, HEALTHY_RUN_S};
 use std::path::{Path, PathBuf};
 
 /// The install dir `kiosk.ini` and the credential live in (spec §4): next to the
@@ -145,7 +145,7 @@ fn main() {
         }
     };
 
-    let watchdog = Watchdog::new(settings.clone().unwrap_or_default().device.healthy_run_s);
+    let watchdog = Watchdog::new(HEALTHY_RUN_S);
     let mut supervisor =
         supervisor::Supervisor::new(exe, config_dir, data_dir.clone(), settings.as_ref(), job);
 
@@ -164,7 +164,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiosk_core::memory::MEM_CAP_N;
 
     fn args(items: &[&str]) -> std::vec::IntoIter<String> {
         items
@@ -172,15 +171,6 @@ mod tests {
             .map(|s| s.to_string())
             .collect::<Vec<_>>()
             .into_iter()
-    }
-
-    #[test]
-    fn mem_cap_dwell_exceeds_the_launchers_healthy_run_window() {
-        let dwell = MEM_CAP_N as u64 * Settings::default().logging.health_sample_s;
-        assert!(
-            dwell > Settings::default().device.healthy_run_s,
-            "a memory-cap exit must land after the crash-loop window has been cleared"
-        );
     }
 
     #[test]
@@ -200,17 +190,13 @@ mod tests {
         assert_eq!(resolve_config_dir(args(&["kiosk-launcher"])), exe_dir);
     }
 
-    /// The logs and the timings do not depend on the setting that is wrong.
+    /// The logs do not depend on the setting that is wrong.
     #[test]
     fn a_wrong_setting_does_not_cost_the_launcher_the_others() {
         let dir = tempfile::tempdir().unwrap();
         assert!(load_settings(dir.path(), dir.path()).is_none());
-        std::fs::write(
-            dir.path().join("kiosk.ini"),
-            "zoom = 9\nhealthy_run_s = 300\n",
-        )
-        .unwrap();
+        std::fs::write(dir.path().join("kiosk.ini"), "zoom = 9\nlog_max_mb = 70\n").unwrap();
         let settings = load_settings(dir.path(), dir.path()).unwrap();
-        assert_eq!(settings.device.healthy_run_s, 300);
+        assert_eq!(settings.logging.max_mb, 70);
     }
 }

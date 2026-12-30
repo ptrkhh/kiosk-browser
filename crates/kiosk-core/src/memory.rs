@@ -1,3 +1,6 @@
+/// Seconds between two health samples.
+pub const SAMPLE_EVERY_S: u64 = 60;
+
 /// Number of consecutive over-cap health samples required before restarting.
 pub const MEM_CAP_N: u32 = 5;
 
@@ -28,7 +31,13 @@ impl MemCap {
 
 #[cfg(test)]
 mod tests {
-    use super::{MemCap, MEM_CAP_N};
+    use super::{MemCap, MEM_CAP_N, SAMPLE_EVERY_S};
+    use crate::watchdog::HEALTHY_RUN_S;
+
+    #[test]
+    fn a_restart_because_of_the_cap_is_never_a_crash_loop() {
+        assert!(u64::from(MEM_CAP_N) * SAMPLE_EVERY_S > HEALTHY_RUN_S);
+    }
 
     #[test]
     fn a_zero_cap_never_trips() {

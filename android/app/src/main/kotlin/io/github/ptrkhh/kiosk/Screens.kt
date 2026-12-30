@@ -3,18 +3,21 @@ package io.github.ptrkhh.kiosk
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
 import android.media.MediaPlayer
 import android.os.CountDownTimer
+import android.text.InputType
 import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.EditText
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
 import java.io.File
-import kotlin.concurrent.thread
 
 /** One of the two videos, over the whole screen and again and again. */
 @SuppressLint("ViewConstructor")
@@ -62,6 +65,52 @@ class Video(context: Context, private val name: String) : SurfaceView(context), 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         player?.release()
         player = null
+    }
+}
+
+/** The shipped kiosk.ini to change on the tablet itself, when no computer brought one. */
+@SuppressLint("ViewConstructor", "SetTextI18n")
+class FirstSettings(context: Context, private val saved: () -> Unit) : LinearLayout(context) {
+    private val explanation = text("Change the settings of this kiosk, then touch Start.\ngithub.com/ptrkhh/kiosk-browser")
+    private val box = EditText(context).apply {
+        setText(context.assets.open(Settings.INI).reader().use { it.readText() })
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        typeface = Typeface.MONOSPACE
+        gravity = Gravity.TOP
+        setTextColor(Color.WHITE)
+        contentDescription = "Settings"
+    }
+
+    init {
+        orientation = VERTICAL
+        setBackgroundColor(Color.BLACK)
+        setPadding(64, 64, 64, 64)
+        addView(explanation)
+        addView(box, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(Button(context).apply {
+            text = "Start"
+            setOnClickListener {
+                val problem = Settings.save(context, box.text.toString())
+                if (problem == null) saved() else explanation.text = problem
+            }
+        })
+    }
+
+    /** What people type first replaces the example. */
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        box.requestFocus()
+        val address = "https://example.com/"
+        val start = box.text.indexOf(address)
+        if (start >= 0) box.setSelection(start, start + address.length)
+    }
+
+    private fun text(text: String) = TextView(context).apply {
+        this.text = text
+        textSize = 18f
+        setTextColor(Color.LTGRAY)
     }
 }
 
@@ -137,23 +186,16 @@ class PinPad(context: Context, private val right: () -> Unit, private val close:
         }
     }
 
-    // The check is slow on purpose.
     private fun check() {
-        val typed = pin
+        val answer = JSONObject(Core.verifyPin(pin))
         pin = ""
-        show("…")
-        thread {
-            val answer = JSONObject(Core.verifyPin(typed))
-            post {
-                when (answer.optString("result")) {
-                    "Ok" -> right()
-                    "Blocked" -> {
-                        val wait = answer.getLong("until") - System.currentTimeMillis() / 1000
-                        show("Too many wrong PINs.\nTry again in ${maxOf(wait, 1)} seconds.")
-                    }
-                    else -> show("Wrong PIN")
-                }
+        when (answer.optString("result")) {
+            "Ok" -> right()
+            "Blocked" -> {
+                val wait = answer.getLong("until") - System.currentTimeMillis() / 1000
+                show("Too many wrong PINs.\nTry again in ${maxOf(wait, 1)} seconds.")
             }
+            else -> show("Wrong PIN")
         }
     }
 

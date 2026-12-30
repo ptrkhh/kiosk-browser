@@ -50,7 +50,7 @@ pub fn sample(
     }
 }
 
-/// Sum the resident/working-set memory of descendants of the kiosk process.
+/// Sum the memory of descendants of the kiosk process.
 ///
 /// The parent-pointer walk is engine-agnostic: WebKitGTK and WebView2 can add
 /// as many renderer, GPU, or network helpers as they need. A candidate is
@@ -69,8 +69,44 @@ pub fn webview_subtree_rss_mb(procs: &HashMap<Pid, Process>, self_pid: Pid) -> u
         // Linux: sysinfo also lists threads, each repeating its process's whole RSS.
         .filter(|(_, process)| process.thread_kind().is_none())
         .filter(|(_, process)| is_descendant(process, self_pid, self_start, procs))
-        .map(|(_, process)| process.memory() / MB)
+        .map(|(_, process)| memory(process) / MB)
         .sum()
+}
+
+#[cfg(not(windows))]
+fn memory(process: &Process) -> u64 {
+    process.memory()
+}
+
+/// What the process holds, also outside of the RAM. Windows takes away the RAM that a page does not
+/// touch any more, so a page that slowly uses more and more would never reach the limit.
+#[cfg(windows)]
+fn memory(process: &Process) -> u64 {
+    private_memory(process.pid().as_u32()).unwrap_or_else(|_| process.memory())
+}
+
+#[cfg(windows)]
+fn private_memory(pid: u32) -> windows::core::Result<u64> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    // Safety: `counters` is as large as `size` says, and the handle is closed once.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
+        let done = GetProcessMemoryInfo(
+            process,
+            (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            size,
+        );
+        let _ = CloseHandle(process);
+        done?;
+    }
+    Ok(counters.PrivateUsage as u64)
 }
 
 fn is_descendant(
@@ -118,6 +154,22 @@ pub fn to_fields(s: &HealthSample, dropped_expired: u64) -> Map<String, Value> {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[cfg(windows)]
+    #[test]
+    fn memory_that_windows_moved_out_of_the_ram_still_counts() {
+        use windows::Win32::System::{
+            ProcessStatus::EmptyWorkingSet, Threading::GetCurrentProcess,
+        };
+
+        let held = std::hint::black_box(vec![1u8; 200 * MB as usize]);
+        unsafe { EmptyWorkingSet(GetCurrentProcess()) }.unwrap();
+        let mut sys = sysinfo::System::new();
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+        let own = sys.process(sysinfo::get_current_pid().unwrap()).unwrap();
+        assert!(memory(own) >= 200 * MB, "{} MB", memory(own) / MB);
+        drop(held);
+    }
 
     #[test]
     fn sample_reports_plausible_memory_and_disk() {

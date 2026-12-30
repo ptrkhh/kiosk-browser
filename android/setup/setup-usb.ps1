@@ -51,7 +51,8 @@ try {
 
 $full = Test-Owner
 if (-not $full) {
-    Invoke-Adb shell "cmd package set-home-activity $app/.MainActivity >/dev/null"
+    $null = Invoke-Content "call --uri $door --method home"
+    Invoke-Adb shell "cmd package set-home-activity $app/.Home >/dev/null"
     # The kiosk still gives the site only what kiosk.ini allows.
     foreach ($permission in 'CAMERA', 'RECORD_AUDIO', 'ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION', 'ACCESS_LOCAL_NETWORK') {
         adb shell "pm grant $app android.permission.$permission >/dev/null 2>&1"

@@ -15,16 +15,18 @@ use tauri::WebviewWindow;
 /// boots offline shows the offline page and is fine.
 pub type Ready = Arc<OnceLock<WebviewWindow>>;
 
+/// How long the first page may take.
+const STARTUP_GRACE: Duration = Duration::from_secs(90);
 const CHECK_EVERY: Duration = Duration::from_secs(5);
 const ANSWER_WITHIN: Duration = Duration::from_secs(3);
 /// Misses are counted, not seconds: waking up from sleep must not look like a hang.
 const MISS_LIMIT: u32 = 3;
 
 /// `safe` is the launcher's `--safe`: the safe page gives way to the site after a while.
-pub fn spawn(ready: Ready, startup_grace: Duration, safe: bool) {
+pub fn spawn(ready: Ready, safe: bool) {
     std::thread::spawn(move || {
         let code = watch(
-            startup_grace,
+            STARTUP_GRACE,
             safe.then_some(Duration::from_secs(SAFE_RETRY_S)),
             CHECK_EVERY,
             || ready.get().is_some(),

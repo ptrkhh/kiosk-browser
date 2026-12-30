@@ -7,15 +7,14 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use kiosk_core::memory::{MemCap, SAMPLE_EVERY_S};
 use sysinfo::{Disks, System};
 use tokio::time::{interval, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::telemetry::Telemetry;
 
-/// Emit a `health.sample` every `period_s` (spec §6; clamped to [10,3600], config
-/// default 60 — `logging.health_sample_s`, already range-validated by
-/// `kiosk_core::config::validate`; the clamp here is defense-in-depth only).
+/// Emit a `health.sample` every minute (spec §6).
 /// `dropped` reads the logger's `spool.dropped_expired` counter at sample time
 /// (see `telemetry::run`'s doc comment for why this is a closure over a shared
 /// atomic rather than a direct `&Logger` call). Cancel-aware. `over_limit`: the page has used
@@ -27,15 +26,14 @@ pub async fn run(
     mut disks: Disks,
     data_dir: std::path::PathBuf,
     started: Instant,
-    period_s: u64,
     dropped: Arc<dyn Fn() -> u64 + Send + Sync>,
     telem: Telemetry,
     cancel: CancellationToken,
     max_webview_mem_mb: u64,
     over_limit: fn(),
 ) {
-    let mut tick = interval(Duration::from_secs(period_s.clamp(10, 3600)));
-    let mut mem_cap = kiosk_core::memory::MemCap::default();
+    let mut tick = interval(Duration::from_secs(SAMPLE_EVERY_S));
+    let mut mem_cap = MemCap::default();
     // A sample wants a steady cadence, not catch-up: after a suspend/resume or
     // runtime stall, fire one tick and resync rather than bursting every missed one.
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -66,7 +64,6 @@ mod tests {
             Disks::new(),
             std::path::PathBuf::from("."),
             Instant::now(),
-            10,
             Arc::new(|| 0),
             Telemetry::disabled(),
             cancel,

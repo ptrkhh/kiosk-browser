@@ -1,7 +1,6 @@
 //! Technician PIN pad (P1-D2c Task 5, spec §3.5/§5.2). Adjudication itself ([`adjudicate`]) is pure and
-//! host-tested; the security core (argon2id verify + the persisted backoff curve)
-//! is Task 1's `kiosk_core::exit` — this module only wires it to an in-memory
-//! `Lockout` (loaded from disk once at startup).
+//! host-tested; the persisted backoff curve is `kiosk_core::exit` — this module only wires it to
+//! an in-memory `Lockout` (loaded from disk once at startup).
 //!
 //! **In-memory `Lockout` is authoritative within a run; disk is only cross-restart
 //! durability.** The command locks the managed `Mutex<Lockout>`, adjudicates against
@@ -32,11 +31,11 @@ pub enum PinResult {
 
 /// State the `verify_pin` command needs, `manage`d once at Tauri setup (main.rs).
 pub struct PinPadState {
-    /// The effective exit-gesture `pin_hash` (Task 4's `gesture::effective_gesture`).
+    /// The effective exit-gesture `pin` (Task 4's `gesture::effective_gesture`).
     /// `None` when the gesture is disabled (cfg-12) — Task 4 never navigates to the
     /// pad in that case, but the command below does not trust that and refuses on
-    /// its own (no-fail-open: a missing/empty hash must never grant a no-PIN exit).
-    pub pin_hash: Option<String>,
+    /// its own (no-fail-open: a missing PIN must never grant a no-PIN exit).
+    pub pin: Option<String>,
     pub data_dir: PathBuf,
     /// The AUTHORITATIVE lockout for this process run, seeded from disk once at
     /// construction. Every invoke adjudicates against this in-memory value (not a
@@ -47,20 +46,20 @@ pub struct PinPadState {
 impl PinPadState {
     /// Build the managed state, seeding the in-memory lockout from disk ONCE
     /// (missing/corrupt → default, per [`load_lockout`]).
-    pub fn new(pin_hash: Option<String>, data_dir: PathBuf) -> Self {
+    pub fn new(pin: Option<String>, data_dir: PathBuf) -> Self {
         let lockout = load_lockout(&data_dir);
         Self {
-            pin_hash,
+            pin,
             data_dir,
             lockout: Mutex::new(lockout),
         }
     }
 
-    /// One PIN attempt against the hash and the in-memory lockout, then persisted.
+    /// One attempt against the PIN and the in-memory lockout, then persisted.
     pub fn attempt(&self, pin: &str, now: i64) -> PinResult {
-        // No-fail-open (cfg-12): a missing effective pin_hash must never grant a
+        // No-fail-open (cfg-12): a missing effective PIN must never grant a
         // no-PIN exit, defensively, even though Task 4 never opens the pad in that case.
-        let Some(phc) = self.pin_hash.as_deref() else {
+        let Some(right) = self.pin.as_deref() else {
             return PinResult::Rejected;
         };
 
@@ -72,7 +71,7 @@ impl PinPadState {
             .lockout
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let result = adjudicate(&mut lockout, pin, phc, now);
+        let result = adjudicate(&mut lockout, pin, right, now);
 
         // Best-effort persist for cross-restart durability only; in-memory `lockout` is
         // authoritative within this run, so a failed write does NOT roll back the
@@ -85,13 +84,13 @@ impl PinPadState {
 }
 
 /// Pure adjudication (host-tested, TDD Step 1): the lockout gate is checked BEFORE
-/// the hash is even looked at, so a correct PIN during an active lockout is still
+/// the PIN is even looked at, so a correct PIN during an active lockout is still
 /// `Blocked` — there is no path here that verifies a PIN while blocked.
-pub fn adjudicate(lockout: &mut Lockout, pin: &str, phc: &str, now: i64) -> PinResult {
+pub fn adjudicate(lockout: &mut Lockout, pin: &str, right: &str, now: i64) -> PinResult {
     match lockout.check(now) {
         Gate::Blocked { until } => PinResult::Blocked { until },
         Gate::Allowed => {
-            if kiosk_core::exit::verify_pin(pin, phc) {
+            if pin == right {
                 lockout.record_success();
                 PinResult::Ok
             } else {
@@ -146,17 +145,11 @@ pub fn now_unix() -> i64 {
 mod tests {
     use super::*;
 
-    // The SAME real argon2id PHC hash of "1234" as Task 1's `kiosk_core::exit`
-    // tests (copied verbatim, not regenerated) — both suites must agree on what
-    // "the correct PIN" verifies against.
-    const PHC_1234: &str =
-        "$argon2id$v=19$m=19456,t=2,p=1$fsrz9R8cQjyfR0fI1Unrsg$yP77kmD/LziluK9uN0QEZSSJDOlEYGSeb2X9qkT1dDI";
-
     #[test]
     fn correct_pin_when_allowed_is_ok() {
         let mut l = Lockout::default();
         assert!(matches!(
-            adjudicate(&mut l, "1234", PHC_1234, 0),
+            adjudicate(&mut l, "1234", "1234", 0),
             PinResult::Ok
         ));
     }
@@ -164,19 +157,19 @@ mod tests {
     fn wrong_pin_records_failure_and_rejects() {
         let mut l = Lockout::default();
         assert!(matches!(
-            adjudicate(&mut l, "0000", PHC_1234, 0),
+            adjudicate(&mut l, "0000", "1234", 0),
             PinResult::Rejected
         ));
     }
     #[test]
-    fn blocked_pin_does_not_even_check_hash() {
+    fn a_blocked_pin_is_not_even_checked() {
         let mut l = Lockout::default();
         for _ in 0..=kiosk_core::exit::FREE_ATTEMPTS {
             l.record_failure(0);
         }
         assert!(
             matches!(
-                adjudicate(&mut l, "1234", PHC_1234, 0),
+                adjudicate(&mut l, "1234", "1234", 0),
                 PinResult::Blocked { .. }
             ),
             "a correct PIN during lockout is still blocked"
@@ -193,7 +186,7 @@ mod tests {
             PinResult::Rejected
         ));
         assert!(matches!(
-            state(Some(PHC_1234)).attempt("1234", 0),
+            state(Some("1234")).attempt("1234", 0),
             PinResult::Ok
         ));
     }
@@ -235,7 +228,7 @@ mod tests {
         // Wrong PIN, repeated, against the SAME in-memory Lockout — no persist, no reload.
         for _ in 0..kiosk_core::exit::FREE_ATTEMPTS {
             assert!(matches!(
-                adjudicate(&mut lockout, "0000", PHC_1234, 0),
+                adjudicate(&mut lockout, "0000", "1234", 0),
                 PinResult::Rejected
             ));
         }
@@ -243,7 +236,7 @@ mod tests {
         // CORRECT PIN — purely from in-memory state.
         assert!(
             matches!(
-                adjudicate(&mut lockout, "1234", PHC_1234, 0),
+                adjudicate(&mut lockout, "1234", "1234", 0),
                 PinResult::Blocked { .. }
             ),
             "an in-memory lockout held across attempts must engage backoff with no disk read"

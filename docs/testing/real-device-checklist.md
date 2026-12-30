@@ -44,6 +44,7 @@ the kiosk account.
 
 | Do this | This should happen |
 |---|---|
+| On a tablet you also use yourself: open `kiosk-android.apk`, change the address, touch **Start** | The site opens and Android asks to pin the screen. After the staff exit the tablet is a normal one again |
 | Set up an empty tablet with the QR code. **This has never been tried: simulated tablets cannot scan** | The tablet loads the app, and the kiosk starts locked with your settings |
 | Set up a tablet with the USB script from Windows | The script says that the tablet is locked |
 | Press home, back, the app switcher, the power button; hold the power button | Nothing but the kiosk. The power menu does not open |

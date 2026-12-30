@@ -18,7 +18,7 @@ pub struct Parsed {
     pub warnings: Vec<String>,
 }
 
-/// Settings from before 0.2.0 whose loss nobody would notice.
+/// Old settings whose loss nobody would notice.
 const RENAMED: &[(&str, &str)] = &[
     (
         "taps",
@@ -27,6 +27,15 @@ const RENAMED: &[(&str, &str)] = &[
     (
         "credential",
         "is gone: call the key's file kiosk-credential.json and delete this line",
+    ),
+    ("pin_hash", "is gone: write the PIN itself, as pin = 4291"),
+    (
+        "restart_app",
+        "is gone: nightly_reload opens the site again every day",
+    ),
+    (
+        "timezone",
+        "is gone: nightly_reload uses the time zone of the device itself",
     ),
 ];
 
@@ -51,7 +60,7 @@ pub fn parse(text: &str) -> Parsed {
         }
         let (name, text) = line.split_once('=').unwrap_or_default();
         let name = name.trim().to_ascii_lowercase();
-        // Not quoted, as it can be the PIN's hash, which has a "=" of its own.
+        // Not quoted, as the PIN can be in it.
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             let line = format!("line {}", index + 1);
             errors.push(FieldError::new(line, "is not `name = value`", ""));
@@ -163,9 +172,6 @@ mod tests {
     use super::schema::{GestureRegion, UrlDetail};
     use super::*;
 
-    /// Of the PIN 1234.
-    const HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$fsrz9R8cQjyfR0fI1Unrsg$yP77kmD/LziluK9uN0QEZSSJDOlEYGSeb2X9qkT1dDI";
-
     fn good(text: &str) -> Settings {
         let parsed = parse(text);
         assert_eq!(parsed.errors, [], "{text}");
@@ -238,9 +244,8 @@ mod tests {
     }
 
     #[test]
-    fn the_pin_hash_is_read_whole() {
-        let s = good(&format!("pin_hash = {HASH}\n"));
-        assert_eq!(s.input.pin_hash.as_deref(), Some(HASH));
+    fn the_pin_keeps_its_zeros() {
+        assert_eq!(good("pin = 0042\n").input.pin.as_deref(), Some("0042"));
     }
 
     #[test]
@@ -267,8 +272,7 @@ mod tests {
             ("idle_reset_seconds = 1.5", "idle_reset_seconds"),
             ("just words", "line 1"),
             ("nightly_reload = 3am", "nightly_reload"),
-            ("restart_app = 25:00", "restart_app"),
-            ("timezone = Berlin", "timezone"),
+            ("nightly_reload = 25:00", "nightly_reload"),
             ("connectivity_check_url = gstatic", "connectivity_check_url"),
             ("site = \"Lobby", "site"),
             ("site = \"Lobby\" 2", "site"),
@@ -280,30 +284,27 @@ mod tests {
     /// A wrong value must not reach the app: the safe page would get the zoom of 900 %.
     #[test]
     fn every_error_is_found_at_once_and_the_rest_still_counts() {
-        let parsed = parse(&format!(
-            "zoom = 9\nlog_max_mb = 0\nnonsense\ndevice_id = lobby\npin_hash = {HASH}\n"
-        ));
+        let parsed = parse("zoom = 9\nlog_max_mb = 0\nnonsense\ndevice_id = lobby\npin = 4291\n");
         let fields: Vec<_> = parsed.errors.iter().map(|e| e.field.as_str()).collect();
         assert_eq!(fields, ["line 3", "zoom", "log_max_mb"]);
         assert_eq!(parsed.settings.content.zoom, 1.0);
         assert_eq!(parsed.settings.logging.max_mb, 50);
         assert_eq!(parsed.settings.device.device_id.as_deref(), Some("lobby"));
-        assert_eq!(parsed.settings.input.pin_hash.as_deref(), Some(HASH));
+        assert_eq!(parsed.settings.input.pin.as_deref(), Some("4291"));
     }
 
-    /// Without this the PIN pad would open and refuse every PIN.
+    /// The PIN pad only has digits, so it would open and refuse every PIN.
     #[test]
-    fn a_pin_hash_that_no_pin_can_match_is_an_error() {
-        for hash in ["4291", "$argon2id$...", &format!("'{HASH}'"), &HASH[..60]] {
-            assert_eq!(wrong(&format!("pin_hash = {hash}")), ["pin_hash"], "{hash}");
+    fn a_pin_that_nobody_can_type_is_an_error() {
+        for pin in ["42a1", "4 2 9 1", "-4291", "٤٢٩١", "'4291'"] {
+            assert_eq!(wrong(&format!("pin = {pin}")), ["pin"], "{pin}");
         }
     }
 
-    /// The hash has a "=" of its own.
     #[test]
     fn a_forgotten_equals_sign_is_an_error() {
-        for line in [format!("pin_hash {HASH}"), format!("pin_hash: {HASH}")] {
-            assert_eq!(wrong(&line), ["line 1"], "{line}");
+        for line in ["pin 4291", "pin: 4291"] {
+            assert_eq!(wrong(line), ["line 1"], "{line}");
         }
     }
 
@@ -325,21 +326,27 @@ mod tests {
         assert_eq!(wrong("zoom = 1\n[x]\nzoom = 2\n"), ["zoom"]);
     }
 
-    /// The error is on the screen and in the logs.
+    /// The error is on the screen and in the logs. Two lines can have become one.
     #[test]
-    fn no_error_shows_the_pin_hash() {
+    fn no_error_shows_the_pin() {
         for text in [
-            "pin_hash $argon2id$x",
-            "pin_hash: $argon2id$v=19$x",
-            "pin_hash = $argon2id$x",
-            "screensaver_seconds = 300pin_hash = $argon2id$x",
-            "exit_corner = top-leftpin_hash = $argon2id$x",
-            "log_level = infopin_hash = $argon2id$x",
-            &format!("pin_hash = {HASH}\npin_hash = {HASH}"),
+            "pin 8305",
+            "pin: 8305",
+            "pin = 8305x",
+            "pin = \"8305",
+            "pin = \"8305\" x",
+            "PIN = 8305 5",
+            "pin = 8305\npin = 8305",
+            "screensaver_seconds = 300pin = 8305",
+            "exit_corner = top-leftPin=8305",
+            "log_level = infopin = 8305",
+            "allowlist = https://a.test/*Pin = 8305",
+            "pin_hash = 8305",
         ] {
             let errors = parse(text).errors;
-            assert_eq!(errors.len(), 1, "{text}");
-            assert!(!errors[0].to_string().contains("argon2id"), "{errors:?}");
+            assert!(!errors.is_empty(), "{text}");
+            let shown: String = errors.iter().map(FieldError::to_string).collect();
+            assert!(!shown.contains("8305"), "{shown}");
         }
     }
 
@@ -358,19 +365,23 @@ mod tests {
         );
     }
 
-    /// From before 0.2.0. The staff exit would move, and the logs would no longer be sent.
+    /// From before 0.2.0, and from 0.2.0 itself. The staff exit would move or be gone, the logs would
+    /// no longer be sent, and nobody would notice.
     #[test]
     fn an_old_file_says_what_to_change() {
-        let parsed = parse(&format!(
+        let parsed = parse(
             "[kiosk]\nconfig_url = https://x.test/c.json\ncredential = my-key.json\n[bootstrap]\n\
-             url = https://a.test/\n[exit_gesture]\npin_hash = {HASH}\ntaps = 5\nregion = center\n",
-        ));
+             url = https://a.test/\n[exit_gesture]\npin_hash = $x\ntaps = 5\nregion = center\n\
+             [maintenance]\nrestart_app = 03:00\ntimezone = Asia/Jakarta\n",
+        );
         let errors: Vec<_> = parsed.errors.iter().map(FieldError::to_string).collect();
-        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(errors.len(), 5, "{errors:?}");
         assert!(errors[0].contains("kiosk-credential.json"), "{errors:?}");
-        assert!(errors[1].contains("exit_taps") && errors[1].contains("exit_corner"));
+        assert!(errors[1].contains("pin = 4291"), "{errors:?}");
+        assert!(errors[2].contains("exit_taps") && errors[2].contains("exit_corner"));
+        assert!(errors[3].contains("nightly_reload"), "{errors:?}");
+        assert!(errors[4].contains("of the device"), "{errors:?}");
         assert_eq!(parsed.settings.device.url, "https://a.test/");
-        assert_eq!(parsed.settings.input.pin_hash.as_deref(), Some(HASH));
         assert!(parsed.warnings.join("\n").contains("config_url"));
     }
 
@@ -387,9 +398,8 @@ mod tests {
                     .unwrap_or(line)
             })
             .collect::<Vec<_>>()
-            .join("\n")
-            .replace("$argon2id$...", HASH);
+            .join("\n");
         let all = good(&all);
-        assert!(all.input.pin_hash.is_some() && !all.content.allowlist.is_empty());
+        assert!(all.input.pin.is_some() && !all.content.allowlist.is_empty());
     }
 }

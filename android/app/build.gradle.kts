@@ -67,10 +67,10 @@ abstract class BuildRust @Inject constructor(private val exec: ExecOperations) :
     }
 }
 
-// The videos of the desktop app, for tablets that get none of their own.
-abstract class CopyVideos @Inject constructor(private val files: FileSystemOperations) : DefaultTask() {
-    @get:InputFiles
-    abstract val videos: ConfigurableFileCollection
+// The videos and settings of the desktop app, for tablets that get none of their own.
+abstract class CopyTemplate @Inject constructor(private val files: FileSystemOperations) : DefaultTask() {
+    @get:InputDirectory
+    abstract val template: DirectoryProperty
 
     @get:OutputDirectory
     abstract val assets: DirectoryProperty
@@ -78,7 +78,7 @@ abstract class CopyVideos @Inject constructor(private val files: FileSystemOpera
     @TaskAction
     fun copy() {
         files.sync {
-            from(videos)
+            from(template)
             into(assets)
         }
     }
@@ -89,11 +89,11 @@ androidComponents {
         script = rootDir.resolve("build-rust.sh")
         ndk = sdkComponents.ndkDirectory
     }
-    val videos = tasks.register<CopyVideos>("copyVideos") {
-        videos.from(repo.resolve("dist-template").listFiles { file -> file.extension == "mp4" })
+    val template = tasks.register<CopyTemplate>("copyTemplate") {
+        template = repo.resolve("dist-template")
     }
     onVariants { variant ->
         variant.sources.jniLibs!!.addGeneratedSourceDirectory(rust, BuildRust::libraries)
-        variant.sources.assets!!.addGeneratedSourceDirectory(videos, CopyVideos::assets)
+        variant.sources.assets!!.addGeneratedSourceDirectory(template, CopyTemplate::assets)
     }
 }

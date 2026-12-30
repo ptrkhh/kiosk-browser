@@ -6,8 +6,18 @@ before you put it in front of the public.
 | Your device | File | Guide |
 |---|---|---|
 | Windows 10 or 11 PC | `kiosk-windows-x64.zip` | `README.md` in the zip |
-| Ubuntu 24.04 or 26.04 PC | `kiosk_0.2.0_amd64.deb` | [Ubuntu](https://github.com/ptrkhh/kiosk-browser/blob/main/packaging/linux/lockdown.md) |
+| Ubuntu 24.04 or 26.04 PC | `kiosk_0.2.1_amd64.deb` | [Ubuntu](https://github.com/ptrkhh/kiosk-browser/blob/main/packaging/linux/lockdown.md) |
 | Android 10 or newer tablet | `kiosk-android.apk` and `kiosk-android-setup.zip` | `README.md` in the zip |
+
+**New in 0.2.1**
+
+- **The staff PIN is written as it is**, `pin = 4291`, instead of a hash. Coming from 0.2.0,
+  change `pin_hash` in your `kiosk.ini` **before you update**: until then the kiosk shows an error page
+  that has no staff exit. `kioskctl` is gone.
+- **Android without a computer:** open the APK on the tablet, type the address, touch **Start**.
+- Fewer settings: `nightly_reload` replaces `restart_app`, and the ones for the time zone and for
+  internal timings are gone.
+- **Windows:** `max_webview_mem_mb` now also restarts a page that uses more and more memory slowly.
 
 **New in 0.2.0**
 

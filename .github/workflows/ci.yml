@@ -23,7 +23,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      # A time zone of its own, or a test of the local time could not fail.
+      - run: TZ=Asia/Jakarta cargo test --workspace
       - name: Linux compile check (kiosk-main)
         run: cargo check -p kiosk-main
       - name: On-screen keyboard in a real browser

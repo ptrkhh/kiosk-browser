@@ -9,19 +9,23 @@ pub struct FieldError {
     pub value: String,
 }
 
+/// Errors are on the screen and in the logs. Two lines can have become one, with the PIN in it.
+pub fn may_have_pin(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("pin")
+}
+
 impl FieldError {
     pub fn new(
         field: impl Into<String>,
         reason: impl Into<String>,
         value: impl Into<String>,
     ) -> Self {
-        let mut value = value.into();
-        // Errors are on the screen and in the logs. Two lines can have become one.
-        if value.contains("$argon2") {
+        let (field, mut value) = (field.into(), value.into());
+        if field == "pin" || may_have_pin(&value) {
             value.clear();
         }
         FieldError {
-            field: field.into(),
+            field,
             reason: reason.into(),
             value,
         }

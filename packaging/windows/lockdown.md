@@ -490,7 +490,7 @@ These §8 controls are not firmware/GPO settings. They are covered by the automa
 
 - **Settings:** `kiosk.ini` is not signed. Whoever can change it decides what the kiosk shows, so the kiosk account must not be able to write in `C:\Program Files\kiosk`. Check it with `icacls "C:\Program Files\kiosk"`. It cannot inject scripts or styles into the site.
 - **Remote-origin boundary:** remote pages have no Tauri IPC/navigation-sentinel bridge; remote `kiosk://` navigation is logged and blocked.
-- **SEC-05 exit secret:** `pin_hash` is an Argon2id hash; use another PIN on each device; persisted exponential lockout passes restart testing. Use a longer PIN or hardware token where four digits are insufficient.
+- **SEC-05 exit secret:** the PIN is readable in `kiosk.ini`, for the kiosk account too, but not for the site; use another PIN on each device; persisted exponential lockout passes restart testing. Use a longer PIN or hardware token where four digits are insufficient.
 - **Native privacy controls:** main-frame navigation allowlist and idle reset remain native and cannot be disabled by page JavaScript.
 - **Secrets:** a release contains no key and no PIN; `.gitignore` blocks key files.
 

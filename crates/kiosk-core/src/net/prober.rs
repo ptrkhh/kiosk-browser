@@ -62,7 +62,6 @@
 
 use std::time::Duration;
 
-use crate::config::schema::Network;
 use crate::logging::time::TrustedClock;
 
 /// One probe result, fed in by the caller. `reachable` is the caller's verdict on the
@@ -192,19 +191,18 @@ impl Prober {
         }
     }
 
-    /// `probe_offline_s` while offline, `probe_online_s` while online (spec §3.3).
-    pub fn interval(&self, net: &Network) -> Duration {
-        match self.link {
-            Link::Online => Duration::from_secs(net.probe_online_s),
-            Link::Offline => Duration::from_secs(net.probe_offline_s),
-        }
+    /// How long to wait until the next probe (spec §3.3).
+    pub fn interval(&self) -> Duration {
+        Duration::from_secs(match self.link {
+            Link::Online => 30,
+            Link::Offline => 10,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::schema::Network;
 
     const DATE_1: &str = "Sun, 12 Jul 2026 08:30:00 GMT";
 
@@ -416,27 +414,13 @@ mod tests {
     // interval()
     // ===================================================================================
 
+    /// Without a connection it looks more often, so that the site is back soon.
     #[test]
-    fn interval_uses_the_offline_value_while_offline() {
-        let p = new_prober(); // starts Offline
-        let net = Network {
-            probe_online_s: 45,
-            probe_offline_s: 7,
-            ..Network::default()
-        };
-        assert_eq!(p.interval(&net), Duration::from_secs(7));
-    }
-
-    #[test]
-    fn interval_uses_the_online_value_while_online() {
-        let mut p = new_prober();
+    fn interval_depends_on_the_link() {
+        let mut p = new_prober(); // starts Offline
+        assert_eq!(p.interval(), Duration::from_secs(10));
         p.record(outcome(true)); // -> Online
-        let net = Network {
-            probe_online_s: 45,
-            probe_offline_s: 7,
-            ..Network::default()
-        };
-        assert_eq!(p.interval(&net), Duration::from_secs(45));
+        assert_eq!(p.interval(), Duration::from_secs(30));
     }
 
     // ===================================================================================

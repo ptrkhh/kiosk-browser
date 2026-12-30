@@ -27,7 +27,7 @@ an empty screen.
 
 They are in `/etc/kiosk/kiosk.ini`; the [README](../../README.md#settings) explains them. Your own
 [videos](../../README.md#videos) go in the same folder. After a change: `systemctl restart kiosk`.
-For another PIN delete what is after `pin_hash =` and run `kiosk-setup` again.
+For another PIN change `pin = ` there.
 
 **Logs.** Without a Google key they stay in `/var/lib/kiosk/spool`: `main` has those of the
 app, `launcher` those of the watchdog. To send them to Google Cloud, use a key for this device
@@ -48,7 +48,8 @@ apt-mark hold libwebkit2gtk-4.1-0
 reboot
 ```
 
-Your settings stay as they are. If the screen freezes and does not recover within a minute, turn the
+Your settings stay as they are. **From 0.2.0** run `kiosk-setup` before the restart: it asks for the PIN
+again, because it is stored in another way now. If the screen freezes and does not recover within a minute, turn the
 PC off and on.
 
 ## Check

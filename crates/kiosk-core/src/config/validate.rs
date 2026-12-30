@@ -1,8 +1,7 @@
 //! Which values make sense (spec §5.2 cfg-07).
 
 use crate::config::schema::Settings;
-use crate::error::FieldError;
-use crate::exit::is_pin_hash;
+use crate::error::{may_have_pin, FieldError};
 use crate::maintenance::next_fire;
 use crate::nav::allowlist::Allowlist;
 use chrono::Utc;
@@ -34,11 +33,12 @@ pub fn validate(cfg: &Settings) -> Vec<FieldError> {
             cfg.content.zoom.to_string(),
         ));
     }
+    let hide = cfg.content.allowlist.iter().any(|item| may_have_pin(item));
     for pattern in Allowlist::new(&cfg.content.allowlist, "").invalid_patterns() {
         errors.push(FieldError::new(
             "allowlist",
             "must be web addresses, such as https://example.com/*",
-            pattern,
+            if hide { "" } else { pattern },
         ));
     }
     if !VALID_LOG_LEVELS
@@ -51,33 +51,19 @@ pub fn validate(cfg: &Settings) -> Vec<FieldError> {
             cfg.logging.level.clone(),
         ));
     }
-    if cfg
-        .input
-        .pin_hash
-        .as_deref()
-        .is_some_and(|h| !is_pin_hash(h))
-    {
-        let reason = "is not what `kioskctl hash-pin` prints";
-        errors.push(FieldError::new("pin_hash", reason, ""));
-    }
-    let maintenance = &cfg.maintenance;
-    let can_come = |time: &str, zone: &str| next_fire(time, Some(zone), Utc::now()).is_some();
-    for (field, time) in [
-        ("nightly_reload", &maintenance.nightly_reload),
-        ("restart_app", &maintenance.restart_app),
-    ] {
-        if let Some(time) = time.as_deref().filter(|time| !can_come(time, "UTC")) {
+    if let Some(pin) = &cfg.input.pin {
+        if !pin.bytes().all(|b| b.is_ascii_digit()) {
             errors.push(FieldError::new(
-                field,
-                "must be a time, such as 03:00",
-                time,
+                "pin",
+                "must be digits only, such as 4291",
+                "",
             ));
         }
     }
-    if let Some(zone) = maintenance.timezone.as_deref() {
-        if !can_come("12:00", zone) {
-            let reason = "must be a time zone, such as Europe/Berlin";
-            errors.push(FieldError::new("timezone", reason, zone));
+    if let Some(time) = &cfg.maintenance.nightly_reload {
+        if next_fire(time, Utc, Utc::now()).is_none() {
+            let reason = "must be a time, such as 03:00";
+            errors.push(FieldError::new("nightly_reload", reason, time));
         }
     }
     errors.extend(
@@ -104,27 +90,12 @@ pub fn validate(cfg: &Settings) -> Vec<FieldError> {
             true,
         ),
         ("exit_taps", taps, 3, 10, false),
-        ("probe_online_s", cfg.network.probe_online_s, 5, 3600, false),
-        (
-            "probe_offline_s",
-            cfg.network.probe_offline_s,
-            5,
-            3600,
-            false,
-        ),
         (
             "max_webview_mem_mb",
             cfg.maintenance.max_webview_mem_mb,
             256,
             8192,
             true,
-        ),
-        (
-            "health_sample_s",
-            cfg.logging.health_sample_s,
-            10,
-            3600,
-            false,
         ),
         ("log_max_mb", cfg.logging.max_mb, 5, 1024, false),
     ] {
@@ -152,14 +123,11 @@ mod tests {
                 &["9", "86401"],
             ),
             ("exit_taps", &["3", "10"], &["0", "2", "11"]),
-            ("probe_online_s", &["5", "3600"], &["0", "4", "3601"]),
-            ("probe_offline_s", &["5", "3600"], &["0", "4", "3601"]),
             (
                 "max_webview_mem_mb",
                 &["0", "256", "8192"],
                 &["255", "8193"],
             ),
-            ("health_sample_s", &["10", "3600"], &["0", "9", "3601"]),
             ("log_max_mb", &["5", "1024"], &["0", "4", "1025"]),
             ("log_level", &["debug", "INFO", "critical"], &["loud"]),
             ("allowlist", &["https://a.test/*"], &["cdn.example.com/*"]),
