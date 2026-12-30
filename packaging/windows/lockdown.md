@@ -57,7 +57,7 @@ Typing > Touch keyboard**.
 
 It also makes the account `kiosk`, an ordinary one with a random password, sets the permissions of the
 program folder, the logs and the Google key, and starts the kiosk with the task `KioskLauncher`.
-To check everything at once, run it again: it is safe to repeat.
+If a value is wrong, run it again: that sets everything right.
 
 [autologon]: https://learn.microsoft.com/troubleshoot/windows-server/user-profiles-and-logon/turn-on-automatic-logon
 [arso]: https://learn.microsoft.com/windows-server/identity/ad-ds/manage/component-updates/winlogon-automatic-restart-sign-on--arso-
@@ -163,7 +163,7 @@ PC [at any hour](https://learn.microsoft.com/windows/deployment/update/wufb-comp
 
 Use one key for each kiosk and replace it from time to time, or at once if a PC is stolen: make a new key
 in Google Cloud, delete `kiosk-credential.json` in the program folder, copy the new file there under the
-same name, run `setup.ps1` and restart the PC. When its logs arrive, delete the old key in Google Cloud.
+same name, run `setup.ps1` (with Shell Launcher add `-NoAutoStart`) and restart the PC. When its logs arrive, delete the old key in Google Cloud.
 
 ### 6. Shell Launcher (Enterprise, Education, IoT Enterprise): last
 
