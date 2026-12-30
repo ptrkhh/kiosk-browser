@@ -90,6 +90,7 @@ enum Verdict {
     Both,
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn classify_user_media(audio: bool, video: bool) -> Verdict {
     match (audio, video) {
         (false, false) => Verdict::Deny,
@@ -132,7 +133,10 @@ mod windows_impl {
                 ICoreWebView2Settings4, ICoreWebView2Settings5, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
                 COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD,
             };
-            use webview2_com::{PermissionRequestedEventHandler, ScriptDialogOpeningEventHandler};
+            use webview2_com::{
+                CallDevToolsProtocolMethodCompletedHandler, PermissionRequestedEventHandler,
+                ScriptDialogOpeningEventHandler,
+            };
 
             let controller = platform_webview.controller();
 
@@ -244,6 +248,35 @@ mod windows_impl {
                 ),
             }
 
+            // ---- The system's file window ------------------------------------------
+            //
+            // It shows every file, also the settings and the Google key. WebView2 has no
+            // setting for it; this is how test tools keep it closed.
+            for (method, parameters) in [
+                ("Page.enable", "{}"),
+                (
+                    "Page.setInterceptFileChooserDialog",
+                    r#"{"enabled":true,"cancel":true}"#,
+                ),
+            ] {
+                let warn = telem.clone();
+                let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                    move |result, _json| {
+                        if let Err(e) = result {
+                            warn.config_warn("hardening.file_window", &format!("{method}: {e}"));
+                        }
+                        Ok(())
+                    },
+                ));
+                if let Err(e) = webview2.CallDevToolsProtocolMethod(
+                    &windows::core::HSTRING::from(method),
+                    &windows::core::HSTRING::from(parameters),
+                    &done,
+                ) {
+                    telem.config_warn("hardening.file_window", &format!("{method}: {e}"));
+                }
+            }
+
             // ---- Step 3: script dialogs (M3) --------------------------------------
             let dialog_handler = ScriptDialogOpeningEventHandler::create(Box::new(
                 move |_sender, args: Option<ICoreWebView2ScriptDialogOpeningEventArgs>| -> windows::core::Result<()> {
@@ -252,12 +285,9 @@ mod windows_impl {
                     args.Kind(&mut kind)?;
 
                     if kind == COREWEBVIEW2_SCRIPT_DIALOG_KIND_BEFOREUNLOAD {
-                        // Never surfaced, ever. Returning without a `GetDeferral`
-                        // resolves the request synchronously as an implicit dismiss —
-                        // for `beforeunload` that means "leave the page" (don't block
-                        // navigation on a page-authored confirmation), which is the
-                        // kiosk-correct outcome.
-                        return Ok(());
+                        // Leave the page. Without `Accept` the visitor's form would stay on
+                        // the screen after an idle reset.
+                        return args.Accept();
                     }
 
                     // Every `alert`/`confirm`/`prompt` also just returns here: no
@@ -379,8 +409,8 @@ mod linux_impl {
 
     use webkit2gtk::glib::prelude::Cast;
     use webkit2gtk::{
-        PermissionRequestExt, SecurityManagerExt, SettingsExt, UserMediaPermissionRequestExt,
-        WebContextExt, WebViewExt,
+        AuthenticationRequestExt, FileChooserRequestExt, PermissionRequestExt, SecurityManagerExt,
+        SettingsExt, UserMediaPermissionRequestExt, WebContextExt, WebViewExt,
     };
 
     use super::{classify_user_media, Verdict};
@@ -435,6 +465,19 @@ mod linux_impl {
             // B14: the print signal is the only native print entry point exposed by
             // this WebKitGTK version. Consuming it denies the operation.
             webview.connect_print(|_, _| true);
+
+            // The system's file window shows every file, also the settings and the Google key.
+            webview.connect_run_file_chooser(|_, request| {
+                request.cancel();
+                true
+            });
+
+            // WebKit keeps such a log-in for every later visitor until the app ends, and has no
+            // way to delete it.
+            webview.connect_authenticate(|_, request| {
+                request.cancel();
+                true
+            });
 
             let policy = nav_policy.clone();
             webview.connect_permission_request(move |_, request| {

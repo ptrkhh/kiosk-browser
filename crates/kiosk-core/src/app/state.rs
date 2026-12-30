@@ -69,7 +69,7 @@ pub enum Event {
     Touched,
     /// A page of the site is on the screen.
     SiteShown,
-    /// The page's process ended, and the app opened the site again by itself.
+    /// The page's process ended, so the screen is empty.
     PageDied,
 }
 
@@ -105,7 +105,7 @@ pub struct Machine {
     /// The last-applied home url — the single source of truth for re-navigation after any
     /// detour through Offline / idle-reset. `None` until the first `ConfigApplied`.
     home: Option<String>,
-    /// An idle reset fired while the site was off screen, so its profile clear has not run.
+    /// The profile clear of an idle reset, or of the start, has not run yet.
     /// Every path back to `home` runs it first.
     clear_owed: bool,
     /// The screen saver, not home, follows the profile clear that is running.
@@ -122,9 +122,10 @@ impl Machine {
     pub fn new(cfg: MachineConfig) -> Machine {
         Machine {
             state: AppState::Boot,
-            cfg,
             home: None,
-            clear_owed: false,
+            // Nobody knows who used the kiosk before it started, or whether a reset was due.
+            clear_owed: cfg.idle_clear,
+            cfg,
             saver_next: false,
             site_shown: false,
             link: Link::Online,
@@ -226,11 +227,11 @@ impl Machine {
             }
             (Clearing, ProfileCleared) if self.saver_next => self.show_screensaver(),
             // `Online`: somebody went back from the site to the screen saver's page.
-            (Screensaver, Touched | PageDied) | (Online { .. }, Touched) => match self.home.clone()
-            {
+            (Screensaver | Online { .. }, Touched | PageDied) => match self.home.clone() {
                 Some(url) => self.go_online(url),
                 None => Vec::new(),
             },
+            (Offline, PageDied) => self.go_offline(),
             (Screensaver, LinkChanged(Link::Offline)) => self.go_offline(),
 
             // Rule 9 (clear completed): show home NOW, over the freshly cleared profile. `home`
@@ -305,11 +306,11 @@ mod tests {
     /// A machine driven from cold boot to `Online { HOME }` (so `home` is remembered).
     fn online() -> Machine {
         let mut m = Machine::new(cfg());
-        let fx = m.on(Event::ConfigApplied {
+        m.on(Event::ConfigApplied {
             url: HOME.to_string(),
         });
         assert_eq!(
-            fx,
+            m.on(Event::ProfileCleared),
             vec![Effect::Navigate(HOME.to_string())],
             "premise: boot+ConfigApplied must navigate home"
         );
@@ -323,23 +324,29 @@ mod tests {
         m
     }
 
-    // Rule 1 — Boot + ConfigApplied → Online + Navigate.
+    // Rule 1: the first settings open the site.
+    /// The last visitor may have left before a power cut, or a reset was due while offline.
     #[test]
-    fn boot_config_applied_navigates_and_goes_online() {
+    fn a_start_deletes_the_last_visitors_data_before_the_site_opens() {
         let mut m = Machine::new(cfg());
-        assert_eq!(m.state(), &AppState::Boot, "premise: starts in Boot");
-
-        let fx = m.on(Event::ConfigApplied {
+        let applied = Event::ConfigApplied {
             url: HOME.to_string(),
-        });
-
-        assert_eq!(fx, vec![Effect::Navigate(HOME.to_string())]);
+        };
+        assert_eq!(m.on(applied), CLEAR);
+        assert_eq!(m.state(), &AppState::Clearing);
         assert_eq!(
-            m.state(),
-            &AppState::Online {
-                url: HOME.to_string()
-            }
+            m.on(Event::ProfileCleared),
+            [Effect::Navigate(HOME.to_string())]
         );
+    }
+
+    #[test]
+    fn a_start_keeps_the_data_if_the_owner_wants_that() {
+        let mut m = Machine::new(cfg_no_clear());
+        let applied = Event::ConfigApplied {
+            url: HOME.to_string(),
+        };
+        assert_eq!(m.on(applied), [Effect::Navigate(HOME.to_string())]);
     }
 
     // Rule 3 — Online + LinkChanged(Offline) → Offline + ShowVideo.
@@ -770,6 +777,7 @@ mod tests {
     fn online_with(cfg: MachineConfig) -> Machine {
         let mut m = Machine::new(cfg);
         m.on(Event::ConfigApplied { url: HOME.into() });
+        m.on(Event::ProfileCleared);
         m.on(Event::SiteShown);
         m
     }
@@ -860,13 +868,28 @@ mod tests {
         assert_eq!(m.on(Event::ProfileCleared), home());
     }
 
-    /// The app has opened the site by itself already, and must know that.
     #[test]
-    fn a_crash_ends_the_screensaver_and_nothing_else() {
+    fn a_crash_opens_what_was_on_the_screen_again() {
         let mut m = online_with(MachineConfig { idle_clear: false });
-        assert!(m.on(Event::PageDied).is_empty());
+        assert_eq!(m.on(Event::PageDied), home());
+        m.on(Event::SiteShown);
         m.on(Event::ScreensaverDue);
         assert_eq!(m.on(Event::PageDied), home());
+        m.on(Event::LinkChanged(Link::Offline));
+        assert_eq!(m.on(Event::PageDied), [Effect::ShowVideo]);
+    }
+
+    /// The site would come back with the login of the last visitor.
+    #[test]
+    fn a_crash_does_not_open_the_site_before_the_data_is_deleted() {
+        let mut m = online_with(cfg());
+        m.on(Event::IdleExpired);
+        assert!(m.on(Event::PageDied).is_empty());
+        assert_eq!(m.on(Event::ProfileCleared), home());
+        m.on(Event::LinkChanged(Link::Offline));
+        m.on(Event::IdleExpired);
+        assert_eq!(m.on(Event::PageDied), [Effect::ShowVideo]);
+        assert_eq!(m.on(Event::LinkChanged(Link::Online)), CLEAR);
     }
 
     /// Going back from the site shows the screen saver's page again.

@@ -59,7 +59,7 @@ mod tests {
     }
 
     fn cfg() -> MachineConfig {
-        MachineConfig { idle_clear: true }
+        MachineConfig { idle_clear: false }
     }
 
     #[test]

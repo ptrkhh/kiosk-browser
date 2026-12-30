@@ -199,7 +199,7 @@ class Site(
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             handler.cancel()
-            if (error.url == view.url || !visible) fail("certificate: $error")
+            if (error.url == view.url || !visible) fail("certificate: problem ${error.primaryError}")
         }
 
         override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {

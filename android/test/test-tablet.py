@@ -279,6 +279,8 @@ def use(tablet, args):
     time.sleep(3)
     expect("no other app comes up", APP in tablet.front())
 
+    # The web view Android 10 came with cannot do better; see "Known limitations".
+    clean = ("/found?", "/found?cache") if shell("getprop ro.build.version.sdk") == "29" else ("/found?",)
     wait("a box from the page does not stay", lambda: "/no-box" in hits, 10)
     before = len(hits)
     tablet.touch(0.4, 0.52)
@@ -295,10 +297,11 @@ def use(tablet, args):
     wait("typing works", lambda: "/typed?hi" in hits, 10)
     tablet.pixel(0.1, 0.35, "4-keyboard")
 
-    found = opens(tablet, "after the app is killed", lambda: shell(f"kill -9 $(pidof {APP})"), "5-killed")
-    expect(f"without an idle reset the data stays: {found}", "local,database" in found)  # Android saves cookies only every 30 s
+    found = opens(tablet, "after the page crashes", lambda: shell("pkill -9 -f sandboxed_process"), "5-crashed")
+    expect(f"for the same visitor the data stays: {found}", "local,database" in found)  # Android saves cookies only every 30 s
+    found = opens(tablet, "after the app is killed", lambda: shell(f"kill -9 $(pidof {APP})"), "6-killed")
+    expect(f"a new start deletes the data: {found}", found in clean)
     wait("it is locked again", lambda: "locked=true" in tablet.state(), 60)
-    opens(tablet, "after the page crashes", lambda: shell("pkill -9 -f sandboxed_process"), "6-crashed")
 
     def hang():
         time.sleep(60)  # after two crashes in a minute the offline video plays for a while
@@ -321,8 +324,6 @@ def use(tablet, args):
     before = len(hits)
     wait("after 15 s without a touch the site opens again", lambda: "/stored" in hits[before:], 40)
     found = next(hit for hit in hits[before:] if hit.startswith("/found"))
-    # The web view Android 10 came with cannot do better; see "Known limitations".
-    clean = ("/found?", "/found?cache") if shell("getprop ro.build.version.sdk") == "29" else ("/found?",)
     expect(f"and nothing is left of the last visitor: {found}", found in clean)
     expect("not even a kept file", hits.count("/cached.js") == cached + 1)
     wait("after 30 s the screen saver plays", lambda: not tablet.shows_site("11-screensaver"), 40)

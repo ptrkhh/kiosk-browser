@@ -16,9 +16,6 @@ pub type SharedNavPolicy = Arc<NavPolicy>;
 /// The navigation inputs derived from the config. Built once, at start.
 pub struct NavPolicy {
     allowlist: Allowlist,
-    /// The already-expanded home URL (`active_url` in [`from_config`]), where `recovery` goes
-    /// after a crash.
-    home: String,
     scheme_allowlist: Vec<String>,
     permissions: Permissions,
 }
@@ -32,15 +29,9 @@ impl NavPolicy {
             // `Allowlist::new` itself implements cfg-02 (implicit home allow) and
             // arch-08 (empty-list origin lock) — nothing here reimplements either.
             allowlist: Allowlist::new(&content.allowlist, active_url),
-            home: active_url.to_string(),
             scheme_allowlist: content.scheme_allowlist.clone(),
             permissions: content.permissions.clone(),
         }
-    }
-
-    /// The home URL (already expanded), for `recovery`'s crash-recovery Navigate.
-    pub fn home(&self) -> &str {
-        &self.home
     }
 
     /// The operator-configured external-scheme allowlist (P1-D2b Task 3, spec §3.6
@@ -103,8 +94,10 @@ impl NavPolicy {
     ///    on the list") for both `https://` fetches and `wss://` sockets: an operator who
     ///    wants websocket egress to a host simply lists a `wss://host/*` pattern, exactly
     ///    like any other scheme-specific allowlist entry.
+    ///
+    /// An address that cannot be parsed is refused: the browser may still open it.
     pub fn resource_allowed(&self, url: &str) -> bool {
-        if !is_remote_origin(url) {
+        if url::Url::parse(url).is_ok() && !is_remote_origin(url) {
             return true;
         }
         self.allowlist.allows(url).is_allowed()
@@ -155,9 +148,8 @@ pub fn permission_allowed(kind: PermissionKind, perms: &Permissions) -> bool {
 /// `http://localhost:PORT` home must stay remote.
 pub fn is_remote_origin(url: &str) -> bool {
     let Ok(u) = url::Url::parse(url) else {
-        // Parse failure → not remote, unchanged from P1. Failing closed here would
-        // newly block unparseable URLs on Windows, break `nav.rs`'s classification and
-        // invert `resource_allowed`'s inline/hostless rule.
+        // Not remote, so it never counts as a site failure. Both guards refuse such an
+        // address themselves (`resource_allowed`, `should_block`).
         return false;
     };
     let Some(host) = u.host_str() else {
@@ -290,8 +282,6 @@ mod tests {
         assert!(is_remote_origin("https://localhost:8099/home.html"));
     }
 
-    /// Unchanged from P1: parse failure is NOT a block. Failing closed here would newly
-    /// block unparseable URLs on Windows and invert `resource_allowed`'s hostless rule.
     #[test]
     fn unparseable_stays_not_remote() {
         assert!(!is_remote_origin("not a url"));
@@ -349,6 +339,14 @@ mod tests {
             "https://home.test/app",
         );
         assert!(p.resource_allowed("data:image/png;base64,AAAA"));
+    }
+
+    /// Browsers open some addresses that `url::Url` refuses, like a broken `xn--` name.
+    #[test]
+    fn a_resource_whose_address_cannot_be_read_is_refused() {
+        let p = NavPolicy::from_config(&content(&[], &[]), "https://home.test/app");
+        assert!(!p.resource_allowed("https://xn--a.evil.test/x"));
+        assert!(!p.resource_allowed("http://1.2.3.4.5/"));
     }
 
     #[test]

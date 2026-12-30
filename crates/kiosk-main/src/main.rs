@@ -495,7 +495,10 @@ impl EffectSink for TauriSink {
                 let mut splash = self.splash_on_screen.clone();
                 let (tx, telem) = (self.tx.clone(), self.telem.clone());
                 tokio::spawn(async move {
-                    let _ = tokio::time::timeout(SPLASH_WAIT, splash.wait_for(|on| *on)).await;
+                    let wait = tokio::time::timeout(SPLASH_WAIT, splash.wait_for(|on| *on));
+                    if wait.await.is_err() {
+                        telem.nav_error("clear_profile: the old page was still open");
+                    }
                     clear::clear(&window, tx, telem);
                 });
             }
@@ -824,14 +827,7 @@ async fn main() {
                 let guard_policy = nav_policy_setup.clone();
                 let guard_telem = telem_setup.clone();
                 builder = builder.on_navigation(move |url| {
-                    let decision = scheme_guard::navigation_block_reason(
-                        url.as_str(),
-                        guard_policy.scheme_allowlist(),
-                    )
-                    .or_else(|| {
-                        nav::should_block(&guard_policy, url.as_str(), nav::ENFORCE_ALL_FRAMES)
-                    });
-                    match decision {
+                    match nav::should_block(&guard_policy, url.as_str(), nav::ENFORCE_ALL_FRAMES) {
                         Some(reason) => {
                             guard_telem.nav_blocked(reason.as_str(), url.as_str());
                             false
@@ -933,12 +929,7 @@ async fn main() {
             );
             shortcuts::install(&window, app.handle().clone(), exit_gesture_setup.clone());
             gesture::install(&window, app.handle().clone(), exit_gesture_setup.clone());
-            recovery::install(
-                &window,
-                tx_setup.clone(),
-                telem_setup.clone(),
-                nav_policy_setup.clone(),
-            );
+            recovery::install(&window, tx_setup.clone(), telem_setup.clone());
 
             // focus.lost (spec §7): best-effort, not a security boundary — a kiosk
             // that gets alt-tabbed away logs it (spec taxonomy `focus.lost`, WARNING)

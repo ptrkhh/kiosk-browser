@@ -26,6 +26,7 @@ use kiosk_core::nav::BlockReason;
 use tokio::sync::mpsc;
 
 use crate::nav_policy::{NavPolicy, SharedNavPolicy};
+use crate::scheme_guard;
 use crate::telemetry::Telemetry;
 
 /// Pure, host-testable (compiled on all targets): does a navigation to `url` feed the
@@ -71,8 +72,14 @@ pub(crate) fn should_block(
     url: &str,
     is_main_frame: bool,
 ) -> Option<BlockReason> {
-    if !is_main_frame || !crate::nav_policy::is_remote_origin(url) {
+    if !is_main_frame {
         return None;
+    }
+    let other_app = scheme_guard::navigation_block_reason(url, policy.scheme_allowlist());
+    // A browser opens some addresses that `Url` cannot read, so those are for `decision_for`.
+    let own_page = tauri::Url::parse(url).is_ok() && !crate::nav_policy::is_remote_origin(url);
+    if other_app.is_some() || own_page {
+        return other_app;
     }
     policy.decision_for(url).block_reason()
 }
@@ -646,6 +653,29 @@ mod tests {
             should_block(&p, "http://kioskasset.localhost/kiosk-offline.mp4", true),
             None
         );
+    }
+
+    #[test]
+    fn an_address_that_cannot_be_read_is_blocked() {
+        let p = policy(&[], "https://home.test/app");
+        assert_eq!(
+            should_block(&p, "https://xn--a.evil.test/x", true),
+            Some(BlockReason::Unparseable)
+        );
+    }
+
+    /// `window.open('file:///C:/')` reaches the guard as the kiosk's own navigation on Windows.
+    #[test]
+    fn a_file_or_another_app_is_blocked_but_an_empty_page_is_not() {
+        let p = policy(&[], "https://home.test/app");
+        for url in ["file:///C:/", "edge://settings", "ms-settings:"] {
+            assert_eq!(
+                should_block(&p, url, true),
+                Some(BlockReason::SchemeNotAllowed),
+                "{url}"
+            );
+        }
+        assert_eq!(should_block(&p, "about:blank", true), None);
     }
 
     #[test]

@@ -12,5 +12,17 @@
       }
     </style>
   </head>
-  <body></body>
+  <body>
+    <script>
+      // On Windows it outlives the page of the visitor who set it.
+      window.name = "";
+      // Somebody went back from the site to this page, which would stay black.
+      addEventListener("pageshow", (event) => {
+        const [how] = performance.getEntriesByType("navigation");
+        if (event.persisted || (how && how.type === "back_forward")) {
+          window.__TAURI_INTERNALS__.invoke("wake");
+        }
+      });
+    </script>
+  </body>
 </html>
