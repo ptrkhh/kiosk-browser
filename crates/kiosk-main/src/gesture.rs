@@ -1,21 +1,15 @@
-//! Exit-gesture triggers (P1-D2c Task 4, spec §3.5/§5.2): opens the technician PIN
-//! pad (Task 5 builds `pinpad.html` itself — navigating there is correct even
-//! before that page exists) via TWO independent paths:
+//! Exit-gesture triggers (spec §3.5/§5.2): opens the technician PIN pad via TWO independent paths:
 //!
-//! 1. **N taps in a configured screen corner** ([`install`]'s native `WH_MOUSE_LL`
-//!    hook, Windows-only) — see that module's doc comment for the P0-UNCONFIRMED
-//!    caveat: webview2-com-sys 0.38.2 exposes no pointer-observation event at all
-//!    (only `SendMouseInput`, for *injecting* into a composition controller), so
-//!    this uses a low-level mouse hook. Tauri #13919: Windows can
-//!    silently stop delivering this hook's callbacks while WebView2 holds focus.
-//! 2. **A reserved technician keyboard chord** (`shortcuts.rs`'s
-//!    `is_technician_chord`, matched but deliberately NOT swallowed by
-//!    `should_swallow`) — the guaranteed fallback for path 1's P0-unconfirmed
-//!    reliability, so a locked-down device is never unexitable (spec §3.5).
+//! 1. **N taps in a configured screen corner** ([`install`]). WebView2 has no event for them, but
+//!    Windows tells every parent window about a press in a child window (`WM_PARENTNOTIFY`), also
+//!    when the child belongs to WebView2's own process. A mouse hook (`WH_MOUSE_LL`) is not enough:
+//!    WebView2 takes touch as pointer input, so Windows never makes mouse messages from it.
+//! 2. **A reserved technician keyboard chord** (`shortcuts.rs`'s `is_technician_chord`, matched but
+//!    deliberately NOT swallowed by `should_swallow`).
 //!
 //! **No fail-open (cfg-12).** [`effective_gesture`] returns `None` when
 //! `kiosk.ini` has no `pin` — the
-//! gesture is DISABLED in that case: [`open_pin_pad`] and the tap-capture hook both
+//! gesture is DISABLED in that case: [`open_pin_pad`] and the tap capture both
 //! no-op. This module only opens the pad, it never verifies anything.
 
 pub use kiosk_runtime::gesture::{
@@ -182,7 +176,6 @@ mod linux_impl {
     }
 }
 
-#[cfg(not(windows))]
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -192,88 +185,70 @@ fn now_ms() -> i64 {
 
 #[cfg(windows)]
 mod windows_impl {
-    use std::sync::{Mutex, OnceLock};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::cell::RefCell;
 
-    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage, MSG,
-        MSLLHOOKSTRUCT, WH_MOUSE_LL, WM_LBUTTONDOWN,
+        GetClientRect, WM_LBUTTONDOWN, WM_PARENTNOTIFY, WM_POINTERDOWN,
     };
 
-    use super::{in_region, EffectiveGesture, TapCounter, TAP_WINDOW_MS};
+    use super::{in_region, now_ms, EffectiveGesture, TapCounter, TAP_WINDOW_MS};
+    use kiosk_core::config::schema::GestureRegion;
 
-    struct HookState {
-        app: tauri::AppHandle,
-        window: tauri::WebviewWindow,
-        gesture: EffectiveGesture,
+    struct Taps {
         counter: TapCounter,
+        region: GestureRegion,
+        open: Box<dyn Fn()>,
     }
 
-    // `SetWindowsHookExW`'s callback must be a plain `extern "system" fn` (no
-    // captures — same constraint `shortcuts.rs`'s `kb_hook` already documents), so
-    // the per-tap state that DOES need to persist across calls lives in this static
-    // instead of a closure. Set once by `install`, read by every hook invocation.
-    static HOOK_STATE: OnceLock<Mutex<HookState>> = OnceLock::new();
-
-    fn now_ms() -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0)
-    }
-
-    /// Vector: `WH_MOUSE_LL` (P0-UNCONFIRMED substitute — see module doc comment;
-    /// webview2-com-sys 0.38.2 has no pointer-observation event to hang this on
-    /// instead). Converts the hook's screen-coordinate `pt` to window-relative
-    /// coordinates via the live window position/size, then routes through the same
-    /// pure `in_region`/`TapCounter` this module host-tests. NOT a security
-    /// boundary, best-effort only: it can silently stop firing while WebView2 holds focus
-    /// (Tauri #13919).
-    unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if code >= 0 && wparam.0 as u32 == WM_LBUTTONDOWN {
-            if let Some(state) = HOOK_STATE.get() {
-                let fired = if let Ok(mut s) = state.lock() {
-                    let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-                    match (s.window.outer_position(), s.window.inner_size()) {
-                        (Ok(pos), Ok(size)) => {
-                            let x = (ms.pt.x - pos.x) as f64;
-                            let y = (ms.pt.y - pos.y) as f64;
-                            let (w, h) = (size.width as f64, size.height as f64);
-                            let inside_window = x >= 0.0 && y >= 0.0 && x < w && y < h;
-                            if inside_window && in_region(x, y, w, h, s.gesture.region) {
-                                s.counter.tap(now_ms())
-                            } else {
-                                false
-                            }
-                        }
-                        _ => false,
-                    }
-                } else {
-                    false
-                };
-                if fired {
-                    // Lock already released (the `if let Ok(mut s) = ...` guard's scope
-                    // ended above) before this reaches into `open_pin_pad`, which itself
-                    // calls into the Tauri runtime — never call that while still holding
-                    // the mutex.
-                    if let Some(state) = HOOK_STATE.get() {
-                        if let Ok(s) = state.lock() {
-                            let app = s.app.clone();
-                            let gesture = s.gesture.clone();
-                            drop(s);
-                            super::open_pin_pad(&app, Some(&gesture));
-                        }
-                    }
-                }
+    unsafe extern "system" fn on_message(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        taps: usize,
+    ) -> LRESULT {
+        let press = (wparam.0 & 0xffff) as u32;
+        if message == WM_PARENTNOTIFY && matches!(press, WM_LBUTTONDOWN | WM_POINTERDOWN) {
+            let mut at = POINT {
+                x: i32::from(lparam.0 as i16),
+                y: i32::from((lparam.0 >> 16) as i16),
+            };
+            // Measured: a mouse click comes with its place in this window, a finger on the screen.
+            if press == WM_POINTERDOWN {
+                let _ = ScreenToClient(hwnd, &mut at);
+            }
+            let mut size = RECT::default();
+            let _ = GetClientRect(hwnd, &mut size);
+            // Safety: `count_taps` made this pointer and never frees it.
+            let mut taps = (*(taps as *const RefCell<Taps>)).borrow_mut();
+            let (x, y) = (f64::from(at.x), f64::from(at.y));
+            let (w, h) = (f64::from(size.right), f64::from(size.bottom));
+            if in_region(x, y, w, h, taps.region) && taps.counter.tap(now_ms()) {
+                (taps.open)();
             }
         }
-        CallNextHookEx(None, code, wparam, lparam)
+        DefSubclassProc(hwnd, message, wparam, lparam)
     }
 
-    /// Runs `WH_MOUSE_LL` on its own dedicated OS thread with its own message pump:
-    /// a low-level hook's callbacks are delivered by pumping messages on the
-    /// installing thread, which must never be the Tauri/WebView2 UI thread.
+    /// Calls `open` after the taps of `gesture`, by mouse, finger or pen. Only for the thread of
+    /// the window. `open` must not call into WebView2 itself: COM refuses that while a message
+    /// from another process is being handled.
+    fn count_taps(hwnd: HWND, gesture: &EffectiveGesture, open: Box<dyn Fn()>) -> bool {
+        let taps = Box::new(RefCell::new(Taps {
+            counter: TapCounter::new(gesture.taps, TAP_WINDOW_MS),
+            region: gesture.region,
+            open,
+        }));
+        // Leaked on purpose: the window lives as long as the app.
+        let taps = Box::into_raw(taps) as usize;
+        // Safety: `on_message` has the right signature, and `taps` stays valid.
+        unsafe { SetWindowSubclass(hwnd, Some(on_message), 1, taps) }.as_bool()
+    }
+
     pub fn install(
         window: &tauri::WebviewWindow,
         app: tauri::AppHandle,
@@ -283,33 +258,75 @@ mod windows_impl {
             eprintln!("gesture: exit gesture not configured (cfg-12); tap capture disabled");
             return;
         };
-        let taps = gesture.taps;
-        let state = HookState {
-            app,
-            window: window.clone(),
-            gesture,
-            counter: TapCounter::new(taps, TAP_WINDOW_MS),
+        let opened = gesture.clone();
+        let open = move || {
+            let (app, gesture) = (app.clone(), opened.clone());
+            tauri::async_runtime::spawn(async move { super::open_pin_pad(&app, Some(&gesture)) });
         };
-        if HOOK_STATE.set(Mutex::new(state)).is_err() {
-            eprintln!("gesture: install called more than once; ignoring the second call");
-            return;
+        let installed = window
+            .hwnd()
+            .is_ok_and(|hwnd| count_taps(hwnd, &gesture, Box::new(open)));
+        if !installed {
+            eprintln!(
+                "gesture: taps cannot be counted; only the technician chord opens the PIN pad"
+            );
         }
-        let spawned = std::thread::Builder::new()
-            .name("gesture-mouse-hook".into())
-            .spawn(|| unsafe {
-                let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0);
-                if hook.is_err() {
-                    eprintln!("gesture: SetWindowsHookExW(WH_MOUSE_LL) failed; tap capture will never fire (the technician chord fallback still works)");
-                    return;
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::{cell::Cell, rc::Rc};
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, SendMessageW, WM_RBUTTONDOWN, WS_POPUP,
+        };
+
+        /// What Windows sends for a mouse and for a touch screen, as measured with WebView2.
+        #[test]
+        fn mouse_and_touch_both_open_the_pin_pad() {
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    Default::default(),
+                    w!("STATIC"),
+                    w!("tap test"),
+                    WS_POPUP,
+                    300,
+                    200,
+                    1000,
+                    800,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap();
+            let gesture = EffectiveGesture {
+                taps: 3,
+                region: GestureRegion::TopLeft,
+                pin: "4291".into(),
+            };
+            let opened = Rc::new(Cell::new(0));
+            let count = opened.clone();
+            assert!(count_taps(
+                hwnd,
+                &gesture,
+                Box::new(move || count.set(count.get() + 1))
+            ));
+            let three = |press: u32, x: isize, y: isize| {
+                for finger in 1..=3 {
+                    let what = WPARAM(finger << 16 | press as usize);
+                    let place = LPARAM(y << 16 | x);
+                    unsafe { SendMessageW(hwnd, WM_PARENTNOTIFY, Some(what), Some(place)) };
                 }
-                let mut msg = MSG::default();
-                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-            });
-        if let Err(e) = spawned {
-            eprintln!("gesture: failed to spawn the WH_MOUSE_LL thread: {e}");
+                opened.replace(0)
+            };
+            assert_eq!(three(WM_LBUTTONDOWN, 60, 60), 1, "mouse");
+            assert_eq!(three(WM_POINTERDOWN, 360, 260), 1, "touch");
+            assert_eq!(three(WM_POINTERDOWN, 60, 60), 0, "touch beside the window");
+            assert_eq!(three(WM_LBUTTONDOWN, 360, 260), 0, "mouse in the page");
+            assert_eq!(three(WM_RBUTTONDOWN, 60, 60), 0, "right mouse button");
         }
     }
 }

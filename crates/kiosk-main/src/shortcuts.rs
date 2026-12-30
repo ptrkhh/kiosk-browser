@@ -66,12 +66,8 @@ pub fn should_swallow(vk: u32, mods: Modifiers) -> bool {
     }
 }
 
-/// Reserved technician exit-gesture fallback (Ctrl+Alt+Shift+K, spec §3.5). The
-/// tap-capture trigger (`gesture::install`) rests on a P0-UNCONFIRMED substitute
-/// for a WebView2 pointer-observation API that does not exist in webview2-com-sys
-/// 0.38.2 (see that module's doc comment) — this chord is the guaranteed,
-/// always-available fallback so a locked-down kiosk is never unexitable even if
-/// tap capture silently fails to fire. Deliberately checked INDEPENDENTLY of
+/// Reserved technician exit-gesture fallback (Ctrl+Alt+Shift+K, spec §3.5), for a kiosk
+/// whose taps (`gesture::install`) do not arrive. Deliberately checked INDEPENDENTLY of
 /// [`should_swallow`] (never folded into that table): matching here must not
 /// swallow the key (a swallow would call `SetHandled` and stop there), and
 /// `should_swallow` swallowing it would prevent this from ever being observed at

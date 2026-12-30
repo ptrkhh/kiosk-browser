@@ -20,6 +20,9 @@ sysinfo = "0.32.1"
 webview2-com = "0.38"
 windows = { version = "0.61", features = [
   "Win32_Foundation",
+  # Staff exit taps (gesture.rs): ScreenToClient, SetWindowSubclass.
+  "Win32_Graphics_Gdi",
+  "Win32_UI_Shell",
   "Win32_System_DataExchange",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",
