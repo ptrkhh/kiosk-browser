@@ -5,8 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.http.SslError
-import android.os.Handler
-import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -38,6 +36,7 @@ import androidx.annotation.RequiresApi
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.io.File
 
 /** What the owner's page says back. All on the main thread, but [typed]. */
 interface SiteEvents {
@@ -285,8 +284,15 @@ class Site(
          */
         private val CLEARS_ALL = WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)
 
-        /** Requests of service workers do not go through a web view. Once per process. */
-        fun watchServiceWorkers(clearData: Boolean) {
+        private var started = false
+
+        /** Before the first web view. Again in the same process it only sets the same rules. */
+        fun start(context: Context, clearData: Boolean) {
+            // Killed within half a minute of a visitor's first step, an old web view does not know
+            // any more what it has to delete.
+            if (clearData && !started) File(context.dataDir, "app_webview").deleteRecursively()
+            started = true
+            // Requests of service workers do not go through a web view.
             val none = clearData && !CLEARS_ALL
             ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
                 override fun shouldInterceptRequest(request: WebResourceRequest) =
@@ -308,9 +314,7 @@ class Site(
             WebView(context).apply { clearCache(true) }.destroy()
             CookieManager.getInstance().removeAllCookies {
                 CookieManager.getInstance().flush()
-                // shortcut: this old web view does not say when the databases are gone, and right
-                // after a start it takes a moment. Longer if data is ever seen after it.
-                Handler(Looper.getMainLooper()).postDelayed(done, 2000)
+                done()
             }
         }
     }

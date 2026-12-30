@@ -103,7 +103,7 @@ class MainActivity : Activity(), SiteEvents {
         }
         registerReceiver(slept, IntentFilter(Intent.ACTION_SCREEN_OFF))
         if (view.isNull("error")) {
-            Site.watchServiceWorkers(view.getBoolean("clear_data"))
+            Site.start(this, view.getBoolean("clear_data"))
         } else {
             val device = view.getString("device_id")
             cover(Message(this, "Kiosk safe mode\n\ndevice: $device\n\n${view.getString("error")}"))
