@@ -9,11 +9,6 @@ before you put it in front of the public.
 | Ubuntu 24.04 or 26.04 PC | `kiosk_0.2.1_amd64.deb` | [Ubuntu](https://github.com/ptrkhh/kiosk-browser/blob/main/packaging/linux/lockdown.md) |
 | Android 10 or newer tablet | `kiosk-android.apk` and `kiosk-android-setup.zip` | `README.md` in the zip |
 
-**New since 0.2.1**
-
-- **Windows: one command makes the PC a kiosk**, and the same command with `-Remove` undoes it. It makes the
-  account, signs it in by itself, and turns off swipes, shortcuts, sleep and restarts during the day.
-
 **New in 0.2.1**
 
 - **The staff PIN is written as it is**, `pin = 4291`, instead of a hash. Coming from 0.2.0,
@@ -37,5 +32,6 @@ before you put it in front of the public.
 **Good to know**
 
 - The Windows programs are not signed, so Windows warns at the first start.
-- The app alone does not make a safe kiosk: lock the device down with the guide.
+- The app alone does not make a safe kiosk: lock the device down with the guide. **On Windows one command
+  does most of it now**, `setup.ps1`, and the same command with `-Remove` undoes it.
 - [Known limitations](https://github.com/ptrkhh/kiosk-browser#known-limitations)
