@@ -345,8 +345,7 @@ def visitors(pc):
     orders.append("location = '/private'")
     wait("a page behind a log-in asks for nothing", lambda: "/at/private" in hits, 10)
     orders.append("document.cookie = 'k=alice'; localStorage.k = 'alice'; location = '/form?name=alice'")
-    wait("a form was sent", lambda: "/at/form" in hits, 10)
-    assert "/found?k=alice,alice" in hits, hits
+    wait("a form was sent", lambda: "/at/form" in hits and "/found?k=alice,alice" in hits, 10)
     opens(pc, "when nobody touches the screen", lambda: None, "3-reset")
     assert "/found?" in hits, f"data of the last visitor: {hits}"
     orders.append("history.go(-3)")
